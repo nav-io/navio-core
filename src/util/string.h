@@ -31,7 +31,7 @@ void ReplaceAll(std::string& in_out, const std::string& search, const std::strin
     return spanparsing::Split<std::string>(str, separators);
 }
 
-[[nodiscard]] inline std::string_view TrimStringView(std::string_view str, std::string_view pattern = " \f\n\r\t\v")
+[[nodiscard]] inline std::string_view TrimStringView(std::string_view str LIFETIMEBOUND, std::string_view pattern = " \f\n\r\t\v")
 {
     std::string::size_type front = str.find_first_not_of(pattern);
     if (front == std::string::npos) {
@@ -46,7 +46,7 @@ void ReplaceAll(std::string& in_out, const std::string& search, const std::strin
     return std::string(TrimStringView(str, pattern));
 }
 
-[[nodiscard]] inline std::string_view RemovePrefixView(std::string_view str, std::string_view prefix)
+[[nodiscard]] inline std::string_view RemovePrefixView(std::string_view str LIFETIMEBOUND, std::string_view prefix)
 {
     if (str.starts_with(prefix)) {
         return str.substr(prefix.size());
@@ -137,7 +137,7 @@ class LineReader
     std::string_view::iterator m_it;
 
 public:
-    explicit LineReader(std::string_view str, size_t max_line_length);
+    explicit LineReader(std::string_view str LIFETIMEBOUND, size_t max_line_length);
 
     /**
      * Returns a string from current iterator position up to (but not including) next \n
