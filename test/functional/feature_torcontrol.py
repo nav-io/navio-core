@@ -238,12 +238,31 @@ class TorControlTest(BitcoinTestFramework):
 
         mock_tor.stop()
 
+    def test_connect_failure_warning(self):
+        self.log.info("Test that failing to connect to an explicitly set -torcontrol is logged as a warning")
+        port = self.next_port()
+        warning = f"[warning] Error connecting to Tor control port 127.0.0.1:{port}"
+        with self.nodes[0].assert_debug_log([
+            f"connect() to 127.0.0.1:{port} failed",
+            warning,
+        ], timeout=10):
+            self.restart_node(0, extra_args=[f"-torcontrol=127.0.0.1:{port}", "-listenonion=1", "-debug=tor"])
+
+        self.log.info("Test that later failed connection attempts are not logged as warnings")
+        with self.nodes[0].assert_debug_log(
+            [f"[tor] Error connecting to Tor control port 127.0.0.1:{port}"],
+            unexpected_msgs=[warning],
+            timeout=20,
+        ):
+            pass
+
     def run_test(self):
         self.test_basic()
         self.test_partial_data()
         self.test_oversized_line()
         self.test_overmany_lines()
         self.test_reconnect_backoff()
+        self.test_connect_failure_warning()
 
 
 if __name__ == '__main__':

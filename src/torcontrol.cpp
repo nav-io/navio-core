@@ -81,7 +81,7 @@ TorControlConnection::~TorControlConnection()
     Disconnect();
 }
 
-bool TorControlConnection::Connect(const std::string& tor_control_center)
+bool TorControlConnection::Connect(const std::string& tor_control_center, bool tor_control_configured)
 {
     if (m_sock) {
         Disconnect();
@@ -93,9 +93,13 @@ bool TorControlConnection::Connect(const std::string& tor_control_center)
         return false;
     }
 
-    m_sock = ConnectDirectly(control_service.value(), /*manual_connection=*/true);
+    m_sock = ConnectDirectly(control_service.value(), /*manual_connection=*/false);
     if (!m_sock) {
-        LogPrintf("tor: Error connecting to address %s\n", tor_control_center);
+        if (tor_control_configured) {
+            LogWarnThenDebug(BCLog::TOR, "Error connecting to Tor control port %s\n", tor_control_center);
+        } else {
+            LogDebug(BCLog::TOR, "Error connecting to Tor control port %s\n", tor_control_center);
+        }
         return false;
     }
 
@@ -346,8 +350,9 @@ std::map<std::string,std::string> ParseTorReplyMapping(const std::string &s)
     return mapping;
 }
 
-TorController::TorController(const std::string& tor_control_center, const CService& target)
+TorController::TorController(const std::string& tor_control_center, const CService& target, bool tor_control_configured)
     : m_tor_control_center(tor_control_center),
+      m_tor_control_configured(tor_control_configured),
       m_conn(m_interrupt),
       m_reconnect(true),
       m_reconnect_timeout(RECONNECT_TIMEOUT_START),
@@ -390,7 +395,7 @@ void TorController::ThreadControl()
 
     while (!m_interrupt) {
         LogDebug(BCLog::TOR, "Attempting to connect to Tor control port %s\n", m_tor_control_center);
-        if (m_conn.Connect(m_tor_control_center)) {
+        if (m_conn.Connect(m_tor_control_center, m_tor_control_configured)) {
             connected_cb(m_conn);
             while (!m_interrupt) {
                 if (!m_conn.WaitForData(std::chrono::seconds(1))) {
@@ -400,8 +405,6 @@ void TorController::ThreadControl()
                 }
                 if (!m_conn.ReceiveAndProcess()) break;
             }
-        } else {
-            LogPrintf("tor: Initiating connection to Tor control port %s failed\n", m_tor_control_center);
         }
         disconnected_cb(m_conn);
     }
