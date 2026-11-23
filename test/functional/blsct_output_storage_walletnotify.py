@@ -99,19 +99,20 @@ class BlsctOutputStorageWalletNotifyTest(BitcoinTestFramework):
         conn.close()
 
     def set_cover_return(self, wallet_name, outid, flag):
-        """The flag is the byte before the row's trailing txid."""
+        """The flag is the byte before the row's txid, which is followed by
+        the 4-byte privacy score."""
         def edit(value):
-            assert_equal(value[-33], int(not flag))
-            return value[:-33] + bytes([flag]) + value[-32:]
+            assert_equal(value[-37], int(not flag))
+            return value[:-37] + bytes([flag]) + value[-36:]
         self.edit_row(wallet_name, outid, edit)
 
     def make_row_legacy(self, wallet_name, outid, blockhash):
         """Rewrite a confirmed output row as an older version's: without the
-        trailing txid, and with a block position that does not let the load
+        trailing txid and privacy score, and with a block position that does not let the load
         recover it."""
         def edit(value):
             pos = value.index(bytes.fromhex(blockhash)[::-1]) + 32
-            return value[:pos] + (1000).to_bytes(4, "little") + value[pos + 4:-32]
+            return value[:pos] + (1000).to_bytes(4, "little") + value[pos + 4:-36]
         self.edit_row(wallet_name, outid, edit)
 
     def run_test(self):
