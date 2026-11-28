@@ -63,11 +63,13 @@ class BitcoinHTTPConnection:
     def get(self, path, connection_header=None):
         return self._request('GET', path, '', connection_header)
 
-    def post_raw(self, path, data):
+    def post_raw(self, path, data, content_length=None):
         data_bytes = data.encode("utf-8")
+        if content_length is None:
+            content_length = len(data_bytes)
         req = f"POST {path} HTTP/1.1\r\n"
         req += f'Authorization: Basic {str_to_b64str(self.authpair)}\r\n'
-        req += f'Content-Length: {len(data_bytes)}\r\n\r\n'
+        req += f'Content-Length: {content_length}\r\n\r\n'
         self.conn.sock.sendall(req.encode("ascii") + data_bytes)
 
     def recv_raw(self):
@@ -219,6 +221,17 @@ class HTTPBasicsTest (BitcoinTestFramework):
         assert_equal(response4.status, http.client.INTERNAL_SERVER_ERROR)
         assert b'"message":"Block decode failed"' in response4.read()
 
+        # A declared body size above the limit is refused from the headers
+        # alone, before any body is sent, so this 413 and the server closing
+        # the connection after it are read without racing the disconnect.
+        conn = BitcoinHTTPConnection(self.node)
+        conn.set_timeout(10)
+        conn.post_raw('/', '', content_length=MAX_SIZE + 1)
+        response = b""
+        while chunk := conn.recv_raw():
+            response += chunk
+        assert response.startswith(b"HTTP/1.1 413"), response
+
         conn = BitcoinHTTPConnection(self.node)
         try:
             # Excessive body size is invalid
@@ -230,13 +243,26 @@ class HTTPBasicsTest (BitcoinTestFramework):
         # The server will send a 413 response and disconnect but due to a race
         # condition, the python client may or may not read the response before
         # detecting the broken socket (which it may still be trying to write to).
+        # post_raw bypasses http.client, so read the response from the socket.
+        # The timeout turns a server that neither replies nor closes into a
+        # failure instead of a hang.
+        conn.set_timeout(10)
         try:
-            response5 = conn.conn.getresponse()
-            assert_equal(response5.status, http.client.REQUEST_ENTITY_TOO_LARGE)
-            self.log.info(f"Client got expected response status {response5.status}")
-            assert conn.sock_closed()
-        #       macos/linux                   windows
-        except (http.client.ResponseNotReady, ConnectionAbortedError):
+            response5 = conn.recv_raw()
+        #       macos/linux           windows
+        except (ConnectionResetError, ConnectionAbortedError):
+            response5 = b""
+        if response5:
+            assert response5.startswith(b"HTTP/1.1 413"), response5
+            self.log.info("Client got expected response status 413")
+            # The server closes the connection after the 413, with a FIN or,
+            # since the body was not all read, a reset.
+            try:
+                while conn.recv_raw():
+                    pass
+            except (ConnectionResetError, ConnectionAbortedError):
+                pass
+        else:
             self.log.info("Client did not read response before disconnecting")
 
 
@@ -334,8 +360,8 @@ class HTTPBasicsTest (BitcoinTestFramework):
             assert_equal(response2.status, http.client.REQUEST_ENTITY_TOO_LARGE)
             self.log.info(f"Client got expected response status {response2.status}")
             assert conn.sock_closed()
-        #       macos/linux                   windows
-        except (http.client.ResponseNotReady, ConnectionAbortedError):
+        #       macos/linux           windows
+        except (ConnectionResetError, ConnectionAbortedError):
             self.log.info("Client did not read response before disconnecting")
 
 
