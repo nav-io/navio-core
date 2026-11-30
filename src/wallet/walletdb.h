@@ -102,6 +102,7 @@ extern const std::string WATCHS;
 extern const std::string BLSCTWATCHMETA;
 extern const std::string BLSCTWATCHS;
 extern const std::string BLSCTWATCHNONCE;
+extern const std::string BLSCTWATCHDEST;
 extern const std::string BLSCTBLINDINGGEN;
 extern const std::string BLSCTBLINDINGKEY;
 
@@ -276,6 +277,8 @@ public:
     bool EraseWatchOnly(const CScript& script);
     bool WriteBLSCTWatchOnly(const CScript& script, const CKeyMetadata& keymeta);
     bool WriteBLSCTWatchOnlyNonce(const CScript& script, const blsct::PublicKey& nonce);
+    bool WriteBLSCTWatchedDestination(const blsct::DoublePublicKey& destination, const std::vector<unsigned char>& view_key, const std::string& label);
+    bool EraseBLSCTWatchedDestination(const blsct::DoublePublicKey& destination);
     bool WriteBLSCTBlindingGeneration(const uint256& anchor, uint32_t generation);
 
     //! The blinding scalar of a BLSCT output this wallet created, keyed by

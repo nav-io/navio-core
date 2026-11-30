@@ -2376,4 +2376,158 @@ RPCHelpMan importblsctscript()
                           return result;
                       }};
 }
+
+RPCHelpMan importblsctdestination()
+{
+    return RPCHelpMan{"importblsctdestination",
+                      "\nWatch an external BLSCT destination DoublePublicKey(view_key*G1, spend_pubkey).\n"
+                      "This is the form used for jointly owned destinations, e.g. an atomic-swap output\n"
+                      "locked to a spend point that is the sum of both parties' shares, with a view\n"
+                      "scalar both parties know. It is not a wallet sub-address.\n"
+                      "\nThe wallet detects outputs paid to the destination during block scanning and in\n"
+                      "the mempool and recovers their amounts and gammas. They are watch-only: they are\n"
+                      "listed by listblsctunspent with watchonly=true, count towards the watch-only\n"
+                      "balance only, and are never selected as inputs. The one-time key that spends\n"
+                      "such an output can be derived with deriveblsctonetimekey.\n"
+                      "\nThe view key is stored unencrypted in the wallet, like the wallet's own view key.\n"
+                      "Note: Use \"getwalletinfo\" to query the scanning progress.\n",
+                      {
+                          {"view_key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte private view scalar of the destination (hex)"},
+                          {"spend_pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 48-byte spend point of the destination (hex)"},
+                          {"label", RPCArg::Type::STR, RPCArg::Default{""}, "A label for the destination"},
+                          {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain after import"},
+                          {"start_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height where the rescan should start. Requires rescan=true."},
+                      },
+                      RPCResult{RPCResult::Type::OBJ, "", "",
+                       {
+                           {RPCResult::Type::STR, "address", "The destination's BLSCT address"},
+                           {RPCResult::Type::STR, "label", "The label"},
+                       }},
+                      RPCExamples{
+                          HelpExampleCli("importblsctdestination", "\"<view scalar hex>\" \"<spend point hex>\" \"swap-42\"") +
+                          HelpExampleCli("importblsctdestination", "\"<view scalar hex>\" \"<spend point hex>\" \"swap-42\" true 120") +
+                          HelpExampleRpc("importblsctdestination", "\"<view scalar hex>\", \"<spend point hex>\", \"swap-42\", true, 120")},
+                      [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+                          std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+                          if (!pwallet) return UniValue::VNULL;
+
+                          const auto view_key_bytes = ParseHex(request.params[0].get_str());
+                          if (view_key_bytes.size() != 32) {
+                              throw JSONRPCError(RPC_INVALID_PARAMETER, "view_key must be 32 bytes (64 hex characters)");
+                          }
+                          const Scalar view_key(view_key_bytes);
+                          if (view_key.IsZero()) {
+                              throw JSONRPCError(RPC_INVALID_PARAMETER, "view_key must not be zero");
+                          }
+
+                          const auto spend_bytes = ParseHex(request.params[1].get_str());
+                          if (spend_bytes.size() != blsct::PublicKey::SIZE) {
+                              throw JSONRPCError(RPC_INVALID_PARAMETER, "spend_pubkey must be 48 bytes (96 hex characters)");
+                          }
+                          const blsct::PublicKey spend_pubkey(spend_bytes);
+                          if (!spend_pubkey.IsValid() || spend_pubkey.GetG1Point().IsZero()) {
+                              throw JSONRPCError(RPC_INVALID_PARAMETER, "spend_pubkey is not a valid point");
+                          }
+                          // Senders refuse either key being the generator
+                          // (UnsignedOutput::GenerateKeys): nothing could ever
+                          // be paid to such a destination.
+                          if (spend_pubkey.GetG1Point() == BlstG1Point::GetBasePoint() ||
+                              BlstG1Point::GetBasePoint() * view_key == BlstG1Point::GetBasePoint()) {
+                              throw JSONRPCError(RPC_INVALID_PARAMETER, "Destination keys must not be the group base point");
+                          }
+
+                          const std::string label = request.params[2].isNull() ? "" : LabelFromValue(request.params[2]);
+
+                          const bool fRescan = request.params[3].isNull() ? true : request.params[3].get_bool();
+
+                          const bool has_start_height = !request.params[4].isNull();
+                          int start_height = 0;
+                          if (has_start_height) {
+                              start_height = request.params[4].getInt<int>();
+                              if (!fRescan) {
+                                  throw JSONRPCError(RPC_INVALID_PARAMETER, "start_height requires rescan=true");
+                              }
+                              pwallet->BlockUntilSyncedToCurrentChain();
+                              {
+                                  LOCK(pwallet->cs_wallet);
+                                  const int tip_height = pwallet->GetLastBlockHeight();
+                                  if (start_height < 0 || start_height > tip_height) {
+                                      throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid start_height");
+                                  }
+                              }
+                              EnsureBlockDataFromHeight(*pwallet, start_height);
+                          }
+
+                          if (fRescan && !has_start_height && pwallet->chain().havePruned()) {
+                              throw JSONRPCError(RPC_WALLET_ERROR, "Rescan is disabled when blocks are pruned");
+                          }
+
+                          WalletRescanReserver reserver(*pwallet);
+                          if (fRescan && !reserver.reserve()) {
+                              throw JSONRPCError(RPC_WALLET_ERROR, "Wallet is currently rescanning. Abort existing rescan or wait.");
+                          }
+
+                          std::optional<blsct::DoublePublicKey> destination;
+                          {
+                              LOCK(pwallet->cs_wallet);
+                              auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+                              destination = blsct_km->AddWatchedDestination(view_key, spend_pubkey.GetG1Point(), label);
+                              if (!destination) {
+                                  throw JSONRPCError(RPC_WALLET_ERROR, "Error adding the destination to the wallet");
+                              }
+                              // Outputs already in the wallet may now be
+                              // classified differently; drop cached credits.
+                              pwallet->MarkDirty();
+                          }
+
+                          if (fRescan) {
+                              if (has_start_height) {
+                                  RescanWalletFromHeight(*pwallet, reserver, start_height);
+                              } else {
+                                  RescanWallet(*pwallet, reserver);
+                              }
+                          }
+
+                          UniValue result(UniValue::VOBJ);
+                          result.pushKV("address", EncodeDestination(CTxDestination(*destination)));
+                          result.pushKV("label", label);
+                          return result;
+                      }};
+}
+
+RPCHelpMan removeblsctdestination()
+{
+    return RPCHelpMan{"removeblsctdestination",
+                      "\nStop watching a destination imported with importblsctdestination.\n"
+                      "Outputs already detected stay in the wallet's history but are no longer listed\n"
+                      "as unspent or counted in the watch-only balance.\n",
+                      {
+                          {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The destination's BLSCT address, as returned by importblsctdestination"},
+                      },
+                      RPCResult{RPCResult::Type::BOOL, "", "true if the destination was removed"},
+                      RPCExamples{
+                          HelpExampleCli("removeblsctdestination", "\"<address>\"") +
+                          HelpExampleRpc("removeblsctdestination", "\"<address>\"")},
+                      [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+                          std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
+                          if (!pwallet) return UniValue::VNULL;
+
+                          const CTxDestination dest = DecodeDestination(request.params[0].get_str());
+                          const auto* destination = std::get_if<blsct::DoublePublicKey>(&dest);
+                          if (!destination) {
+                              throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid BLSCT address");
+                          }
+
+                          LOCK(pwallet->cs_wallet);
+                          auto blsct_km = pwallet->GetBLSCTKeyMan();
+                          if (!blsct_km || !blsct_km->GetWatchedDestinations().contains(*destination)) {
+                              throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "The address is not a watched destination");
+                          }
+                          if (!blsct_km->RemoveWatchedDestination(*destination)) {
+                              throw JSONRPCError(RPC_WALLET_ERROR, "Error removing the destination from the wallet");
+                          }
+                          pwallet->MarkDirty();
+                          return true;
+                      }};
+}
 } // namespace wallet

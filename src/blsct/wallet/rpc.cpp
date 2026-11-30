@@ -3145,7 +3145,7 @@ RPCHelpMan listblsctunspent()
                     {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "navio address"},
                 },
             },
-            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}}, RPCArgOptions{.oneline_description = "query_options"}},
+            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}, {"include_unsafe", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include outputs of unconfirmed transactions not created by this wallet, e.g. a payment to a watched destination still in the mempool (needs minconf=0)"}}, RPCArgOptions{.oneline_description = "query_options"}},
         },
         RPCResult{
             RPCResult::Type::ARR, "", "", {
@@ -3157,9 +3157,11 @@ RPCHelpMan listblsctunspent()
                                                                                  {RPCResult::Type::NUM, "confirmations", "The number of confirmations"},
                                                                                  {RPCResult::Type::BOOL, "spendable", "Whether the output may be selected for spending right now (depends on coin control / wallet state)"},
                                                                                  {RPCResult::Type::BOOL, "signable", "Whether the wallet can derive a non-zero spending key for this output. Outputs imported via importblsctscript (e.g. HTLCs) are reported as signable=false because the wallet only holds view material for them."},
-                                                                                 {RPCResult::Type::BOOL, "watchonly", "Whether this output matches an imported watch-only scriptPubKey (e.g. an HTLC added via importblsctscript)"},
+                                                                                 {RPCResult::Type::BOOL, "watchonly", "Whether this output matches an imported watch-only scriptPubKey (e.g. an HTLC added via importblsctscript) or pays a destination imported with importblsctdestination"},
                                                                                  {RPCResult::Type::STR, "scriptAddress", /*optional=*/true, "The decoded destination address for the output script, omitted when the script has no standard destination"},
                                                                                  {RPCResult::Type::STR_HEX, "scriptPubKey", "The scriptPubKey of the output"},
+                                                                                 {RPCResult::Type::STR_HEX, "ephemeralKey", /*optional=*/true, "The output's ephemeral key; only for outputs paid to a destination imported with importblsctdestination"},
+                                                                                 {RPCResult::Type::STR_HEX, "gamma", /*optional=*/true, "The recovered blinding factor of the output's amount commitment; only for outputs paid to a destination imported with importblsctdestination"},
                                                                              }},
                                           }},
 
@@ -3193,6 +3195,7 @@ RPCHelpMan listblsctunspent()
                 }
             }
 
+            bool include_unsafe = false;
             wallet::CoinFilterParams filter_coins;
             filter_coins.min_amount = 0;
             // Surface watch-only outputs (e.g. HTLC scripts imported via
@@ -3209,7 +3212,8 @@ RPCHelpMan listblsctunspent()
                                  {"maximumAmount", UniValueType()},
                                  {"minimumSumAmount", UniValueType()},
                                  {"maximumCount", UniValueType(UniValue::VNUM)},
-                                 {"include_immature_coinbase", UniValueType(UniValue::VBOOL)}},
+                                 {"include_immature_coinbase", UniValueType(UniValue::VBOOL)},
+                                 {"include_unsafe", UniValueType(UniValue::VBOOL)}},
                                 true, true);
 
                 if (options.exists("minimumAmount"))
@@ -3227,6 +3231,10 @@ RPCHelpMan listblsctunspent()
                 if (options.exists("include_immature_coinbase")) {
                     filter_coins.include_immature_coinbase = options["include_immature_coinbase"].get_bool();
                 }
+
+                if (options.exists("include_unsafe")) {
+                    include_unsafe = options["include_unsafe"].get_bool();
+                }
             }
 
             // Make sure the results are valid at least up to the most recent block
@@ -3240,8 +3248,14 @@ RPCHelpMan listblsctunspent()
                 cctl.m_avoid_address_reuse = false;
                 cctl.m_min_depth = nMinDepth;
                 cctl.m_max_depth = nMaxDepth;
+                cctl.m_include_unsafe_inputs = include_unsafe;
                 LOCK(pwallet->cs_wallet);
-                vecOutputs = (pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? AvailableBlsctCoins(*pwallet, &cctl, filter_coins) : AvailableCoins(*pwallet, nullptr, std::nullopt, filter_coins)).All();
+                // The transaction-storage path takes no coin control (so no
+                // depth limits, as before); include_unsafe still applies.
+                wallet::CCoinControl unsafe_cctl;
+                unsafe_cctl.m_include_unsafe_inputs = true;
+                unsafe_cctl.m_avoid_address_reuse = true;
+                vecOutputs = (pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? AvailableBlsctCoins(*pwallet, &cctl, filter_coins) : AvailableCoins(*pwallet, include_unsafe ? &unsafe_cctl : nullptr, std::nullopt, filter_coins)).All();
             }
 
             LOCK(pwallet->cs_wallet);
@@ -3251,6 +3265,17 @@ RPCHelpMan listblsctunspent()
             for (const wallet::COutput& out : vecOutputs) {
                 CTxDestination address = blsct_km->GetDestination(out.txout);
                 bool fValidAddress = address.index() > 0;
+                // An output paid to a destination imported with
+                // importblsctdestination: report that destination, its label
+                // and what a spender needs besides the one-time key.
+                std::optional<blsct::WatchedDestinationMatch> watched;
+                if (!fValidAddress) {
+                    watched = blsct_km->MatchWatchedDestination(out.txout);
+                    if (watched) {
+                        address = watched->destination;
+                        fValidAddress = true;
+                    }
+                }
 
                 if (destinations.size() && (!fValidAddress || !destinations.contains(address)))
                     continue;
@@ -3269,9 +3294,23 @@ RPCHelpMan listblsctunspent()
                 if (fValidAddress) {
                     entry.pushKV("address", EncodeDestination(address));
 
-                    const auto* address_book_entry = pwallet->FindAddressBookEntry(address);
-                    if (address_book_entry) {
+                    if (watched) {
+                        const auto watched_destinations = blsct_km->GetWatchedDestinations();
+                        const auto it = watched_destinations.find(watched->destination);
+                        if (it != watched_destinations.end()) entry.pushKV("label", it->second.label);
+                    } else if (const auto* address_book_entry = pwallet->FindAddressBookEntry(address)) {
                         entry.pushKV("label", address_book_entry->GetLabel());
+                    }
+                }
+
+                if (watched) {
+                    entry.pushKV("ephemeralKey", HexStr(blsct::PublicKey(out.txout.blsctData.ephemeralKey).GetVch()));
+                    // Output storage keeps the recovered data per output;
+                    // otherwise it is on the wallet transaction.
+                    if (const auto* wout = pwallet->GetWalletOutput(out.outpoint)) {
+                        entry.pushKV("gamma", blsct::FormatRecoveredGamma(wout->blsctRecoveryData.gamma));
+                    } else if (const auto* wtx = pwallet->GetWalletTxFromOutpoint(out.outpoint)) {
+                        entry.pushKV("gamma", blsct::FormatRecoveredGamma(wtx->GetBLSCTRecoveryData(out.outpoint).gamma));
                     }
                 }
 

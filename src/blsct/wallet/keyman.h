@@ -28,6 +28,23 @@
 #include <optional>
 
 namespace blsct {
+//! An external destination DoublePublicKey(view_key*G1, spend) imported for
+//! watching (importblsctdestination). Neither key belongs to the wallet: the
+//! wallet holds the private view scalar, which is enough to detect outputs
+//! paid to the destination and to recover their amounts, but not to spend
+//! them.
+struct WatchedDestination {
+    BlstScalar view_key;
+    BlstG1Point spend_key;
+    std::string label;
+};
+
+//! A match of an output against a watched destination.
+struct WatchedDestinationMatch {
+    DoublePublicKey destination;
+    //! view_key * ephemeralKey: the recovery nonce of the output.
+    BlstG1Point nonce;
+};
 
 const int64_t CHANGE_ACCOUNT = -1;
 const int64_t STAKING_ACCOUNT = -2;
@@ -109,6 +126,13 @@ private:
     std::set<CScript> setWatchOnly GUARDED_BY(cs_KeyStore);
     WatchOnlyScriptMap m_script_metadata GUARDED_BY(cs_KeyStore);
     WatchOnlyNonceMap m_watch_only_nonces GUARDED_BY(cs_KeyStore);
+    std::map<DoublePublicKey, WatchedDestination> m_watched_destinations GUARDED_BY(cs_KeyStore);
+    //! Positive matches against m_watched_destinations, keyed by a hash of the
+    //! output's (ephemeralKey, spendingKey). Matching costs one scalar
+    //! multiplication per watched destination; the balance and listing paths
+    //! ask IsMine about the same watched outputs repeatedly, so remember them.
+    //! Cleared whenever a destination is removed.
+    mutable std::map<uint256, WatchedDestinationMatch> m_watched_destination_matches GUARDED_BY(cs_KeyStore);
 
     int64_t nTimeFirstKey GUARDED_BY(cs_KeyStore) = 0;
     //! Number of pre-generated SubAddresses
@@ -414,11 +438,27 @@ public:
 
     /** Watch-only script management */
     bool AddWatchOnly(const CScript& script, const std::optional<blsct::PublicKey>& recovery_nonce = std::nullopt);
-    //! Whether any script is watched (e.g. imported with importblsctscript).
+    //! Whether any script (importblsctscript) or destination
+    //! (importblsctdestination) is watched.
     bool HaveWatchOnly() const;
     void LoadWatchOnly(const CScript& script);
     void LoadWatchOnlyRecoveryNonce(const CScript& script, const blsct::PublicKey& nonce);
     std::optional<blsct::PublicKey> GetWatchOnlyRecoveryNonce(const CScript& script) const;
+
+    /** Watched external destinations (importblsctdestination) */
+    //! Persist and start watching DoublePublicKey(view_key*G1, spend_key).
+    //! Returns the destination, or nullopt if it could not be written.
+    std::optional<DoublePublicKey> AddWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label);
+    void LoadWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label);
+    //! Stop watching a destination. Returns false if it was not watched or
+    //! could not be erased from the database.
+    bool RemoveWatchedDestination(const DoublePublicKey& destination);
+    std::map<DoublePublicKey, WatchedDestination> GetWatchedDestinations() const;
+    //! The watched destination `txout` pays to, with its recovery nonce.
+    std::optional<WatchedDestinationMatch> MatchWatchedDestination(const CTxOut& txout) const;
+    //! The nonce that recovers the amount of a watch-only output: the
+    //! imported script's recovery nonce, else the watched destination's.
+    std::optional<BlstG1Point> GetWatchOnlyNonce(const CTxOut& txout) const;
 };
 } // namespace blsct
 
