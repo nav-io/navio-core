@@ -576,24 +576,40 @@ public:
     /**
      * Privacy scores (see wallet/privacy_score.h).
      *
-     * A coin's score is stored when the transaction holding it is synced
-     * (mempool, block, rescan) or committed, computed from that transaction
-     * as it is then seen: a block tx the staker merged our send into scores
-     * our change with the block tx's foreign inputs. Each sync recomputes it,
-     * so the latest view of the transaction holding the coin wins, as it does
-     * for the coin's state. A coin's descendants are not rescored when its
-     * score changes; they are when their own transaction is synced again.
+     * A coin's score is computed from the transaction as it was relayed:
+     * the send we committed or broadcast, the aggregate we joined, or the
+     * transaction as it reached our mempool. That is what an observer of
+     * the network saw, so only its foreign inputs make the coin ambiguous.
+     *
+     * A later form cannot add to that. The staker merges unrelated sends
+     * into one block tx, but a mempool watcher already saw ours on its own,
+     * so a block sync keeps a coin's score (outids survive the merge), and a
+     * mempool sync (a merged form, or a block tx back in the mempool after a
+     * disconnect) only lowers it. A coin first seen in a block (a rescan of
+     * a fresh wallet, or a tx that never reached our mempool) has no relayed
+     * form to score: it scores from our own inputs alone, as if nothing were
+     * mixed in, so a score never overstates the ambiguity.
+     *
+     * A coin's descendants are not rescored when its score changes; they are
+     * when their own transaction is synced again.
      */
     //! The stored score of our coin `outpoint`; nullopt if it is unknown or not ours.
     std::optional<PrivacyMilliBits> GetCoinPrivacyMilliBits(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! The score of the coins of ours that `tx` creates, from what it spends.
-    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! Set the scores of `wtx`'s outputs that are ours. Returns whether any changed.
-    bool UpdateTxPrivacyScores(CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Without `count_foreign`, only our own inputs count (see above).
+    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign = true) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Our coins' known scores among `tx`'s outputs, by outid: taken before a
+    //! block tx replaces the sends it merged, to carry their scores over.
+    std::map<uint256, PrivacyMilliBits> GetKnownOutputPrivacyScores(const CTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Set the scores of `wtx`'s outputs that are ours. `relayed` says
+    //! whether `wtx` is synced from the mempool (see above): if so, a known
+    //! score (on `wtx` or in `prior`) can only drop; if not, it is kept.
+    //! Returns whether any changed.
+    bool UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map<uint256, PrivacyMilliBits>& prior = {}) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! UpdateTxPrivacyScores(), writing `wtx` when they changed.
-    void RecordTxPrivacyScores(CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
-    //! Record it on the mapOutputs rows of `tx`'s outputs, writing the changed rows.
-    void UpdateOutputPrivacyScores(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    void RecordTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map<uint256, PrivacyMilliBits>& prior = {}) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! The same for the mapOutputs rows of `tx`'s outputs, writing the changed rows.
+    void UpdateOutputPrivacyScores(const CTransaction& tx, bool relayed) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Return depth of transaction in blockchain:
