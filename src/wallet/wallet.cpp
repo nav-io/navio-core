@@ -1917,6 +1917,10 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
                     }
                 }
             }
+            // Likewise the rows' privacy scores. Only a mempool sync counts the
+            // tx's foreign inputs, and never raises a known score: a block tx
+            // the staker merged our send into keeps the score the send gave.
+            UpdateOutputPrivacyScores(tx, /*relayed=*/std::holds_alternative<TxStateInMempool>(state));
 
             for (size_t i = 0; i < tx.vin.size(); i++) {
                 auto txin = tx.vin[i];
@@ -2044,6 +2048,10 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
             if (!merged_txs.empty() && merged_debit == GetDebit(tx, ISMINE_ALL)) own_fee = merged_fee;
         }
 
+        // The scores the sends this tx replaces gave our coins, which keep
+        // their outids in it: the zap below drops those sends.
+        const std::map<uint256, PrivacyMilliBits> prior_scores{GetKnownOutputPrivacyScores(tx)};
+
         std::vector<uint256> vHashOut;
 
         if (vHashToZap.size() > 0 && ZapSelectTx(vHashToZap, vHashOut) != DBErrors::LOAD_OK) {
@@ -2113,6 +2121,9 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
                 // As we only store arriving transaction in this process, and we don't want an inconsistent state, let's throw an error.
                 throw std::runtime_error("DB error adding transaction to wallet, write failed");
             }
+            // The privacy scores of the tx's outputs, as the output-storage
+            // path records them (see the privacy scores in wallet.h).
+            RecordTxPrivacyScores(*wtx, /*relayed=*/std::holds_alternative<TxStateInMempool>(state), prior_scores);
 
             return true;
         }
@@ -3438,6 +3449,7 @@ void CWallet::CommitTransaction(CTransactionRef tx, mapValue_t mapValue, std::ve
     if (!wtx) {
         throw std::runtime_error(std::string(__func__) + ": Wallet db error, transaction commit failed");
     }
+    RecordTxPrivacyScores(*wtx, /*relayed=*/true);
 
     if (!tx->IsBLSCT()) {
         // Notify that old coins are spent
@@ -3514,6 +3526,7 @@ bool CWallet::RecordBroadcastTransaction(CTransactionRef tx, const std::vector<C
         WalletLogPrintf("%s: Wallet db error, failed to record broadcast transaction %s\n", __func__, tx->GetHash().ToString());
         return false;
     }
+    RecordTxPrivacyScores(*wtx, /*relayed=*/true);
 
     // The mirror writes mempool spend/receive states; once the sync
     // callbacks moved the tx on (confirmed, or out of the mempool), their
@@ -3582,6 +3595,12 @@ void CWallet::MirrorBlsctBroadcast(const CTransaction& tx)
             /*state_spent=*/TxStateInactive{},
             /*fCoinbase=*/tx.IsCoinBase());
         if (!wout) output_write_failed = true;
+    }
+    // These rows score as the tx we broadcast; a later block sync keeps it.
+    try {
+        UpdateOutputPrivacyScores(tx, /*relayed=*/true);
+    } catch (const std::runtime_error&) {
+        output_write_failed = true;
     }
     if (write_failed) {
         throw std::runtime_error(std::string(__func__) + ": Wallet db error, failed to update spent BLSCT output state");
@@ -5251,6 +5270,138 @@ ScriptPubKeyMan* CWallet::AddWalletDescriptor(WalletDescriptor& desc, const Flat
     spk_man->WriteDescriptor();
 
     return spk_man;
+}
+
+namespace {
+//! Whether `outpoint` is a coin of ours and, if so, its stored score. A
+//! mapOutputs row is the record an output-storage wallet keeps scores on, so
+//! it comes before the wallet tx a locally-created send also has.
+std::optional<std::optional<PrivacyMilliBits>> LookupOwnCoinScore(const CWallet& wallet, const COutPoint& outpoint) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (const CWalletOutput* wout = wallet.GetWalletOutput(outpoint)) {
+        if (wout->out && wallet.IsMine(*wout->out) != ISMINE_NO) return wout->m_privacy_milli_bits;
+    }
+    if (const CWalletTx* wtx = wallet.GetWalletTxFromOutpoint(outpoint)) {
+        const int ix = wtx->GetOutputIndexFromHash(outpoint);
+        if (ix >= 0 && static_cast<size_t>(ix) < wtx->tx->vout.size() && wallet.IsMine(wtx->tx->vout[ix]) != ISMINE_NO) {
+            return wtx->GetPrivacyMilliBits(ix);
+        }
+    }
+    return std::nullopt;
+}
+//! The lower of a coin's known score and a newly computed one: a later form
+//! of the tx holding the coin cannot undo what the first one revealed. An
+//! unknown score on either side gives the other.
+std::optional<PrivacyMilliBits> MinPrivacyMilliBits(const std::optional<PrivacyMilliBits>& known, const std::optional<PrivacyMilliBits>& computed)
+{
+    if (!known) return computed;
+    if (!computed) return known;
+    return std::min(*known, *computed);
+}
+} // namespace
+
+std::optional<PrivacyMilliBits> CWallet::GetCoinPrivacyMilliBits(const COutPoint& outpoint) const
+{
+    AssertLockHeld(cs_wallet);
+    return LookupOwnCoinScore(*this, outpoint).value_or(std::nullopt);
+}
+
+std::optional<PrivacyMilliBits> CWallet::ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign) const
+{
+    AssertLockHeld(cs_wallet);
+    // An input spending an output of the same tx (a chain of sends the
+    // staker merged into one block tx) is no source of its own: it comes out
+    // of the tx's other inputs, which are already counted.
+    std::set<COutPoint> created;
+    for (const Outid& out_id : tx.GetOutputIds()) created.emplace(out_id);
+    uint64_t foreign{0};
+    std::vector<std::optional<PrivacyMilliBits>> own;
+    for (const CTxIn& txin : tx.vin) {
+        if (created.contains(txin.prevout)) continue;
+        if (const auto score = LookupOwnCoinScore(*this, txin.prevout)) {
+            own.push_back(*score);
+        } else if (count_foreign) {
+            ++foreign;
+        }
+    }
+    return ComputePrivacyMilliBits(foreign, own);
+}
+
+std::map<uint256, PrivacyMilliBits> CWallet::GetKnownOutputPrivacyScores(const CTransaction& tx) const
+{
+    AssertLockHeld(cs_wallet);
+    std::map<uint256, PrivacyMilliBits> known;
+    for (const Outid& out_id : tx.GetOutputIds()) {
+        if (const auto score = LookupOwnCoinScore(*this, COutPoint{out_id}); score && *score) {
+            known.emplace(out_id.ToUint256(), **score);
+        }
+    }
+    return known;
+}
+
+bool CWallet::UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map<uint256, PrivacyMilliBits>& prior) const
+{
+    AssertLockHeld(cs_wallet);
+    const CTransaction& tx = *wtx.tx;
+    std::map<uint32_t, PrivacyMilliBits> scores;
+    if (tx.IsBLSCT()) {
+        // Computed once, and only when some coin needs it.
+        std::optional<std::optional<PrivacyMilliBits>> computed;
+        for (uint32_t i = 0; i < tx.vout.size(); ++i) {
+            if (IsMine(tx.vout[i]) == ISMINE_NO) continue;
+            std::optional<PrivacyMilliBits> known;
+            if (const auto it = wtx.m_privacy_milli_bits.find(i); it != wtx.m_privacy_milli_bits.end()) {
+                known = it->second;
+            } else if (const auto it = prior.find(tx.GetOutputId(i).ToUint256()); it != prior.end()) {
+                known = it->second;
+            }
+            if (known && !relayed) {
+                scores.emplace(i, *known);
+                continue;
+            }
+            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
+            const auto score{MinPrivacyMilliBits(known, *computed)};
+            if (score) scores.emplace(i, *score);
+        }
+    }
+    if (scores == wtx.m_privacy_milli_bits) return false;
+    wtx.m_privacy_milli_bits = std::move(scores);
+    return true;
+}
+
+void CWallet::RecordTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map<uint256, PrivacyMilliBits>& prior)
+{
+    AssertLockHeld(cs_wallet);
+    if (!UpdateTxPrivacyScores(wtx, relayed, prior)) return;
+    // A failed write leaves the new scores in memory only; the next sync
+    // writes them again.
+    if (!WalletBatch(GetDatabase(), /*_fFlushOnClose=*/false).WriteTx(wtx)) {
+        WalletLogPrintf("%s: failed to record the privacy scores of %s\n", __func__, wtx.GetHash().ToString());
+    }
+}
+
+void CWallet::UpdateOutputPrivacyScores(const CTransaction& tx, bool relayed)
+{
+    AssertLockHeld(cs_wallet);
+    // Computed once, and only when some row needs it.
+    std::optional<std::optional<PrivacyMilliBits>> computed;
+    std::optional<WalletBatch> batch;
+    for (size_t i = 0; i < tx.vout.size(); ++i) {
+        const auto it = mapOutputs.find(COutPoint{tx.GetOutputId(i)});
+        if (it == mapOutputs.end()) continue;
+        CWalletOutput& wout = it->second;
+        // A block sync keeps the score the relayed tx gave the row.
+        if (!relayed && wout.m_privacy_milli_bits) continue;
+        if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
+        const auto score{MinPrivacyMilliBits(wout.m_privacy_milli_bits, *computed)};
+        if (wout.m_privacy_milli_bits == score) continue;
+        wout.m_privacy_milli_bits = score;
+        if (!batch) batch.emplace(GetDatabase(), /*_fFlushOnClose=*/false);
+        if (!batch->WriteOutput(it->first, wout)) {
+            throw std::runtime_error("DB error recording an output's privacy score, write failed");
+        }
+    }
 }
 
 OwnSpentCoins GetOwnSpentCoins(const CWallet& wallet, const CTransaction& tx)
