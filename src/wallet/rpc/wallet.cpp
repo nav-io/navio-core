@@ -1022,6 +1022,8 @@ RPCHelpMan listdescriptors();
 RPCHelpMan backupwallet();
 RPCHelpMan restorewallet();
 RPCHelpMan importblsctscript();
+RPCHelpMan importblsctdestination();
+RPCHelpMan removeblsctdestination();
 
 // coins
 RPCHelpMan getreceivedbyaddress();
@@ -1099,6 +1101,8 @@ Span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &getwalletinfo},
         {"wallet", &importaddress},
         {"wallet", &importblsctscript},
+        {"wallet", &importblsctdestination},
+        {"wallet", &removeblsctdestination},
         {"wallet", &importdescriptors},
         {"wallet", &importmulti},
         {"wallet", &importprivkey},

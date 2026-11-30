@@ -74,10 +74,11 @@ const std::string WATCHS{"watchs"};
 const std::string BLSCTWATCHMETA{"blsctwatchmeta"};
 const std::string BLSCTWATCHS{"blsctwatchs"};
 const std::string BLSCTWATCHNONCE{"blsctwatchnonce"};
+const std::string BLSCTWATCHDEST{"blsctwatchdest"};
 const std::string BLSCTBLINDINGKEY{"blsctblindingkey"};
 const std::string BLSCTBLINDINGGEN{"blsctblindinggen"};
 const std::unordered_set<std::string> LEGACY_TYPES{CRYPTED_KEY, CSCRIPT, DEFAULTKEY, HDCHAIN, KEYMETA, KEY, OLD_KEY, POOL, WATCHMETA, WATCHS};
-const std::unordered_set<std::string> BLSCT_TYPES{CRYPTED_BLSCTKEY, BLSCTKEY, VIEWKEY, SPENDKEY, BLSCTKEYMETA, BLSCTWATCHMETA, BLSCTWATCHS, BLSCTMNEMONIC, CRYPTED_BLSCTMNEMONIC, BLSCTBLINDINGKEY, BLSCTBLINDINGGEN};
+const std::unordered_set<std::string> BLSCT_TYPES{CRYPTED_BLSCTKEY, BLSCTKEY, VIEWKEY, SPENDKEY, BLSCTKEYMETA, BLSCTWATCHMETA, BLSCTWATCHS, BLSCTWATCHDEST, BLSCTMNEMONIC, CRYPTED_BLSCTMNEMONIC, BLSCTBLINDINGKEY, BLSCTBLINDINGGEN};
 const std::unordered_set<std::string> BLSCTKEY_TYPES{CRYPTED_BLSCTKEY, BLSCTKEY};
 } // namespace DBKeys
 
@@ -326,6 +327,18 @@ bool WalletBatch::WriteBLSCTWatchOnlyNonce(const CScript& dest, const blsct::Pub
 bool WalletBatch::EraseBLSCTWatchOnlyNonce(const CScript& dest)
 {
     return EraseIC(std::make_pair(DBKeys::BLSCTWATCHNONCE, dest));
+}
+
+bool WalletBatch::WriteBLSCTWatchedDestination(const blsct::DoublePublicKey& destination, const std::vector<unsigned char>& view_key, const std::string& label)
+{
+    // The view scalar is stored in the clear, like the wallet's own view key:
+    // it lets the holder see what the destination receives, not spend it.
+    return WriteIC(std::make_pair(DBKeys::BLSCTWATCHDEST, destination.GetVch()), std::make_pair(view_key, label));
+}
+
+bool WalletBatch::EraseBLSCTWatchedDestination(const blsct::DoublePublicKey& destination)
+{
+    return EraseIC(std::make_pair(DBKeys::BLSCTWATCHDEST, destination.GetVch()));
 }
 
 bool WalletBatch::WriteBLSCTBlindingGeneration(const uint256& anchor, uint32_t generation)
@@ -1259,6 +1272,24 @@ static DBErrors LoadLegacyWalletRecords(CWallet* pwallet, DatabaseBatch& batch, 
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, blsct_watch_nonce_res.m_result);
+
+    LoadResult blsct_watch_dest_res = LoadRecords(pwallet, batch, DBKeys::BLSCTWATCHDEST,
+        [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
+        std::vector<unsigned char> destination_bytes;
+        key >> destination_bytes;
+        std::vector<unsigned char> view_key_bytes;
+        std::string label;
+        value >> view_key_bytes >> label;
+        const blsct::DoublePublicKey destination(destination_bytes);
+        blsct::PublicKey spend_key;
+        if (view_key_bytes.size() != 32 || !destination.GetSpendKey(spend_key) || !spend_key.IsValid()) {
+            err = "Error reading wallet database: invalid watched BLSCT destination";
+            return DBErrors::CORRUPT;
+        }
+        pwallet->GetOrCreateBLSCTKeyMan()->LoadWatchedDestination(BlstScalar(view_key_bytes), spend_key.GetG1Point(), label);
+        return DBErrors::LOAD_OK;
+    });
+    result = std::max(result, blsct_watch_dest_res.m_result);
 
     LoadResult blsct_blinding_gen_res = LoadRecords(pwallet, batch, DBKeys::BLSCTBLINDINGGEN,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {

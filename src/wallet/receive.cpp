@@ -48,12 +48,23 @@ CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const ismine
             CAmount ret = 0;
             auto blsct_man = wallet.GetBLSCTKeyMan();
             if (blsct_man) {
-                auto result = blsct_man->RecoverOutputs({txout});
-                if (result.is_completed) {
-                    auto xs = result.amounts;
-                    for (auto& res : xs) {
-                        if (res.id == 0)
+                bool recovered = false;
+                auto take = [&](const auto& result) {
+                    if (!result.is_completed) return;
+                    for (const auto& res : result.amounts) {
+                        if (res.id == 0 && !res.gamma.IsZero()) {
                             ret = res.amount;
+                            recovered = true;
+                        }
+                    }
+                };
+                take(blsct_man->RecoverOutputs({txout}));
+                // A watch-only output (an imported script or a watched
+                // destination) does not open with the wallet's view key, but
+                // with the nonce registered for it, as in AddToWallet.
+                if (!recovered) {
+                    if (const auto nonce = blsct_man->GetWatchOnlyNonce(txout)) {
+                        take(blsct_man->RecoverOutputsWithNonce({txout}, *nonce));
                     }
                 }
             }

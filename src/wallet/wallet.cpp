@@ -1262,8 +1262,10 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
                     try_store_recovery(blsct_man->RecoverOutputs({*wout.out}));
                 }
                 if (!has_recovery_data) {
-                    if (const auto watch_only_nonce = blsct_man->GetWatchOnlyRecoveryNonce(wout.out->scriptPubKey)) {
-                        try_store_recovery(blsct_man->RecoverOutputsWithNonce({*wout.out}, watch_only_nonce->GetG1Point()));
+                    // An imported script's recovery nonce, or a watched
+                    // destination's (importblsctdestination).
+                    if (const auto watch_only_nonce = blsct_man->GetWatchOnlyNonce(*wout.out)) {
+                        try_store_recovery(blsct_man->RecoverOutputsWithNonce({*wout.out}, *watch_only_nonce));
                     }
                 }
             }
@@ -1432,12 +1434,12 @@ CWalletTx* CWallet::AddToWallet(CTransactionRef tx, const TxState& state, const 
                     continue;
                 }
 
-                const auto watch_only_nonce = blsct_man->GetWatchOnlyRecoveryNonce(wtx.tx->vout[i].scriptPubKey);
+                const auto watch_only_nonce = blsct_man->GetWatchOnlyNonce(wtx.tx->vout[i]);
                 if (!watch_only_nonce) {
                     continue;
                 }
 
-                auto nonce_result = blsct_man->RecoverOutputsWithNonce({wtx.tx->vout[i]}, watch_only_nonce->GetG1Point());
+                auto nonce_result = blsct_man->RecoverOutputsWithNonce({wtx.tx->vout[i]}, *watch_only_nonce);
                 if (nonce_result.is_completed && !nonce_result.amounts.empty() && !nonce_result.amounts[0].gamma.IsZero()) {
                     auto recovered = nonce_result.amounts[0];
                     recovered.id = i;
