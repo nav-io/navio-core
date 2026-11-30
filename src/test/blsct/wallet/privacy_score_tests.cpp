@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/wallet/txfactory.h>
+#include <interfaces/chain.h>
+#include <kernel/chain.h>
 #include <blsct/wallet/txfactory_global.h>
 #include <script/script.h>
 #include <streams.h>
@@ -159,7 +161,7 @@ struct ScoreWallet {
     ScoreWallet(interfaces::Chain* chain, bool output_storage) : storage{output_storage}
     {
         wallet = std::make_shared<CWallet>(chain, "", CreateMockableWalletDatabase());
-        wallet->InitWalletFlags(WALLET_FLAG_BLSCT | (output_storage ? WALLET_FLAG_BLSCT_OUTPUT_STORAGE : 0));
+        wallet->InitWalletFlags(output_storage ? WALLET_FLAG_BLSCT | WALLET_FLAG_BLSCT_OUTPUT_STORAGE : WALLET_FLAG_BLSCT);
         LOCK(wallet->cs_wallet);
         km = wallet->GetOrCreateBLSCTKeyMan();
         BOOST_REQUIRE(km->SetupGeneration({}, blsct::IMPORT_MASTER_KEY, true));
@@ -209,11 +211,26 @@ static std::optional<PrivacyMilliBits> ListedScore(CWallet& wallet, bool storage
     return std::nullopt;
 }
 
+//! Sync `tx` as confirmed in a new block on top of the wallet's tip.
+static void ConnectTx(CWallet& wallet, const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    CBlock block;
+    block.vtx.push_back(tx);
+    const uint256 block_hash{InsecureRand256()};
+    const uint256 prev_hash{wallet.GetLastBlockHash()};
+    interfaces::BlockInfo info{block_hash};
+    info.prev_hash = &prev_hash;
+    info.height = wallet.GetLastBlockHeight() + 1;
+    info.data = &block;
+    wallet.blockConnected(ChainstateRole::NORMAL, info);
+}
+
 static void CheckSyncedScores(interfaces::Chain* chain, bool output_storage)
 {
     ScoreWallet w(chain, output_storage);
     CWallet& wallet = *w.wallet;
     LOCK(wallet.cs_wallet);
+    wallet.SetBirthTime(0);
 
     // A coin paid to us by someone else scores 0.
     const CTxOut coin_a{blsct::CreateOutput(w.receive, 50 * COIN, "a").out};
@@ -260,20 +277,24 @@ static void CheckSyncedScores(interfaces::Chain* chain, bool output_storage)
     BOOST_CHECK(Score(wallet, paid_in_aggregate2) == PrivacyMilliBits{3000});
     BOOST_CHECK(ListedScore(wallet, w.storage, cover_back2) == PrivacyMilliBits{3000});
 
-    // A tx seen again in another form (a block tx the staker merged it into,
-    // with more foreign inputs) rescores the same output.
+    // A tx seen again in another form, with more foreign inputs (a block tx
+    // the staker merged it into, or such a tx back in the mempool), keeps
+    // the score its first relayed form gave: watchers saw that one alone.
     const CTxOut change_c{blsct::CreateOutput(w.change, 10 * COIN, "").out};
     const CTransactionRef own_send{ScoreWallet::MakeTx({COutPoint{change_ab.GetHash()}}, 0, {change_c})};
     wallet.transactionAddedToMempool(own_send);
     BOOST_CHECK(Score(wallet, change_c) == PrivacyMilliBits{0});
-    if (output_storage) {
-        // The full-tx wallet keeps scores per wallet tx, so the same output
-        // in a merged block tx is scored on that tx's own record instead.
-        wallet.transactionAddedToMempool(ScoreWallet::MakeTx({COutPoint{change_ab.GetHash()}}, 7, {change_c}));
-        BOOST_CHECK(Score(wallet, change_c) == PrivacyMilliBits{3000});
-        wallet.transactionAddedToMempool(own_send);
-        BOOST_CHECK(Score(wallet, change_c) == PrivacyMilliBits{0});
-    }
+    const CTransactionRef merged{ScoreWallet::MakeTx({COutPoint{change_ab.GetHash()}}, 7, {change_c})};
+    wallet.transactionAddedToMempool(merged);
+    BOOST_CHECK(Score(wallet, change_c) == PrivacyMilliBits{0});
+    ConnectTx(wallet, merged);
+    BOOST_CHECK(Score(wallet, change_c) == PrivacyMilliBits{0});
+
+    // A mixed tx first seen in a block (a rescan, or a tx that never reached
+    // our mempool) has no relayed form: only our own inputs count.
+    const CTxOut change_d{blsct::CreateOutput(w.change, 9 * COIN, "").out};
+    ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{cover_back2.GetHash()}}, 7, {change_d}));
+    BOOST_CHECK(Score(wallet, change_d) == PrivacyMilliBits{3000});
 
     // A coin stored without a score (synced before scores were recorded)
     // makes every coin spending it unknown, until a rescan rescores it.
