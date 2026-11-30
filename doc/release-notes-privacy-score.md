@@ -14,12 +14,21 @@
   scores. Every coin of ours that a transaction spending one of our coins
   creates takes the same score, including a payment to us that another
   wallet's aggregate merged with our served cover.
-- The score is computed when the transaction holding the coin is synced
-  (mempool, block, rescan) or committed, from that transaction as it is then
-  seen: a block transaction the staker merged our send into counts the
-  foreign inputs it merged. It is stored with the coin, for both
-  output-storage and full-transaction wallets; the storage format is
-  backward compatible.
+- The score is computed from the transaction as it was relayed: the send
+  this wallet committed, the aggregate it joined, or the transaction as it
+  reached the node's mempool. That is what an observer of the network saw.
+  A later form of the transaction never raises a score: a block transaction
+  the staker merged our send into keeps the score the send gave (mempool
+  watchers had already seen the send alone), and another relayed form can
+  only lower it. A coin whose transaction this wallet first sees in a block
+  (a rescan of a new wallet, or a transaction that never reached the node's
+  mempool) counts only its own inputs, so the score never overstates the
+  ambiguity. It is stored with the coin, for both output-storage and
+  full-transaction wallets; the storage format is backward compatible.
+- The score measures ambiguity towards an outside observer only. The
+  parties to an aggregate know more: the wallet that merged a served cover
+  knows which input was the cover, and a cover's server knows which outputs
+  return its coin. A score does not hide a coin from them.
 - `listblsctunspent` and `listunspent` (for BLSCT coins) report it as
   `privacy_bits`, a number with three decimals, or `null` when it is unknown.
   Coins synced before this version, and coins whose transaction spends such

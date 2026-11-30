@@ -129,6 +129,9 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         self.log.info("node0's send merges the cover, pays the producer, and is mined")
         sender.sendtoblsctaddress(self.addr(producer), 15)
         self.wait_mempool(n0, 1)
+        # Scores come from the tx as relayed, so the producer must see the
+        # aggregate in its mempool before it is mined.
+        self.wait_mempool(n1, 1)
         self.mine(n0, 1)
         assert_equal(n0.getrawmempool(), [])
         # Score from the transaction actually mined, the one spending the cover.
@@ -169,6 +172,22 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         self.mine(n1, 1)
         self.wait_until(lambda: len(self.scores(producer)) == 1, timeout=60)
         assert_equal(list(self.scores(producer).values()), [Decimal(0)])
+
+        self.log.info("A block merging our send with an unrelated one keeps the score as relayed")
+        # The miner folds both sends into one block tx, whose foreign inputs
+        # mempool watchers never saw next to ours: they must not count.
+        before = set(self.scores(producer))
+        producer.sendtoblsctaddress(self.funder_receive, 1)
+        self.funder.sendtoblsctaddress(self.addr(sender), 1)
+        self.wait_mempool(n1, 2)
+        self.mine(n1, 1)
+        block = n1.getblock(n1.getbestblockhash(), 2)
+        merged = [tx for tx in block["tx"] if before & {vin.get("outid") for vin in tx["vin"]}]
+        assert_equal(len(merged), 1)
+        assert len(merged[0]["vin"]) > 1, merged
+        self.wait_new_coins(producer, before)
+        assert_equal(list(self.scores(producer).values()), [Decimal(0)] * len(self.scores(producer)))
+        self.wait_until(lambda: len(self.scores(sender)) == 2, timeout=60)
 
         self.log.info("Scores survive a restart; rescanblockchain rebuilds the same ones")
         before = self.scores(sender)
