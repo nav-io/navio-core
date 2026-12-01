@@ -3017,7 +3017,7 @@ RPCHelpMan listblsctunspent()
                     {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "navio address"},
                 },
             },
-            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}, {"include_unsafe", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include outputs of unconfirmed transactions not created by this wallet, e.g. a payment to a watched destination still in the mempool (needs minconf=0)"}}, RPCArgOptions{.oneline_description = "query_options"}},
+            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}, {"include_unsafe", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include outputs of unconfirmed transactions not created by this wallet, e.g. a payment to a watched destination still in the mempool. Unconfirmed outputs are listed only with minconf=0, except on transaction-storage wallets, which apply no depth limits"}}, RPCArgOptions{.oneline_description = "query_options"}},
         },
         RPCResult{
             RPCResult::Type::ARR, "", "", {
@@ -3167,9 +3167,7 @@ RPCHelpMan listblsctunspent()
                     entry.pushKV("address", EncodeDestination(address));
 
                     if (watched) {
-                        const auto watched_destinations = blsct_km->GetWatchedDestinations();
-                        const auto it = watched_destinations.find(watched->destination);
-                        if (it != watched_destinations.end()) entry.pushKV("label", it->second.label);
+                        if (const auto label = blsct_km->GetWatchedDestinationLabel(watched->destination)) entry.pushKV("label", *label);
                     } else if (const auto* address_book_entry = pwallet->FindAddressBookEntry(address)) {
                         entry.pushKV("label", address_book_entry->GetLabel());
                     }

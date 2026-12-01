@@ -462,7 +462,13 @@ BOOST_FIXTURE_TEST_CASE(watched_destination_detects_output, TestingSetup)
     BOOST_CHECK(*added == dest);
     BOOST_CHECK(km->HaveWatchOnly());
 
+    const uint64_t scans_before{km->GetWatchedDestinationScans()};
     BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
+    BOOST_CHECK_EQUAL(km->GetWatchedDestinationScans(), scans_before + 1);
+    // A positive match is cached: asking again checks no destination.
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
+    BOOST_CHECK(km->GetWatchOnlyNonce(txout));
+    BOOST_CHECK_EQUAL(km->GetWatchedDestinationScans(), scans_before + 1);
     BOOST_CHECK_EQUAL(km->IsMineMode(other_output.out), wallet::ISMINE_NO);
 
     const auto match = km->MatchWatchedDestination(txout);
@@ -484,6 +490,13 @@ BOOST_FIXTURE_TEST_CASE(watched_destination_detects_output, TestingSetup)
     BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_NO);
     BOOST_CHECK(!km->GetWatchOnlyNonce(txout));
     BOOST_CHECK(!km->HaveWatchOnly());
+
+    // A stored record loads only if its view key is the one its destination
+    // (the record's key) was derived from.
+    BOOST_CHECK(!km->LoadWatchedDestination(dest, BlstScalar(uint256(uint64_t{0x7777})), "corrupt"));
+    BOOST_CHECK(!km->HaveWatchOnly());
+    BOOST_CHECK(km->LoadWatchedDestination(dest, v, "swap"));
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
 }
 
 // A chain read back out of the wallet database has to equal the one that was

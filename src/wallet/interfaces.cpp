@@ -181,7 +181,8 @@ public:
             return true;
         }
         // BLSCT wallets have no legacy ScriptPubKeyMan; their watch-only
-        // scripts (importblsctscript) live in blsct::KeyMan.
+        // scripts (importblsctscript) and watched destinations
+        // (importblsctdestination) live in blsct::KeyMan.
         auto blsct_km = m_wallet->GetBLSCTKeyMan();
         return blsct_km && blsct_km->HaveWatchOnly();
     };

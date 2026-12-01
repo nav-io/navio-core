@@ -67,16 +67,24 @@ class BlsctWatchonlyBalancesTest(BitcoinTestFramework):
         self.generate_blsct_blocks(self.miner_addr, 101)
 
         node.createwallet(wallet_name="funder", blsct=True)
-        # The watcher stores outputs, so the amount it recovers for a watched
-        # script through the registered nonce is retained and reported.
-        node.createwallet(wallet_name="watcher", blsct=True, storage_output=True)
         funder = node.get_wallet_rpc("funder")
-        watcher = node.get_wallet_rpc("watcher")
         funder_addr = funder.getnewaddress(label="", address_type="blsct")
-        watcher_addr = watcher.getnewaddress(label="", address_type="blsct")
-
         miner.sendtoblsctaddress(funder_addr, 10)
         self.generate_blsct_blocks(self.miner_addr, 1)
+
+        # Output storage keeps the amount recovered through the registered
+        # nonce per output; transaction storage recovers it when computing
+        # the credit (OutputGetCredit). Both must report it.
+        for storage in (True, False):
+            self.check_htlc_balance(funder, funder_addr, storage)
+
+    def check_htlc_balance(self, funder, funder_addr, storage):
+        node = self.nodes[0]
+        name = f"watcher_{'storage' if storage else 'full'}"
+        self.log.info(f"Watcher with storage_output={storage}")
+        node.createwallet(wallet_name=name, blsct=True, storage_output=storage)
+        watcher = node.get_wallet_rpc(name)
+        watcher_addr = watcher.getnewaddress(label="", address_type="blsct")
 
         self.log.info("A wallet watching nothing gets no watchonly section")
         assert "watchonly" not in watcher.getbalances()

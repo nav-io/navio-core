@@ -119,6 +119,9 @@ private:
     //! ask IsMine about the same watched outputs repeatedly, so remember them.
     //! Cleared whenever a destination is removed.
     mutable std::map<uint256, WatchedDestinationMatch> m_watched_destination_matches GUARDED_BY(cs_KeyStore);
+    //! How many outputs MatchWatchedDestination() checked against every
+    //! destination, i.e. missed the cache (for tests).
+    mutable uint64_t m_watched_destination_scans GUARDED_BY(cs_KeyStore){0};
 
     int64_t nTimeFirstKey GUARDED_BY(cs_KeyStore) = 0;
     //! Number of pre-generated SubAddresses
@@ -437,11 +440,17 @@ public:
     //! Persist and start watching DoublePublicKey(view_key*G1, spend_key).
     //! Returns the destination, or nullopt if it could not be written.
     std::optional<DoublePublicKey> AddWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label);
-    void LoadWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label);
+    //! Load a stored destination. Returns false if `destination` (the
+    //! record's key) is not DoublePublicKey(view_key*G1, spend_key).
+    bool LoadWatchedDestination(const DoublePublicKey& destination, const BlstScalar& view_key, const std::string& label);
     //! Stop watching a destination. Returns false if it was not watched or
     //! could not be erased from the database.
     bool RemoveWatchedDestination(const DoublePublicKey& destination);
     std::map<DoublePublicKey, WatchedDestination> GetWatchedDestinations() const;
+    //! The label of a watched destination, or nullopt if it is not watched.
+    std::optional<std::string> GetWatchedDestinationLabel(const DoublePublicKey& destination) const;
+    //! See m_watched_destination_scans.
+    uint64_t GetWatchedDestinationScans() const;
     //! The watched destination `txout` pays to, with its recovery nonce.
     std::optional<WatchedDestinationMatch> MatchWatchedDestination(const CTxOut& txout) const;
     //! The nonce that recovers the amount of a watch-only output: the
