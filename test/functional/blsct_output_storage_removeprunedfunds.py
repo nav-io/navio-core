@@ -65,6 +65,11 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.chain = 'blsctregtest'
         self.setup_clean_chain = True
+        # Plain sends: if the copy's double-spend merged a cover candidate, the
+        # original wallet could not vouch for the cover's input, so the change
+        # would be untrusted there. The merged cases are merged by the staker,
+        # not by aggregation with cover candidates.
+        self.extra_args = [["-aggregatesends=0"]] * self.num_nodes
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
