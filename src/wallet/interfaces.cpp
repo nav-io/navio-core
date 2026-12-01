@@ -170,7 +170,8 @@ public:
         }
         // A BLSCT wallet may have no legacy ScriptPubKeyMan (wallets created
         // before that change still have one); its watch-only scripts
-        // (importblsctscript) live in blsct::KeyMan.
+        // (importblsctscript) and watched destinations
+        // (importblsctdestination) live in blsct::KeyMan.
         auto blsct_km = m_wallet->GetBLSCTKeyMan();
         return blsct_km && blsct_km->HaveWatchOnly();
     };

@@ -1245,13 +1245,14 @@ static DBErrors LoadLegacyWalletRecords(CWallet* pwallet, DatabaseBatch& batch, 
         std::vector<unsigned char> view_key_bytes;
         std::string label;
         value >> view_key_bytes >> label;
-        const blsct::DoublePublicKey destination(destination_bytes);
-        blsct::PublicKey spend_key;
-        if (view_key_bytes.size() != 32 || !destination.GetSpendKey(spend_key) || !spend_key.IsValid()) {
+        // The stored view key must be the one the destination (the record's
+        // key) was derived from, or removeblsctdestination could not find
+        // the record again.
+        if (view_key_bytes.size() != 32 ||
+            !pwallet->GetOrCreateBLSCTKeyMan()->LoadWatchedDestination(blsct::DoublePublicKey(destination_bytes), BlstScalar(view_key_bytes), label)) {
             err = "Error reading wallet database: invalid watched BLSCT destination";
             return DBErrors::CORRUPT;
         }
-        pwallet->GetOrCreateBLSCTKeyMan()->LoadWatchedDestination(BlstScalar(view_key_bytes), spend_key.GetG1Point(), label);
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, blsct_watch_dest_res.m_result);

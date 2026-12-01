@@ -2390,12 +2390,18 @@ RPCHelpMan importblsctdestination()
                       "balance only, and are never selected as inputs. The one-time key that spends\n"
                       "such an output can be derived with deriveblsctonetimekey.\n"
                       "\nThe view key is stored unencrypted in the wallet, like the wallet's own view key.\n"
+                      "\nWithout start_height, rescan=true scans the whole chain from genesis; pass the\n"
+                      "height the destination was created at to keep it short. Importing a destination\n"
+                      "that is already watched only updates its label, and rescans only if start_height\n"
+                      "is given.\n"
+                      "\nEvery watched destination costs a scalar multiplication per BLSCT output the wallet\n"
+                      "checks, so remove destinations that are done with (removeblsctdestination).\n"
                       "Note: Use \"getwalletinfo\" to query the scanning progress.\n",
                       {
                           {"view_key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte private view scalar of the destination (hex)"},
                           {"spend_pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 48-byte spend point of the destination (hex)"},
                           {"label", RPCArg::Type::STR, RPCArg::Default{""}, "A label for the destination"},
-                          {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain after import"},
+                          {"rescan", RPCArg::Type::BOOL, RPCArg::Default{true}, "Rescan the blockchain after import (from genesis unless start_height is given; skipped for an already watched destination without start_height)"},
                           {"start_height", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Block height where the rescan should start. Requires rescan=true."},
                       },
                       RPCResult{RPCResult::Type::OBJ, "", "",
@@ -2468,9 +2474,12 @@ RPCHelpMan importblsctdestination()
                           }
 
                           std::optional<blsct::DoublePublicKey> destination;
+                          bool already_watched{false};
                           {
                               LOCK(pwallet->cs_wallet);
                               auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+                              already_watched = blsct_km->GetWatchedDestinationLabel(
+                                  blsct::DoublePublicKey(BlstG1Point::GetBasePoint() * view_key, spend_pubkey.GetG1Point())).has_value();
                               destination = blsct_km->AddWatchedDestination(view_key, spend_pubkey.GetG1Point(), label);
                               if (!destination) {
                                   throw JSONRPCError(RPC_WALLET_ERROR, "Error adding the destination to the wallet");
@@ -2480,7 +2489,9 @@ RPCHelpMan importblsctdestination()
                               pwallet->MarkDirty();
                           }
 
-                          if (fRescan) {
+                          // A re-import finds nothing new unless asked to
+                          // look further back.
+                          if (fRescan && (has_start_height || !already_watched)) {
                               if (has_start_height) {
                                   RescanWalletFromHeight(*pwallet, reserver, start_height);
                               } else {
@@ -2520,7 +2531,7 @@ RPCHelpMan removeblsctdestination()
 
                           LOCK(pwallet->cs_wallet);
                           auto blsct_km = pwallet->GetBLSCTKeyMan();
-                          if (!blsct_km || !blsct_km->GetWatchedDestinations().contains(*destination)) {
+                          if (!blsct_km || !blsct_km->GetWatchedDestinationLabel(*destination)) {
                               throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "The address is not a watched destination");
                           }
                           if (!blsct_km->RemoveWatchedDestination(*destination)) {

@@ -1579,11 +1579,14 @@ std::optional<DoublePublicKey> KeyMan::AddWatchedDestination(const BlstScalar& v
     return destination;
 }
 
-void KeyMan::LoadWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label)
+bool KeyMan::LoadWatchedDestination(const DoublePublicKey& destination, const BlstScalar& view_key, const std::string& label)
 {
-    const DoublePublicKey destination(BlstG1Point::GetBasePoint() * view_key, spend_key);
+    PublicKey view_pub, spend_pub;
+    if (!destination.GetViewKey(view_pub) || !destination.GetSpendKey(spend_pub) || !spend_pub.IsValid()) return false;
+    if (!(view_pub.GetG1Point() == BlstG1Point::GetBasePoint() * view_key)) return false;
     LOCK(cs_KeyStore);
-    m_watched_destinations[destination] = WatchedDestination{view_key, spend_key, label};
+    m_watched_destinations[destination] = WatchedDestination{view_key, spend_pub.GetG1Point(), label};
+    return true;
 }
 
 bool KeyMan::RemoveWatchedDestination(const DoublePublicKey& destination)
@@ -1602,6 +1605,20 @@ std::map<DoublePublicKey, WatchedDestination> KeyMan::GetWatchedDestinations() c
     return m_watched_destinations;
 }
 
+std::optional<std::string> KeyMan::GetWatchedDestinationLabel(const DoublePublicKey& destination) const
+{
+    LOCK(cs_KeyStore);
+    const auto it = m_watched_destinations.find(destination);
+    if (it == m_watched_destinations.end()) return std::nullopt;
+    return it->second.label;
+}
+
+uint64_t KeyMan::GetWatchedDestinationScans() const
+{
+    LOCK(cs_KeyStore);
+    return m_watched_destination_scans;
+}
+
 std::optional<WatchedDestinationMatch> KeyMan::MatchWatchedDestination(const CTxOut& txout) const
 {
     // An output paid to DoublePublicKey(V = v*G1, S) carries
@@ -1614,17 +1631,17 @@ std::optional<WatchedDestinationMatch> KeyMan::MatchWatchedDestination(const CTx
     const BlstG1Point& spending_key = txout.blsctData.spendingKey;
     if (ephemeral_key.IsZero() || spending_key.IsZero()) return std::nullopt;
 
-    HashWriter cache_key{};
+    // HashWriter::GetHash() invalidates the writer, so it is called once.
+    const uint256 cache_hash{(HashWriter{} << ephemeral_key << spending_key).GetHash()};
     std::map<DoublePublicKey, WatchedDestination> destinations;
     {
         LOCK(cs_KeyStore);
         if (m_watched_destinations.empty()) return std::nullopt;
-        cache_key << ephemeral_key << spending_key;
-        const auto it = m_watched_destination_matches.find(cache_key.GetHash());
+        const auto it = m_watched_destination_matches.find(cache_hash);
         if (it != m_watched_destination_matches.end()) return it->second;
         destinations = m_watched_destinations;
+        ++m_watched_destination_scans;
     }
-    const uint256 cache_hash = cache_key.GetHash();
 
     for (const auto& [destination, watched] : destinations) {
         const BlstG1Point nonce = ephemeral_key * watched.view_key;
