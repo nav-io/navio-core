@@ -948,6 +948,11 @@ wallet::isminetype KeyMan::IsMineMode(const CTxOut& txout, const std::optional<B
     if (IsMine(txout.scriptPubKey)) {
         return wallet::ISMINE_WATCH_ONLY;
     }
+    // Or one paid to an external destination imported with
+    // importblsctdestination: the wallet holds its view key only.
+    if (MatchWatchedDestination(txout)) {
+        return wallet::ISMINE_WATCH_ONLY;
+    }
     return wallet::ISMINE_NO;
 }
 
@@ -1536,7 +1541,7 @@ bool KeyMan::AddWatchOnly(const CScript& script, const std::optional<blsct::Publ
 bool KeyMan::HaveWatchOnly() const
 {
     LOCK(cs_KeyStore);
-    return !setWatchOnly.empty();
+    return !setWatchOnly.empty() || !m_watched_destinations.empty();
 }
 
 void KeyMan::LoadWatchOnly(const CScript& script)
@@ -1559,6 +1564,107 @@ std::optional<blsct::PublicKey> KeyMan::GetWatchOnlyRecoveryNonce(const CScript&
         return std::nullopt;
     }
     return it->second;
+}
+
+std::optional<DoublePublicKey> KeyMan::AddWatchedDestination(const BlstScalar& view_key, const BlstG1Point& spend_key, const std::string& label)
+{
+    const DoublePublicKey destination(BlstG1Point::GetBasePoint() * view_key, spend_key);
+
+    // Lock order as in AddWatchOnly.
+    LOCK2(m_storage.GetWalletMutex(), cs_KeyStore);
+    if (!wallet::WalletBatch(m_storage.GetDatabase()).WriteBLSCTWatchedDestination(destination, view_key.GetVch(), label)) {
+        return std::nullopt;
+    }
+    m_watched_destinations[destination] = WatchedDestination{view_key, spend_key, label};
+    return destination;
+}
+
+bool KeyMan::LoadWatchedDestination(const DoublePublicKey& destination, const BlstScalar& view_key, const std::string& label)
+{
+    PublicKey view_pub, spend_pub;
+    if (!destination.GetViewKey(view_pub) || !destination.GetSpendKey(spend_pub) || !spend_pub.IsValid()) return false;
+    if (!(view_pub.GetG1Point() == BlstG1Point::GetBasePoint() * view_key)) return false;
+    LOCK(cs_KeyStore);
+    m_watched_destinations[destination] = WatchedDestination{view_key, spend_pub.GetG1Point(), label};
+    return true;
+}
+
+bool KeyMan::RemoveWatchedDestination(const DoublePublicKey& destination)
+{
+    LOCK2(m_storage.GetWalletMutex(), cs_KeyStore);
+    if (!m_watched_destinations.contains(destination)) return false;
+    if (!wallet::WalletBatch(m_storage.GetDatabase()).EraseBLSCTWatchedDestination(destination)) return false;
+    m_watched_destinations.erase(destination);
+    m_watched_destination_matches.clear();
+    return true;
+}
+
+std::map<DoublePublicKey, WatchedDestination> KeyMan::GetWatchedDestinations() const
+{
+    LOCK(cs_KeyStore);
+    return m_watched_destinations;
+}
+
+std::optional<std::string> KeyMan::GetWatchedDestinationLabel(const DoublePublicKey& destination) const
+{
+    LOCK(cs_KeyStore);
+    const auto it = m_watched_destinations.find(destination);
+    if (it == m_watched_destinations.end()) return std::nullopt;
+    return it->second.label;
+}
+
+uint64_t KeyMan::GetWatchedDestinationScans() const
+{
+    LOCK(cs_KeyStore);
+    return m_watched_destination_scans;
+}
+
+std::optional<WatchedDestinationMatch> KeyMan::MatchWatchedDestination(const CTxOut& txout) const
+{
+    // An output paid to DoublePublicKey(V = v*G1, S) carries
+    // ephemeralKey = r*G1 and spendingKey = S + H(r*V)*G1 (see
+    // UnsignedOutput::GenerateKeys). The holder of v recomputes r*V as
+    // v*ephemeralKey, so the spending key identifies the destination exactly;
+    // the view tag only skips the second check for most foreign outputs.
+    if (!txout.HasBLSCTKeys()) return std::nullopt;
+    const BlstG1Point& ephemeral_key = txout.blsctData.ephemeralKey;
+    const BlstG1Point& spending_key = txout.blsctData.spendingKey;
+    if (ephemeral_key.IsZero() || spending_key.IsZero()) return std::nullopt;
+
+    // HashWriter::GetHash() invalidates the writer, so it is called once.
+    const uint256 cache_hash{(HashWriter{} << ephemeral_key << spending_key).GetHash()};
+    std::map<DoublePublicKey, WatchedDestination> destinations;
+    {
+        LOCK(cs_KeyStore);
+        if (m_watched_destinations.empty()) return std::nullopt;
+        const auto it = m_watched_destination_matches.find(cache_hash);
+        if (it != m_watched_destination_matches.end()) return it->second;
+        destinations = m_watched_destinations;
+        ++m_watched_destination_scans;
+    }
+
+    for (const auto& [destination, watched] : destinations) {
+        const BlstG1Point nonce = ephemeral_key * watched.view_key;
+        if (txout.blsctData.viewTag != static_cast<uint16_t>(ViewTagFromNonce(nonce))) continue;
+        const BlstG1Point expected = watched.spend_key + BlstG1Point::GetBasePoint() * BlstScalar(nonce.GetHashWithSalt(0));
+        if (!(expected == spending_key)) continue;
+
+        WatchedDestinationMatch match{destination, nonce};
+        LOCK(cs_KeyStore);
+        // Not cached if the destination was removed meanwhile.
+        if (m_watched_destinations.contains(destination)) {
+            m_watched_destination_matches.emplace(cache_hash, match);
+        }
+        return match;
+    }
+    return std::nullopt;
+}
+
+std::optional<BlstG1Point> KeyMan::GetWatchOnlyNonce(const CTxOut& txout) const
+{
+    if (const auto nonce = GetWatchOnlyRecoveryNonce(txout.scriptPubKey)) return nonce->GetG1Point();
+    if (const auto match = MatchWatchedDestination(txout)) return match->nonce;
+    return std::nullopt;
 }
 } // namespace blsct
 

@@ -433,6 +433,72 @@ BOOST_FIXTURE_TEST_CASE(external_destination_one_time_key_derivation, TestingSet
     BOOST_CHECK_EQUAL(recovered.amounts[0].amount, 42 * COIN);
 }
 
+// importblsctdestination: a wallet that watches DoublePublicKey(v*G1, S)
+// classifies outputs paid to it as watch-only and recovers their amount, and
+// nothing else.
+BOOST_FIXTURE_TEST_CASE(watched_destination_detects_output, TestingSetup)
+{
+    const BlstScalar v(uint256(uint64_t{0x1111}));
+    const auto S = blsct::PrivateKey(BlstScalar(uint256(uint64_t{0x2222}))).GetPoint();
+    const blsct::DoublePublicKey dest(blsct::PrivateKey(v).GetPoint(), S);
+
+    auto unsigned_output = blsct::CreateOutput(dest, 42 * COIN, "", TokenId(), BlstScalar(uint256(uint64_t{0x4444})));
+    const CTxOut& txout = unsigned_output.out;
+
+    // Same view key, different spend point: must not match.
+    const auto S_other = blsct::PrivateKey(BlstScalar(uint256(uint64_t{0x5555}))).GetPoint();
+    auto other_output = blsct::CreateOutput(blsct::DoublePublicKey(blsct::PrivateKey(v).GetPoint(), S_other),
+                                            7 * COIN, "", TokenId(), BlstScalar(uint256(uint64_t{0x6666})));
+
+    auto wallet = MakeBLSCTWallet(m_node.chain.get());
+    LOCK(wallet->cs_wallet);
+    auto km = wallet->GetOrCreateBLSCTKeyMan();
+
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_NO);
+    BOOST_CHECK(!km->HaveWatchOnly());
+
+    const auto added = km->AddWatchedDestination(v, S, "swap");
+    BOOST_REQUIRE(added);
+    BOOST_CHECK(*added == dest);
+    BOOST_CHECK(km->HaveWatchOnly());
+
+    const uint64_t scans_before{km->GetWatchedDestinationScans()};
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
+    BOOST_CHECK_EQUAL(km->GetWatchedDestinationScans(), scans_before + 1);
+    // A positive match is cached: asking again checks no destination.
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
+    BOOST_CHECK(km->GetWatchOnlyNonce(txout));
+    BOOST_CHECK_EQUAL(km->GetWatchedDestinationScans(), scans_before + 1);
+    BOOST_CHECK_EQUAL(km->IsMineMode(other_output.out), wallet::ISMINE_NO);
+
+    const auto match = km->MatchWatchedDestination(txout);
+    BOOST_REQUIRE(match);
+    BOOST_CHECK(match->destination == dest);
+    BOOST_CHECK(match->nonce == txout.blsctData.ephemeralKey * v);
+
+    const auto nonce = km->GetWatchOnlyNonce(txout);
+    BOOST_REQUIRE(nonce);
+    auto recovered = km->RecoverOutputsWithNonce({txout}, *nonce);
+    BOOST_REQUIRE(recovered.is_completed);
+    BOOST_REQUIRE(!recovered.amounts.empty());
+    BOOST_CHECK_EQUAL(recovered.amounts[0].amount, 42 * COIN);
+    BOOST_CHECK(recovered.amounts[0].gamma == unsigned_output.gamma);
+
+    // Removal stops the match, including the cached one.
+    BOOST_CHECK(km->RemoveWatchedDestination(dest));
+    BOOST_CHECK(!km->RemoveWatchedDestination(dest));
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_NO);
+    BOOST_CHECK(!km->GetWatchOnlyNonce(txout));
+    BOOST_CHECK(!km->HaveWatchOnly());
+
+    // A stored record loads only if its view key is the one its destination
+    // (the record's key) was derived from.
+    BOOST_CHECK(!km->LoadWatchedDestination(dest, BlstScalar(uint256(uint64_t{0x7777})), "corrupt"));
+    BOOST_CHECK(!km->HaveWatchOnly());
+    BOOST_CHECK(km->LoadWatchedDestination(dest, v, "swap"));
+    BOOST_CHECK_EQUAL(km->IsMineMode(txout), wallet::ISMINE_WATCH_ONLY);
+}
+
 // A chain read back out of the wallet database has to equal the one that was
 // written, so equality may only look at fields SERIALIZE_METHODS writes.
 BOOST_FIXTURE_TEST_CASE(hdchain_survives_a_serialization_round_trip, BasicTestingSetup)

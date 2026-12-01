@@ -576,8 +576,9 @@ RPCHelpMan getbalances()
                 balances.pushKV("mine", balances_mine);
             }
             // Watch-only material comes in two flavours: legacy scripts held by
-            // the LegacyScriptPubKeyMan, and BLSCT scripts imported with
-            // importblsctscript, which a BLSCT wallet keeps in blsct::KeyMan
+            // the LegacyScriptPubKeyMan, and BLSCT material (scripts imported
+            // with importblsctscript, destinations imported with
+            // importblsctdestination), which a BLSCT wallet keeps in blsct::KeyMan
             // (it may have no legacy ScriptPubKeyMan at all; wallets created
             // before that change still have one). Either one earns the
             // section, and the amounts are the sum of both.
