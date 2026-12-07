@@ -4,7 +4,7 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 """ Tests the utxocache:* tracepoint API interface.
-    See https://github.com/bitcoin/bitcoin/blob/master/doc/tracing.md#context-utxocache
+    See https://github.com/nav-io/navio-core/blob/master/doc/tracing.md#context-utxocache
 """
 
 import ctypes
@@ -25,8 +25,7 @@ typedef signed long long i64;
 
 struct utxocache_change
 {
-    char        txid[32];
-    u32         index;
+    char        outid[32];
     u32         height;
     i64         value;
     bool        is_coinbase;
@@ -35,11 +34,10 @@ struct utxocache_change
 BPF_PERF_OUTPUT(utxocache_add);
 int trace_utxocache_add(struct pt_regs *ctx) {
     struct utxocache_change add = {};
-    bpf_usdt_readarg_p(1, ctx, &add.txid, 32);
-    bpf_usdt_readarg(2, ctx, &add.index);
-    bpf_usdt_readarg(3, ctx, &add.height);
-    bpf_usdt_readarg(4, ctx, &add.value);
-    bpf_usdt_readarg(5, ctx, &add.is_coinbase);
+    bpf_usdt_readarg_p(1, ctx, &add.outid, 32);
+    bpf_usdt_readarg(2, ctx, &add.height);
+    bpf_usdt_readarg(3, ctx, &add.value);
+    bpf_usdt_readarg(4, ctx, &add.is_coinbase);
     utxocache_add.perf_submit(ctx, &add, sizeof(add));
     return 0;
 }
@@ -47,11 +45,10 @@ int trace_utxocache_add(struct pt_regs *ctx) {
 BPF_PERF_OUTPUT(utxocache_spent);
 int trace_utxocache_spent(struct pt_regs *ctx) {
     struct utxocache_change spent = {};
-    bpf_usdt_readarg_p(1, ctx, &spent.txid, 32);
-    bpf_usdt_readarg(2, ctx, &spent.index);
-    bpf_usdt_readarg(3, ctx, &spent.height);
-    bpf_usdt_readarg(4, ctx, &spent.value);
-    bpf_usdt_readarg(5, ctx, &spent.is_coinbase);
+    bpf_usdt_readarg_p(1, ctx, &spent.outid, 32);
+    bpf_usdt_readarg(2, ctx, &spent.height);
+    bpf_usdt_readarg(3, ctx, &spent.value);
+    bpf_usdt_readarg(4, ctx, &spent.is_coinbase);
     utxocache_spent.perf_submit(ctx, &spent, sizeof(spent));
     return 0;
 }
@@ -59,11 +56,10 @@ int trace_utxocache_spent(struct pt_regs *ctx) {
 BPF_PERF_OUTPUT(utxocache_uncache);
 int trace_utxocache_uncache(struct pt_regs *ctx) {
     struct utxocache_change uncache = {};
-    bpf_usdt_readarg_p(1, ctx, &uncache.txid, 32);
-    bpf_usdt_readarg(2, ctx, &uncache.index);
-    bpf_usdt_readarg(3, ctx, &uncache.height);
-    bpf_usdt_readarg(4, ctx, &uncache.value);
-    bpf_usdt_readarg(5, ctx, &uncache.is_coinbase);
+    bpf_usdt_readarg_p(1, ctx, &uncache.outid, 32);
+    bpf_usdt_readarg(2, ctx, &uncache.height);
+    bpf_usdt_readarg(3, ctx, &uncache.value);
+    bpf_usdt_readarg(4, ctx, &uncache.is_coinbase);
     utxocache_uncache.perf_submit(ctx, &uncache, sizeof(uncache));
     return 0;
 }
@@ -106,15 +102,14 @@ FLUSHMODE_NAME = {
 
 class UTXOCacheChange(ctypes.Structure):
     _fields_ = [
-        ("txid", ctypes.c_ubyte * 32),
-        ("index", ctypes.c_uint32),
+        ("outid", ctypes.c_ubyte * 32),
         ("height", ctypes.c_uint32),
-        ("value", ctypes.c_uint64),
+        ("value", ctypes.c_int64),
         ("is_coinbase", ctypes.c_bool),
     ]
 
     def __repr__(self):
-        return f"UTXOCacheChange(outpoint={bytes(self.txid[::-1]).hex()}:{self.index}, height={self.height}, value={self.value}sat, is_coinbase={self.is_coinbase})"
+        return f"UTXOCacheChange(outpoint={bytes(self.outid[::-1]).hex()}, height={self.height}, value={self.value}sat, is_coinbase={self.is_coinbase})"
 
 
 class UTXOCacheFlush(ctypes.Structure):
@@ -151,7 +146,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
 
     def test_uncache(self):
         """ Tests the utxocache:uncache tracepoint API.
-        https://github.com/bitcoin/bitcoin/blob/master/doc/tracing.md#tracepoint-utxocacheuncache
+        https://github.com/nav-io/navio-core/blob/master/doc/tracing.md#tracepoint-utxocacheuncache
         """
         # To trigger an UTXO uncache from the cache, we create an invalid transaction
         # spending a not-cached, but existing UTXO. During transaction validation, this
@@ -159,17 +154,18 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
         # uncached again.
         self.log.info("testing the utxocache:uncache tracepoint API")
 
-        # Retrieve the txid for the UTXO created in the first block. This UTXO is not
-        # in our UTXO cache.
+        # Retrieve the output id of the coinbase output created in the first block.
+        # This UTXO is not in our UTXO cache.
         EARLY_BLOCK_HEIGHT = 1
         block_1_hash = self.nodes[0].getblockhash(EARLY_BLOCK_HEIGHT)
-        block_1 = self.nodes[0].getblock(block_1_hash)
-        block_1_coinbase_txid = block_1["tx"][0]
+        block_1 = self.nodes[0].getblock(block_1_hash, 2)
+        block_1_coinbase_outid = next(vout["hash"] for vout in block_1["tx"][0]["vout"]
+                                      if vout["scriptPubKey"]["type"] != "nulldata")
 
-        # Create a transaction and invalidate it by changing the txid of the previous
-        # output to the coinbase txid of the block at height 1.
+        # Create a transaction and invalidate it by changing the previous output to
+        # the coinbase output of the block at height 1.
         invalid_tx = self.wallet.create_self_transfer()["tx"]
-        invalid_tx.vin[0].prevout.hash = int(block_1_coinbase_txid, 16)
+        invalid_tx.vin[0].prevout.hash = int(block_1_coinbase_outid, 16)
 
         self.log.info("hooking into the utxocache:uncache tracepoint")
         ctx = USDT(pid=self.nodes[0].process.pid)
@@ -189,8 +185,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
             event = ctypes.cast(data, ctypes.POINTER(UTXOCacheChange)).contents
             self.log.info(f"handle_utxocache_uncache(): {event}")
             try:
-                assert_equal(block_1_coinbase_txid, bytes(event.txid[::-1]).hex())
-                assert_equal(0, event.index)  # prevout index
+                assert_equal(block_1_coinbase_outid, bytes(event.outid[::-1]).hex())
                 assert_equal(EARLY_BLOCK_HEIGHT, event.height)
                 assert_equal(50 * COIN, event.value)
                 assert_equal(True, event.is_coinbase)
@@ -216,8 +211,8 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
 
     def test_add_spent(self):
         """ Tests the utxocache:add utxocache:spent tracepoint API
-            See https://github.com/bitcoin/bitcoin/blob/master/doc/tracing.md#tracepoint-utxocacheadd
-            and https://github.com/bitcoin/bitcoin/blob/master/doc/tracing.md#tracepoint-utxocachespent
+            See https://github.com/nav-io/navio-core/blob/master/doc/tracing.md#tracepoint-utxocacheadd
+            and https://github.com/nav-io/navio-core/blob/master/doc/tracing.md#tracepoint-utxocachespent
         """
 
         self.log.info(
@@ -261,8 +256,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
 
         def compare_utxo_with_event(utxo, event):
             """Compare a utxo dict to the event produced by BPF"""
-            assert_equal(utxo["outid"], bytes(event.txid[::-1]).hex())
-            assert_equal(utxo["index"], event.index)
+            assert_equal(utxo["outid"], bytes(event.outid[::-1]).hex())
             assert_equal(utxo["height"], event.height)
             assert_equal(utxo["value"], event.value)
             assert_equal(utxo["is_coinbase"], event.is_coinbase)
@@ -297,7 +291,6 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
                     spends_coinbase = "coinbase" in prevout_tx["vin"][0]
                     expected_utxocache_spents.append({
                         "outid": vin["outid"],
-                        "index": 0,
                         "height": prevout_tx_block["height"],
                         "value": int(next(v["value"] for v in prevout_tx["vout"] if v["hash"] == vin["outid"]) * COIN),
                         "is_coinbase": spends_coinbase,
@@ -306,7 +299,6 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
                 if vout["scriptPubKey"]["type"] != "nulldata":
                     expected_utxocache_adds.append({
                         "outid": vout["hash"],
-                        "index": 0,
                         "height": block["height"],
                         "value": int(vout["value"] * COIN),
                         "is_coinbase": block_index == 0,
@@ -327,7 +319,7 @@ class UTXOCacheTracepointTest(BitcoinTestFramework):
 
     def test_flush(self):
         """ Tests the utxocache:flush tracepoint API.
-            See https://github.com/bitcoin/bitcoin/blob/master/doc/tracing.md#tracepoint-utxocacheflush"""
+            See https://github.com/nav-io/navio-core/blob/master/doc/tracing.md#tracepoint-utxocacheflush"""
 
         self.log.info("test the utxocache:flush tracepoint API")
         self.log.info("hook into the utxocache:flush tracepoint")

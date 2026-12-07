@@ -153,12 +153,11 @@ cache too.
 
 Arguments passed:
 
-1. Transaction ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
+1. Output ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
    little-endian)
-2. Output index as `uint32`
-3. Block height the coin was added to the UTXO-set as `uint32`
-4. Value of the coin as `int64`
-5. If the coin is a coinbase as `bool`
+2. Block height the coin was added to the UTXO-set as `uint32`
+3. Value of the coin as `int64`
+4. If the coin is a coinbase as `bool`
 
 #### Tracepoint `utxocache:spent`
 
@@ -167,12 +166,11 @@ cache too.
 
 Arguments passed:
 
-1. Transaction ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
+1. Output ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
    little-endian)
-2. Output index as `uint32`
-3. Block height the coin was spent, as `uint32`
-4. Value of the coin as `int64`
-5. If the coin is a coinbase as `bool`
+2. Block height the coin was spent, as `uint32`
+3. Value of the coin as `int64`
+4. If the coin is a coinbase as `bool`
 
 #### Tracepoint `utxocache:uncache`
 
@@ -183,12 +181,11 @@ filling our UTXO cache up with irrelevant UTXOs.
 
 Arguments passed:
 
-1. Transaction ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
+1. Output ID (hash) as `pointer to unsigned chars` (i.e. 32 bytes in
    little-endian)
-2. Output index as `uint32`
-3. Block height the coin was uncached, as `uint32`
-4. Value of the coin as `int64`
-5. If the coin is a coinbase as `bool`
+2. Block height the coin was uncached, as `uint32`
+3. Value of the coin as `int64`
+4. If the coin is a coinbase as `bool`
 
 ### Context `coin_selection`
 
