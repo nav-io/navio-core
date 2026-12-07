@@ -527,6 +527,8 @@ template Elements<BlstScalar> Elements<BlstScalar>::Negate() const;
 template <typename T>
 Elements<T> Elements<T>::Invert() const
 {
+    if (Size() == 0) return Elements<T>();
+
     // build:
     // - elem_inverses = (x_1, x_2, ..., x_n)^-1
     // - extract_factors = [1, x_1, x_1*x_2, ..., x_1*...*x_n]
