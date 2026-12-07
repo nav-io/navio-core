@@ -12,6 +12,7 @@ import subprocess
 import threading
 import time
 
+from test_framework.blocktools import assert_block_round_trips
 from test_framework.key import ECKey
 from test_framework.messages import CBlock, from_hex
 from test_framework.script import CScript
@@ -65,16 +66,6 @@ class SignetBasicTest(BitcoinTestFramework):
 
     def key_hex(self, key):
         return key.get_bytes().hex()
-
-    def assert_block_round_trips(self, node, block_hash):
-        """The framework's CBlock parses the block and serializes it back."""
-        block_hex = node.getblock(block_hash, 0)
-        block = from_hex(CBlock(), block_hex)
-        block.rehash()
-        assert_equal(block.hash, block_hash)
-        assert_equal(len(block.vtx), len(node.getblock(block_hash)["tx"]))
-        assert_equal(block.serialize().hex(), block_hex)
-        return block
 
     def strip_signet_solution(self, block):
         """Cut the solution from the coinbase, leaving the bare header push
@@ -181,7 +172,7 @@ class SignetBasicTest(BitcoinTestFramework):
         node.createwallet(wallet_name="other", blsct=True)
         wallet.sendtoblsctaddress(node.get_wallet_rpc("other").getnewaddress(label="", address_type="blsct"), 2 * MIN_STAKE)
         send_hash = self.mine(node, 1, wallet.getnewaddress(label="", address_type="blsct"), self.key)[0]
-        assert len(self.assert_block_round_trips(node, send_hash).vtx) > 1
+        assert len(assert_block_round_trips(node, send_hash).vtx) > 1
         node.get_wallet_rpc("other").stakelock(MIN_STAKE)
         wallet.stakelock(MIN_STAKE)
         self.mine(node, 10, wallet.getnewaddress(label="", address_type="blsct"), self.key)
@@ -194,7 +185,7 @@ class SignetBasicTest(BitcoinTestFramework):
             staker.kill()
             staker.wait()
         self.wait_until(lambda: node.getblockcount() > height_before)
-        assert self.assert_block_round_trips(node, node.getbestblockhash()).IsProofOfStake()
+        assert assert_block_round_trips(node, node.getbestblockhash()).IsProofOfStake()
         self.sync_blocks([node, self.nodes[1]])
 
         self.log.info("A proof-of-stake block signed for another challenge is rejected")
