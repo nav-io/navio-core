@@ -5,8 +5,8 @@
 #
 # Run every curve on the build(s) that can host it and collect JSON lines.
 #   run.sh <build dir> [out.jsonl] [--quick]
-# BLS12-381 runs on both builds: the 384-bit one is the reference, the
-# 512-bit one isolates the cost of the wider build from the larger curve.
+# BLS12-381 runs on every build: the 384-bit one is the reference, the wider
+# ones isolate the cost of the wider build from the larger curve.
 set -euo pipefail
 B=${1:?build dir}
 OUT=${2:-curve-eval-results.jsonl}
@@ -20,4 +20,13 @@ run 384 bls12_381
 run 512 bls12_381
 run 512 bn462
 run 512 bls12_461
+run 576 bls12_381
+run 576 bls12_575
+# RELIC: one binary per curve; skipped when built with -DCURVE_EVAL_RELIC=OFF.
+for c in bls12_381 bls24_509 bls48_575; do
+    if [ -x "$B/relic_eval_$c" ]; then
+        echo "== relic_eval_$c" >&2
+        "$B/relic_eval_$c" $QUICK | sed 's/^{/{"build":"relic",/' >> "$OUT"
+    fi
+done
 echo "wrote $OUT" >&2

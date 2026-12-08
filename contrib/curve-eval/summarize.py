@@ -13,11 +13,11 @@ only ever adds time, so the minimum is the least-disturbed run.
 
 Three parts:
   1. security margins per curve (static, from the literature; see the doc);
-  2. measured mcl timings, as absolute numbers and as ratios to BLS12-381 on
-     the same (512-bit) build, so only the curve differs;
+  2. measured timings (mcl builds and RELIC), as absolute numbers and as
+     ratios to BLS12-381 on the same build/library, so only the curve differs;
   3. a BLSCT size model (bytes that depend on the curve) and, given a
      bench_navio JSON from the production blst build, projected timings:
-     blst_time(op) * mcl_ratio(curve, op).
+     blst_time(op) * ratio(curve, op).
 """
 
 import argparse
@@ -26,16 +26,23 @@ import math
 import sys
 
 # Static security data. "exTNFS" is the best published estimate for the
-# pairing target group; see the doc for sources. r_bits for BLS48-581 is from
-# draft-irtf-cfrg-pairing-friendly-curves; it is size-modelled only (mcl does
-# not implement it), so it has no timings.
+# pairing target group; see the doc for sources and for which entries are our
+# own estimates. Sizes are the minimal compressed encodings (one field
+# element per G1 coordinate, flags in spare top bits); RELIC prints one more
+# byte per point because it prefixes a format byte, which BLSCT would not.
+# "lib" says which measurement each curve's ratios come from: the mcl build
+# width, or "relic".
 CURVES = {
-    "bls12_381": {"name": "BLS12-381", "r_bits": 255, "extnfs": "117-126", "g1": 48, "g2": 96, "fr": 32},
-    "bls12_461": {"name": "BLS12-461", "r_bits": 308, "extnfs": "~128", "g1": 58, "g2": 116, "fr": 39},
-    "bn462": {"name": "BN462", "r_bits": 462, "extnfs": "134", "g1": 58, "g2": 116, "fr": 58},
-    "bls48_581": {"name": "BLS48-581", "r_bits": 518, "extnfs": "~256", "g1": 73, "g2": 584, "fr": 65},
+    "bls12_381": {"name": "BLS12-381", "r_bits": 255, "extnfs": "117-126", "g1": 48, "g2": 96, "fr": 32, "lib": 384},
+    "bls12_461": {"name": "BLS12-461", "r_bits": 308, "extnfs": "~128", "g1": 58, "g2": 116, "fr": 39, "lib": 512},
+    "bn462": {"name": "BN462", "r_bits": 462, "extnfs": "134", "g1": 58, "g2": 116, "fr": 58, "lib": 512},
+    "bls12_575": {"name": "BLS12-575 (candidate)", "r_bits": 385, "extnfs": "~140 (extrapolated)", "g1": 72, "g2": 144, "fr": 49, "lib": 576},
+    "bls24_509": {"name": "BLS24-509", "r_bits": 409, "extnfs": "~192 (design target)", "g1": 64, "g2": 256, "fr": 52, "lib": "relic"},
+    "bls48_575": {"name": "BLS48-575", "r_bits": 512, "extnfs": "~256 (design target)", "g1": 72, "g2": 576, "fr": 64, "lib": "relic"},
 }
-ORDER = ["bls12_381", "bls12_461", "bn462", "bls48_581"]
+ORDER = ["bls12_381", "bls12_461", "bn462", "bls12_575", "bls24_509", "bls48_575"]
+MCL_BUILDS = [512, 576]
+
 
 # Which measured op stands in for each production benchmark when projecting.
 # Bulletproofs+ verification and PoPS set membership are MSM-bound.
@@ -77,6 +84,9 @@ def load(paths):
                 continue
             r = json.loads(line)
             key = (r["build"], r["curve"])
+            if "self_check" in r:
+                assert r["self_check"], (path, key)
+                continue
             if "sizes" in r:
                 sizes[key] = r["sizes"]
             else:
@@ -112,7 +122,10 @@ def main():
     # Cross-check the static sizes against what mcl actually serialized.
     for (build, curve), s in sizes.items():
         c = CURVES[curve]
-        assert (s["g1"], s["g2"], s["fr"], s["r_bits"]) == (c["g1"], c["g2"], c["fr"], c["r_bits"]), (curve, s)
+        prefix = 1 if build == "relic" else 0  # RELIC's format byte
+        assert (s["g1"], s["g2"], s["r_bits"]) == (c["g1"] + prefix, c["g2"] + prefix, c["r_bits"]), (build, curve, s)
+        if build != "relic":
+            assert s["fr"] == c["fr"], (build, curve, s)
 
     out.write("\n### Curve-dependent bytes in BLSCT\n\n")
     out.write("| Curve | G1 | G2 | Fr | range proof (1 value) | output | 2-output tx | vs BLS12-381 |\n|---|---|---|---|---|---|---|---|\n")
@@ -123,27 +136,50 @@ def main():
         out.write(f"| {c['name']} | {c['g1']} | {c['g2']} | {c['fr']} | {rp_bytes(c['g1'], c['fr'])} | {output_bytes(c)} | {t} | {t / base - 1:+.0%} |\n")
 
     ops = sorted({(op, n) for (_, op, n) in times}, key=lambda x: (x[0], x[1] or 0))
-    curves_512 = [k for k in ORDER if (512, k) in sizes]
-    out.write(f"\n### Measured (mcl v4.43, 512-bit build unless noted; best of {out_runs} run(s))\n\n")
-    hdr = ["op", "BLS12-381 (384 build)"] + [CURVES[k]["name"] for k in curves_512] + [f"{CURVES[k]['name']} / BLS12-381" for k in curves_512 if k != "bls12_381"]
-    out.write("| " + " | ".join(hdr) + " |\n|" + "---|" * len(hdr) + "\n")
 
     def t(build, curve, op, n):
         return times.get(((build, curve), op, n))
 
-    for op, n in ops:
-        label = f"{op} n={n}" if n else op
-        row = [label, fmt_ns(t(384, "bls12_381", op, n)) if t(384, "bls12_381", op, n) else "-"]
-        for k in curves_512:
-            v = t(512, k, op, n)
-            row.append(fmt_ns(v) if v else "-")
-        ref = t(512, "bls12_381", op, n)
-        for k in curves_512:
-            if k == "bls12_381":
+    def ratio(curve, op, n):
+        """Cost of `curve` relative to BLS12-381 measured on the same build
+        (same library, same field width), so only the curve differs."""
+        build = CURVES[curve]["lib"]
+        v, ref = t(build, curve, op, n), t(build, "bls12_381", op, n)
+        return v / ref if v and ref else None
+
+    def table(title, build, ref_label):
+        curves = [k for k in ORDER if (build, k) in sizes]
+        if not curves:
+            return
+        out.write(f"\n### {title}\n\n")
+        others = [k for k in curves if k != "bls12_381"]
+        hdr = ["op", ref_label] + [CURVES[k]["name"] for k in others] + [f"{CURVES[k]['name']} / BLS12-381" for k in others]
+        out.write("| " + " | ".join(hdr) + " |\n|" + "---|" * len(hdr) + "\n")
+        for op, n in ops:
+            ref = t(build, "bls12_381", op, n)
+            if ref is None:
                 continue
-            v = t(512, k, op, n)
-            row.append(f"{v / ref:.2f}x" if v and ref else "-")
-        out.write("| " + " | ".join(row) + " |\n")
+            row = [f"{op} n={n}" if n else op, fmt_ns(ref)]
+            for k in others:
+                v = t(build, k, op, n)
+                row.append(fmt_ns(v) if v else "-")
+            for k in others:
+                v = t(build, k, op, n)
+                row.append(f"{v / ref:.2f}x" if v else "-")
+            out.write("| " + " | ".join(row) + " |\n")
+
+    out.write(f"\nBest of {out_runs} run(s). Ratios are always taken within one build.\n")
+    for b in MCL_BUILDS:
+        table(f"Measured: mcl v4.43, {b}-bit build", b, f"BLS12-381 ({b} build)")
+    table("Measured: RELIC (GMP backend)", "relic", "BLS12-381 (RELIC)")
+    if (384, "bls12_381") in sizes and (576, "bls12_381") in sizes:
+        out.write("\nCost of the wider mcl build alone (BLS12-381, 576-bit vs 384-bit build): ")
+        parts = []
+        for op, n in (("g1_mul", None), ("g1_msm", 4096), ("pairing", None)):
+            a_, b_ = t(384, "bls12_381", op, n), t(576, "bls12_381", op, n)
+            if a_ and b_:
+                parts.append(f"{op}{' n=' + str(n) if n else ''} {b_ / a_:.2f}x")
+        out.write(", ".join(parts) + ".\n")
 
     if a.blst:
         blst = {}
@@ -153,18 +189,17 @@ def main():
                 # covering `batch` units; report per unit.
                 per = r["median(elapsed)"] / r.get("batch", 1) * 1e9
                 blst[r["name"]] = min(blst.get(r["name"], float("inf")), per)
-        out.write("\n### Projected on the production backend (blst BLS12-381 × mcl curve ratio)\n\n")
-        targets = [k for k in curves_512 if k != "bls12_381"]
-        hdr = ["operation", "blst BLS12-381"] + [f"{CURVES[k]['name']} (projected)" for k in targets]
+        out.write("\n### Projected on the production backend (blst BLS12-381 × same-library curve ratio)\n\n")
+        targets = [k for k in ORDER if k != "bls12_381" and (CURVES[k]["lib"], k) in sizes]
+        hdr = ["operation", "blst BLS12-381"] + [f"{CURVES[k]['name']}" for k in targets]
         out.write("| " + " | ".join(hdr) + " |\n|" + "---|" * len(hdr) + "\n")
         for bench_name, label, (op, n), _ in PROJECTION:
             if bench_name not in blst:
                 continue
             row = [label, fmt_ns(blst[bench_name])]
-            ref = t(512, "bls12_381", op, n)
             for k in targets:
-                v = t(512, k, op, n)
-                row.append(fmt_ns(blst[bench_name] * v / ref) + f" ({v / ref:.2f}x)" if v and ref else "-")
+                q = ratio(k, op, n)
+                row.append(f"{fmt_ns(blst[bench_name] * q)} ({q:.2f}x)" if q else "-")
             out.write("| " + " | ".join(row) + " |\n")
 
 

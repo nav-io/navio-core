@@ -13,6 +13,7 @@
 # curve at run time, so two builds are made:
 #   curve_eval_384  - MCL_FP_BIT=384, enough for BLS12-381 (the reference)
 #   curve_eval_512  - MCL_FP_BIT=512, needed for BN462 and BLS12-461
+#   curve_eval_576  - MCL_FP_BIT=576, needed for the BLS12-575 candidate
 # BLS12-381 is measured on both so the cost of the wider build itself can be
 # separated from the cost of the larger curve.
 
@@ -30,7 +31,7 @@ function(add_mcl_build fp_bit fr_bit)
   # mcl ships its generated low-level code for <= 384-bit fields; wider
   # builds regenerate it (needs LLVM), see regen_mcl_wide.sh.
   if(fp_bit GREATER 384)
-    set(patch_cmd ${CMAKE_CURRENT_SOURCE_DIR}/regen_mcl_wide.sh)
+    set(patch_cmd ${CMAKE_CURRENT_SOURCE_DIR}/regen_mcl_wide.sh ${fp_bit})
   else()
     set(patch_cmd "")
   endif()
@@ -62,3 +63,58 @@ endfunction()
 add_mcl_build(384 256)
 # BN462's group order is 462 bits, so Fr needs the wide build too.
 add_mcl_build(512 512)
+# BLS12-575 (doc/research/bls-curve-size-2026.md) has a 575-bit field and a
+# 385-bit group order.
+add_mcl_build(576 576)
+
+# --- RELIC: curves mcl cannot host (G2 over Fp4 / Fp8) --------------------------
+# RELIC fixes the curve at build time (FP_PRIME), so it is built once per
+# curve, BLS12-381 included as the in-library reference. All three use the
+# portable GMP backend (RELIC's assembly backends are x86-64 only) and the
+# methods of RELIC's own pbc presets, so only RELIC-to-RELIC ratios are used.
+option(CURVE_EVAL_RELIC "Also build the RELIC-based benchmarks (needs GMP)" ON)
+if(CURVE_EVAL_RELIC)
+  find_path(GMP_INCLUDE_DIR gmp.h HINTS /opt/homebrew/include /usr/local/include REQUIRED)
+  find_library(GMP_LIBRARY gmp HINTS /opt/homebrew/lib /usr/local/lib REQUIRED)
+  get_filename_component(GMP_PREFIX ${GMP_INCLUDE_DIR} DIRECTORY)
+
+  # relic-toolkit master, 2026-11-20. Pinned by commit (no recent release tag).
+  set(RELIC_GIT_URL https://github.com/relic-toolkit/relic.git)
+  set(RELIC_GIT_COMMIT 534a9a6472c26b19a594126f988ac25d69ad30d9)
+
+  function(add_relic_build curve prime)
+    set(prefix ${CMAKE_BINARY_DIR}/relic_${curve})
+    ExternalProject_Add(relic_${curve}
+      GIT_REPOSITORY ${RELIC_GIT_URL}
+      GIT_TAG ${RELIC_GIT_COMMIT}
+      GIT_SHALLOW FALSE
+      PREFIX ${prefix}
+      LIST_SEPARATOR |
+      CMAKE_ARGS
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=${prefix}/install
+        -DCMAKE_OSX_SYSROOT=${CMAKE_OSX_SYSROOT}
+        -DCMAKE_PREFIX_PATH=${GMP_PREFIX}
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DWSIZE=64 -DARITH=gmp -DALLOC=AUTO -DCHECK=OFF -DVERBS=OFF
+        -DSHLIB=OFF -DSTLIB=ON -DSTBIN=OFF -DTESTS=0 -DBENCH=0
+        -DBN_PRECI=3072
+        -DFP_PRIME=${prime} -DFP_QNRES=on
+        -DFP_METHD=BASIC|COMBA|COMBA|MONTY|JMPDS|JMPDS|SLIDE
+        -DFPX_METHD=INTEG|INTEG|LAZYR
+        -DEP_METHD=JACOB|LWNAF|LWREG|SWIFT
+        -DPP_METHD=LAZYR|OATEP
+        "-DCFLAGS=-O3 -funroll-loops -fomit-frame-pointer -I${GMP_INCLUDE_DIR}"
+      BUILD_BYPRODUCTS ${prefix}/install/lib/librelic_s.a
+    )
+    add_executable(relic_eval_${curve} relic_eval.c)
+    add_dependencies(relic_eval_${curve} relic_${curve})
+    target_compile_definitions(relic_eval_${curve} PRIVATE CURVE_NAME="${curve}")
+    target_include_directories(relic_eval_${curve} PRIVATE ${prefix}/install/include/relic ${GMP_INCLUDE_DIR})
+    target_link_libraries(relic_eval_${curve} PRIVATE ${prefix}/install/lib/librelic_s.a ${GMP_LIBRARY})
+  endfunction()
+
+  add_relic_build(bls12_381 381)
+  add_relic_build(bls24_509 509)
+  add_relic_build(bls48_575 575)
+endif()

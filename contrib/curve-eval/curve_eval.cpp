@@ -8,7 +8,7 @@
 // point of this tool is the RATIO between curves on identical code, which
 // doc/research/bls-curve-size-2026.md then applies to the blst baseline.
 //
-// Usage: curve_eval <bls12_381|bn462|bls12_461> [--quick]
+// Usage: curve_eval <bls12_381|bn462|bls12_461|bls12_575> [--quick]
 // Output: one JSON object per line ({"curve":...,"op":...,"ns":...} or sizes).
 
 #include <mcl/bn.hpp>
@@ -89,7 +89,7 @@ void Sink(const T& x) { g_sink = g_sink + x.isZero(); }
 int main(int argc, char** argv)
 {
     if (argc < 2) {
-        std::fprintf(stderr, "usage: %s <bls12_381|bn462|bls12_461> [--quick]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <bls12_381|bn462|bls12_461|bls12_575> [--quick]\n", argv[0]);
         return 2;
     }
     g_curve = argv[1];
@@ -104,6 +104,13 @@ int main(int argc, char** argv)
         cp = mcl::BN462;
     } else if (g_curve == "bls12_461") {
         cp = mcl::BLS12_461;
+    } else if (g_curve == "bls12_575") {
+        // Candidate generated for this study (doc/research/bls-curve-size-2026.md):
+        // z = 2^96 + 2^70 + 2^69, p = 575 bits, r = 385 bits, so the cube root
+        // of r stays at 128 bits. mcl derives everything else from z; tagging
+        // it as one of mcl's BLS12 types selects the generic BLS12 code path
+        // (no curve-specific tables are used for Fr wider than 256 bits).
+        cp = mcl::CurveParam("0x1000000600000000000000000", 4, 1, true, MCL_BLS12_461);
     } else {
         std::fprintf(stderr, "unknown curve %s\n", g_curve.c_str());
         return 2;
@@ -114,6 +121,37 @@ int main(int argc, char** argv)
         // Raised when this binary's MCL_FP_BIT is too small for the curve.
         std::fprintf(stderr, "initPairing(%s) failed: %s\n", g_curve.c_str(), e.what());
         return 3;
+    }
+    // A curve this tool generated itself gets no trust from mcl: check that
+    // hashed points land in the order-r subgroups and that the pairing is
+    // bilinear and non-degenerate before timing anything.
+    {
+        G1 P, R;
+        G2 Q, S;
+        RandG1(P);
+        RandG2(Q);
+        const mpz_class r = Fr::getOp().mp;
+        G1::mulGeneric(R, P, r);
+        G2::mulGeneric(S, Q, r);
+        Fr a, b, ab;
+        RandFr(a);
+        RandFr(b);
+        Fr::mul(ab, a, b);
+        G1 aP;
+        G2 bQ;
+        G1::mul(aP, P, a);
+        G2::mul(bQ, Q, b);
+        Fp12 e1, e2, e3;
+        pairing(e1, aP, bQ);
+        pairing(e2, P, Q);
+        Fp12::pow(e3, e2, ab);
+        const bool ok = !P.isZero() && !Q.isZero() && R.isZero() && S.isZero() &&
+                        P.isValid() && Q.isValid() && !e2.isOne() && e1 == e3;
+        std::printf("{\"curve\":\"%s\",\"self_check\":%s}\n", g_curve.c_str(), ok ? "true" : "false");
+        if (!ok) {
+            std::fprintf(stderr, "%s: self-check failed\n", g_curve.c_str());
+            return 4;
+        }
     }
     // Sizes below are mcl's compressed encoding: one field element per G1
     // point plus flag bits, which is also BLSCT's encoding size.
