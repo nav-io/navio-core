@@ -1,7 +1,8 @@
 # BLSCT curve size after the December 2026 ECC disclosures
 
 Status: research and proposal. **No consensus change in this document or the
-PR that adds it.** Measurements were taken on 2026-12-07.
+PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
+2026-12-08 (round 2: the curves with at least 128 bits under ∛n).
 
 ## Summary
 
@@ -26,22 +27,32 @@ PR that adds it.** Measurements were taken on 2026-12-07.
   group is already estimated at 117–126 bits, below the 128 it was designed
   for.
 - **Which curve fixes that.** Under a cube-root attack, 128 bits needs a
-  group order of at least 384 bits. Of the curves benchmarked here, only
-  **BN462** reaches it (r = 462: 154 bits under ∛n, 134 bits in the target
-  group). BLS12-461 does not: its group order is only 308 bits, about 102
-  under ∛n. BLS48-581 has the most margin, but it has no mature library and
-  its G2 elements are 584 bytes.
-- **What it costs.** On identical code, BN462 is **about 2.4–3x slower** on
-  every BLSCT hot path. BLSCT data gets **about 29% larger**: scalars grow
-  from 32 to 58 bytes and points from 48 to 58. blst, Navio's backend, does
-  not implement it.
+  group order of at least 384 bits. BLS12-461 does not reach it (r = 308
+  bits, about 102 under ∛n). Four candidates do: BN462, a BLS12 curve with a
+  575-bit field generated for this study (BLS12-575), BLS24-509 and
+  BLS48-575.
+- **Preferred contingency: BLS24-509.** r = 409 bits (136 under ∛n), a
+  target group designed for the 192-bit level, and the cheapest G1 of the
+  qualifying curves: **about 2.1x** on the multi-scalar multiplications that
+  dominate range-proof and PoPS verification. Its costs are in G2 and the
+  pairing (**about 3.7–4.3x**) and in G2 size (256 bytes), which matter
+  little because a block carries one aggregate signature. BLSCT
+  transactions get **about 43% larger**.
+- **Why not the others.** BN462 is 2.4–2.6x on G1, has the thinnest margin
+  in the target group (134), and mcl, its only maintained implementation,
+  marks it deprecated. BLS12-575 keeps today's tower shape but is 3–4.7x on
+  everything and is a curve nobody else uses. BLS48-575 matches BLS24-509
+  on G1 but costs 11–16x on signatures.
+- **No production library implements any of them.** blst, Navio's
+  backend, is BLS12-381 only. A curve change means a new blst-style backend
+  for the chosen curve.
 - **It does not help against quantum computers.** Shor's cost grows roughly
   linearly with the group size, so 462 bits costs an attacker about twice
   as much as 255. The NSA advisory rejects pairing-based cryptography at any
   size.
 - **Recommendation.** Don't fork to a bigger curve on a rumor. Make the
-  curve swappable and keep BN462 ready as a contingency with an explicit
-  trigger. Put the main effort into the hash-anchored output and
+  curve swappable and keep a BLS24-509 backend ready as a contingency with
+  an explicit trigger. Put the main effort into the hash-anchored output and
   post-quantum spend path, the same route Chia's drafts take. That path
   covers both the cube-root scenario and quantum computers, which no curve
   choice does.
@@ -96,7 +107,9 @@ supply integrity, breaks.
 | BLS12-381 (current) | 381 | 255 | 12 | 127 | **85** | 117–126 | blst, mcl, many |
 | BLS12-461 | 461 | 308 | 12 | 154 | **102** | ~128 | mcl (deprecated), MIRACL |
 | BN462 | 462 | 462 | 12 | 231 | **154** | 134 | mcl (deprecated), MIRACL |
-| BLS24-509 | 509 | ~408 | 24 | ~204 | ~136 | ~192 | RELIC |
+| BLS12-575 (generated here) | 575 | 385 | 12 | 192 | **128** | ~140 (extrapolated) | mcl (generic BLS12 path) |
+| BLS24-509 | 509 | 409 | 24 | 204 | **136** | 192 level | RELIC |
+| BLS48-575 | 575 | 512 | 48 | 256 | 170 | 256 level | RELIC |
 | BLS48-581 | 581 | 518 | 48 | 259 | 172 | 256 level | RELIC, MIRACL |
 
 Sources: draft-irtf-cfrg-pairing-friendly-curves-16 (Nov 2026) recommends
@@ -104,13 +117,33 @@ Sources: draft-irtf-cfrg-pairing-friendly-curves-16 (Nov 2026) recommends
 [GMT19], so may be more resistant to future small improvements to the exTNFS
 attack") and BLS48-581 at 256 bits, with no 192-bit recommendation. The
 April 2026 CFRG thread proposes BN446, BLS48-575 and BLS24-509 as
-alternatives; none is adopted. BLS24-509 is listed for completeness and was
-not benchmarked.
+alternatives; none is adopted. Round 2 benchmarks BLS24-509 and
+BLS48-575 (RELIC's 256-bit-level curve; BLS48-581 is not in RELIC, and the
+two differ little in cost).
 
 **BLS12 curves scale badly against ∛n.** Their group order is only 2/3 of
 the field size, so reaching r ≥ 384 bits needs p ≈ 576 bits. BN curves have
 r = p, so BN462 gives the most discrete-log margin per field bit. BN462 is
-also the only 128-bit alternative the CFRG draft recommends.
+also the only 128-bit alternative the CFRG draft recommends, but mcl, the
+one maintained library that implements it, now marks it deprecated.
+
+**BLS12-575** was generated for this study with
+`contrib/curve-eval/gen_bls12.py`, to test whether staying in the BLS12
+family (same tower, same formulas as today) is viable at r ≥ 384 bits:
+
+- z = 2^96 + 2^70 + 2^69 (Hamming weight 3), b = 4, M-type twist with
+  ξ = 1 + i, as BLS12-381;
+- p = 575 bits, r = 385 bits, cofactor 191 bits;
+- checked: p, r prime, G1 order p + 1 − t, and (by curve_eval's
+  self-check) G2 subgroup order and a bilinear, non-degenerate pairing;
+- **not** checked: twist and subgroup security, and an exTNFS estimate for
+  this p. The ~140 figure is extrapolated from published BLS12 estimates
+  and must not be relied on.
+
+**BLS24-509** and **BLS48-575** move G2 to a degree-4 or degree-8 extension
+field. That makes G2 points 4x or 8x a field element (256 and 576 bytes) and
+G2 and pairing arithmetic correspondingly dearer, while G1, where all of
+BLSCT's per-output work lives, stays a curve over the base field.
 
 ## 4. Measurements
 
@@ -207,6 +240,103 @@ BN462. Signature work becomes about **2.5–2.9x** slower. The baseline is
 blst on a loaded desktop, the best of two runs. The ratios matter more than
 the absolute times.
 
+### Round 2: curves with ∛r ≥ 128 (2026-12-08)
+
+Method changes from round 1:
+
+- **BLS12-575 on mcl.** A third mcl build with 576-bit fields
+  (`regen_mcl_wide.sh 576`). mcl leaves its double-width add/sub unset
+  above 512 bits (upstream commit d452d825, from before its big-integer
+  code reached 576 bits), so the first Fp2 multiplication called a null
+  pointer. The regen script lifts that guard to `MCL_BINT_MAX_BIT`; the
+  self-check below validates the result.
+- **BLS24-509 and BLS48-575 on RELIC** (pinned commit, 2026-11-20). mcl
+  cannot host them. RELIC fixes the curve at build time, so it is built
+  three times, BLS12-381 included as the in-library reference. All three
+  use RELIC's portable GMP backend (its assembly is x86-64 only) and the
+  methods of RELIC's own pairing presets. `relic_eval.c` runs the same
+  operations as `curve_eval.cpp`. RELIC has no stand-alone Miller loop in
+  its generic API, so its `miller_loop` is pairing minus final
+  exponentiation.
+- **Self-check.** Before timing anything, both tools hash to G1 and G2,
+  check [r]P = O on each, and check e(aP, bQ) = e(P, Q)^(ab) ≠ 1. Every
+  curve passed.
+- **Ratios stay within one library and build.** RELIC and mcl absolute
+  times are not comparable with each other.
+- **Noise.** The host was heavily loaded on 2026-12-08 (load average
+  11–29). Results are the best of three runs, merged with round 1's four
+  runs for the curves both rounds measured. The 576-bit and 384-bit
+  BLS12-381 builds differ by up to 1.5x on some operations, which is
+  noise rather than build cost, so treat ratios as ±25%.
+
+mcl, 576-bit build:
+
+| op | BLS12-381 | BLS12-575 | ratio |
+|---|---|---|---|
+| fr_mul | 48 ns | 107 ns | 2.23x |
+| g1_add | 1.0 µs | 2.8 µs | 2.76x |
+| g1_mul | 105.2 µs | 403.0 µs | 3.83x |
+| g1_hash_to_curve | 208.4 µs | 928.4 µs | 4.45x |
+| g1_deserialize_checked | 119.2 µs | 464.2 µs | 3.90x |
+| g1_msm n=256 | 6.74 ms | 21.76 ms | 3.23x |
+| g1_msm n=4096 | 43.10 ms | 200.55 ms | 4.65x |
+| g2_mul | 164.3 µs | 695.0 µs | 4.23x |
+| miller_loop | 334.7 µs | 1.66 ms | 4.95x |
+| final_exp | 394.9 µs | 1.32 ms | 3.33x |
+| pairing | 801.0 µs | 2.76 ms | 3.44x |
+| aggregate_verify n=128 | 31.62 ms | 149.88 ms | 4.74x |
+
+RELIC, GMP backend:
+
+| op | BLS12-381 | BLS24-509 | BLS48-575 | BLS24-509 ratio | BLS48-575 ratio |
+|---|---|---|---|---|---|
+| fr_mul | 139 ns | 214 ns | 212 ns | 1.54x | 1.53x |
+| g1_add | 1.4 µs | 1.7 µs | 2.1 µs | 1.24x | 1.49x |
+| g1_mul | 178.2 µs | 314.8 µs | 464.6 µs | 1.77x | 2.61x |
+| g1_hash_to_curve | 114.5 µs | 152.6 µs | 169.0 µs | 1.33x | 1.48x |
+| g1_deserialize_checked | 156.8 µs | 326.2 µs | 493.4 µs | 2.08x | 3.15x |
+| g1_msm n=256 | 15.09 ms | 34.30 ms | 30.35 ms | 2.27x | 2.01x |
+| g1_msm n=4096 | 140.58 ms | 295.08 ms | 297.30 ms | 2.10x | 2.11x |
+| g2_mul | 246.9 µs | 1.34 ms | 3.76 ms | 5.44x | 15.21x |
+| g2_hash_to_curve | 364.4 µs | 1.87 ms | 5.93 ms | 5.12x | 16.28x |
+| miller_loop | 615.4 µs | 2.26 ms | 1.36 ms | 3.68x | 2.20x |
+| final_exp | 698.8 µs | 3.34 ms | 11.52 ms | 4.78x | 16.48x |
+| pairing | 1.31 ms | 5.60 ms | 14.27 ms | 4.26x | 10.86x |
+| aggregate_verify n=2 | 2.20 ms | 8.16 ms | 25.83 ms | 3.71x | 11.76x |
+| aggregate_verify n=128 | 45.78 ms | 165.60 ms | 714.55 ms | 3.62x | 15.61x |
+
+Projected onto blst (blst BLS12-381 × the same-library ratio; each curve's
+ratio comes from the build or library that hosts it):
+
+| operation | blst BLS12-381 | BN462 | BLS12-575 | BLS24-509 | BLS48-575 |
+|---|---|---|---|---|---|
+| BLS signature verify | 1.51 ms | 3.84 ms (2.54x) | 5.22 ms (3.44x) | 6.46 ms (4.26x) | 16.45 ms (10.86x) |
+| aggregate sign+verify (4), per signature | 259.7 µs | 744.3 µs (2.87x) | 983.6 µs (3.79x) | 964.7 µs (3.71x) | 3.05 ms (11.76x) |
+| range proof verify (1 output) | 4.34 ms | 10.42 ms (2.40x) | 14.00 ms (3.23x) | 9.86 ms (2.27x) | 8.73 ms (2.01x) |
+| range proof batch verify (32), per proof | 604.5 µs | 1.58 ms (2.62x) | 2.81 ms (4.65x) | 1.27 ms (2.10x) | 1.28 ms (2.11x) |
+| PoPS set membership verify (1024) | 36.12 ms | 94.45 ms (2.62x) | 168.05 ms (4.65x) | 75.81 ms (2.10x) | 76.38 ms (2.11x) |
+| hash to G1 | 57.1 µs | 42.9 µs (0.75x) | 254.4 µs (4.45x) | 76.1 µs (1.33x) | 84.3 µs (1.48x) |
+| G1 decode (subgroup-checked) | 64.7 µs | 247.5 µs (3.82x) | 252.1 µs (3.90x) | 134.7 µs (2.08x) | 203.7 µs (3.15x) |
+
+How to read round 2:
+
+- **G1 decides block validation cost.** Range proofs and PoPS proofs are
+  G1 multi-scalar multiplications. On G1, BLS24-509 and BLS48-575 cost
+  about 2.1x, BN462 about 2.6x, BLS12-575 about 4.6x.
+- **BLS12-575 is the worst of the four.** Its 575-bit field needs nine
+  64-bit limbs where BLS24-509 needs eight, and with p this close to 2^576
+  mcl also loses its Fp2 fast path. A hand-tuned implementation would
+  narrow the gap but not close it: G1 arithmetic is over a field 13% wider
+  than BLS24-509's, with a scalar of similar size.
+- **BLS48-575 loses on signatures.** Its G2 and final exponentiation work
+  in degree-8 and degree-48 extensions: 11–16x for pairings and aggregate
+  verification. Its target-group margin (256-bit level) is far beyond what
+  the threat calls for.
+- **BLS24-509's G2 cost is affordable.** Signature work is 3.7–4.3x, but a
+  block verifies one aggregate signature with one Miller loop per signer;
+  for a 128-signer aggregate that is about 166 ms on RELIC against 46 ms
+  for BLS12-381, while the same block's range proofs dominate either way.
+
 ### Sizes
 
 The curve-dependent bytes of BLSCT data, from the serialization in
@@ -220,7 +350,13 @@ real serializer.
 | BLS12-381 | 48 | 96 | 32 | 928 | 1072 | 2240 | +0% |
 | BLS12-461 | 58 | 116 | 39 | 1123 | 1297 | 2710 | +21% |
 | BN462 | 58 | 116 | 58 | 1218 | 1392 | 2900 | +29% |
-| BLS48-581 | 73 | 584 | 65 | 1493 | 1712 | 4008 | +79% |
+| BLS12-575 | 72 | 144 | 49 | 1397 | 1613 | 3370 | +50% |
+| BLS24-509 | 64 | 256 | 52 | 1284 | 1476 | 3208 | +43% |
+| BLS48-575 | 72 | 576 | 64 | 1472 | 1688 | 3952 | +76% |
+
+The model counts one G2 signature per transaction. After block
+aggregation there is one per block, so BLS24-509's larger G2 costs about
+160 bytes per block, not per transaction.
 
 Bytes that don't depend on the curve (prevouts, token ids, scripts, view
 tags) are unchanged. As a share of a whole transaction the growth is
@@ -230,13 +366,19 @@ therefore a little smaller than the table shows.
 
 This isn't a parameter change. It is a new BLSCT version.
 
-- **Backend.** blst can't be reused. Options are mcl (BN462 support is
-  marked deprecated upstream), MIRACL Core (no constant-time audit we know
-  of), or a new blst-style implementation, which is the large but right
-  option for a consensus backend. `src/blsct/arith` is already a backend
+- **Backend.** blst can't be reused: it is BLS12-381 throughout, with a
+  fixed 384-bit field type and hard-coded tower, isogeny and pairing
+  constants. Options are RELIC (implements BLS24-509, but is a research
+  library), mcl (BN462 marked deprecated upstream, no BLS24), MIRACL Core
+  (no constant-time audit we know of), or a new blst-style
+  implementation, which is the large but right option for a consensus
+  backend. For BLS24-509 that means 8-limb field arithmetic, a new
+  Fp2→Fp4→Fp8→Fp24 tower, G2 over Fp4, new hash-to-curve isogenies and a
+  new final exponentiation. `src/blsct/arith` is already a backend
   seam: the range-proof, set-membership and signature code is templated on
   it.
-- **Scalars no longer fit in 256 bits.** r = 462 bits. Every place that
+- **Scalars no longer fit in 256 bits.** r = 409 bits for BLS24-509,
+  462 for BN462. Every place that
   turns a hash into a scalar (`BlstScalar(uint256)`, transcript challenges,
   `GetHashWithSalt`, view-tag and nonce derivation) needs wide reduction
   from at least 64 bytes of hash output to stay unbiased.
@@ -244,13 +386,14 @@ This isn't a parameter change. It is a new BLSCT version.
   new derivation, which means new addresses and a seed-to-key migration path.
 - **Generators and hash-to-curve.** New domain separation tags, new fixed
   generators, new fixed-base tables.
-- **Encodings and limits.** G1 48→58, G2 96→116, scalars 32→58 bytes. This
+- **Encodings and limits.** For BLS24-509: G1 48→64, G2 96→256, scalars
+  32→52 bytes. This
   touches serialization bounds and the address codec, whose payload size is
   hard-coded for two 48-byte keys (`bech32_mod::DOUBLE_PUBKEY_DATA_ENC_SIZE`
   = 154), so its checksum was designed around that length. It also touches
   the `MAX_*` sizes in proofs, the block weight budget, the external C API
   and the SDKs.
-- **Moving value between curves.** Commitments on BLS12-381 and on BN462
+- **Moving value between curves.** Commitments on BLS12-381 and on the new curve
   live in groups of different order and cannot be summed. A migration
   transaction must either reveal the amount (a turnstile, which leaks the
   amount) or prove that two commitments in different groups hide the same
@@ -302,10 +445,14 @@ alike.
    - an arith backend that is selected at compile time and sized for
      variable-size elements;
    - remove the 256-bit assumption for scalars (wide reduction everywhere).
-3. **Keep BN462 as a staged contingency.** Prototype a BN462 arith backend
-   behind the same templates and run the full BLSCT test suite on it. This
-   PR's tool and numbers are the first step. Budget for verification costs
-   about 2.5–3x higher and transactions about 30% larger.
+3. **Keep BLS24-509 as a staged contingency.** Build a blst-style
+   BLS24-509 backend behind the same templates, cross-checked against
+   RELIC on random vectors, and run the full BLSCT test suite on it. This
+   PR's tool and numbers are the first step. Budget for G1 verification
+   costs about 2.1x higher, signature verification about 4x, and
+   transactions about 43% larger. BN462 is the fallback if a BLS24
+   backend proves too costly to build; BLS12-575 and BLS48-575 are not
+   recommended.
 4. **Prioritize the hash-anchored output and post-quantum spend path** (see
    the earlier "PQ commitment" proposal). Add an address anchor
    A = H(s_pq) and a per-output commitment C = H(A ‖ salt), plus a hash-based
@@ -335,4 +482,5 @@ alike.
 - V. Shoup, "Lower bounds for discrete logarithms and related problems", Eurocrypt 1997
 - Google Quantum AI, cryptocurrency ECDLP resource estimate, 2026-03-30, https://quantumai.google/static/site-assets/downloads/cryptocurrency-whitepaper.pdf
 - Chia: https://github.com/bramcohen/chialisp-shrincs, https://github.com/emlowe/chialisp-sphincs-minus, https://github.com/judeallred/chia-post-quantum-chip
-- herumi/mcl v4.43, commit 50e4c6f2826de6b041f857caf9f253cc736ea926
+- herumi/mcl v4.43, commit 50e4c6f2826de6b041f857caf9f253cc736ea926; wide fpDbl guard from commit d452d825
+- relic-toolkit, commit 534a9a6472c26b19a594126f988ac25d69ad30d9 (2026-11-20)
