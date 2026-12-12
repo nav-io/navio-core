@@ -80,6 +80,15 @@ public:
      */
     std::string GetURI() const;
 
+    /** Return whether a reply has been queued for this request.
+     *
+     * The reply is queued for the main thread, not necessarily sent yet. After
+     * WriteReply() the underlying evhttp_request has been handed back to the
+     * main thread and cleared, so no other method may be called on this object,
+     * and this one must be read from the thread that executed the handler.
+     */
+    bool IsReplySent() const;
+
     /** Get CService (address:ip) for the origin of the http request.
      */
     CService GetPeer() const;
