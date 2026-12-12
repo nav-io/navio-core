@@ -250,6 +250,38 @@ class P2PMsgDefaultAggregateTest(BitcoinTestFramework):
         assert_equal(n0.getrawmempool(), [])
         self.log.info("small aggregatesend merged %d of %d pooled covers" % (expected, pooled))
 
+        # --- The same cap on a default-aggregated plain send. ---
+        # SendTransaction sizes its cover with its own TargetCoverCount call,
+        # apart from aggregatesend's above, so it needs its own check. A plain
+        # send reports no candidates_merged, so count the pooled candidates
+        # whose inputs the broadcast tx spends: the pool count alone cannot
+        # tell a merge from the fallback, which evicts the picked covers too.
+        # The chained send above merged the cover aggregatesend left, so the
+        # pool holds only the candidates served here, whose inputs are known.
+        assert_equal(n0.getaggregationhint()["available"], 0)
+        pooled_inputs = [self.serve_candidate(n0, n1, w1) for _ in range(2)]
+        assert all(pooled_inputs), "replycandidate returned no inputs; the merge count below would be vacuous"
+        pooled = n0.getaggregationhint()["available"]
+        assert_equal(pooled, len(pooled_inputs))
+        unspent_before = {u["outid"] for u in w0.listblsctunspent(0)}
+        assert_equal(n0.getrawmempool(), [])
+        w0.sendtoblsctaddress(w1.getnewaddress(label="", address_type="blsct"), 1.0)
+        self.wait_until(lambda: len(n0.getrawmempool()) == 1, timeout=60)
+        txid = n0.getrawmempool()[0]
+        prevouts = {vin["outid"] for vin in n0.getrawtransaction(txid, True)["vin"]}
+        own_inputs = len(prevouts & unspent_before)
+        merged = [inputs for inputs in pooled_inputs if set(inputs) <= prevouts]
+        # Every input is the wallet's own or a whole pooled candidate's.
+        assert_equal(prevouts, (prevouts & unspent_before).union(*merged))
+        expected = -(-own_inputs // COVER_INPUT_RATIO)
+        assert expected < pooled, "own half has %d inputs; the cap would not bind" % own_inputs
+        assert_equal(len(merged), expected)
+        assert_equal(n0.getaggregationhint()["available"], pooled - expected)
+        self.generatetoblsctaddress(n0, 1, miner0)
+        self.sync_blocks()
+        assert txid not in n0.getrawmempool(), "cover-sized plain send did not confirm"
+        self.log.info("small plain send merged %d of %d pooled covers" % (expected, pooled))
+
         fee_aggregated, fee_plain = self.test_back_to_back_consolidations()
         self.test_consolidate_opt_out()
         self.test_consolidate_evicts_on_failed_broadcast(fee_aggregated, fee_plain)
