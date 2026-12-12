@@ -318,12 +318,11 @@ public:
         return std::get_if<TxStateConfirmed>(&m_state_spent) || std::get_if<TxStateInMempool>(&m_state_spent);
     };
 
-private:
-    // Disable copying of CWalletTx objects to prevent bugs where instances get
-    // copied in and out of the mapWallet map, and fields are updated in the
+    // Disable copying of CWalletOutput objects to prevent bugs where instances
+    // get copied in and out of the mapOutputs map, and fields are updated in the
     // wrong copy.
-    CWalletOutput(const CWalletOutput&) = default;
-    CWalletOutput& operator=(const CWalletOutput&) = default;
+    CWalletOutput(const CWalletOutput&) = delete;
+    CWalletOutput& operator=(const CWalletOutput&) = delete;
 };
 
 /**
@@ -587,12 +586,11 @@ public:
         return -1;
     }
 
-private:
     // Disable copying of CWalletTx objects to prevent bugs where instances get
     // copied in and out of the mapWallet map, and fields are updated in the
     // wrong copy.
-    CWalletTx(const CWalletTx&) = default;
-    CWalletTx& operator=(const CWalletTx&) = default;
+    CWalletTx(const CWalletTx&) = delete;
+    CWalletTx& operator=(const CWalletTx&) = delete;
 };
 
 struct WalletTxOrderComparator {
