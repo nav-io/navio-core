@@ -329,12 +329,12 @@ bool SetMemProofProver<T>::Verify(
 
     if (proof.Ls.Size() != proof.Rs.Size()) return false;
 
-    // A set of fewer than two commitments is not a ring: it hides nothing, and
-    // n == 1 would run the inner product argument for zero rounds, which the
-    // verification below (generator exponents, inversion of the round
-    // challenges) does not support. Consensus rejects such a set before it
-    // gets here; reject it here as well so a direct caller gets false.
-    if (Ys_src.Size() < 2) return false;
+    // A set below SET_MEM_PROOF_MIN_SET_SIZE is not a ring, and n == 1 would
+    // run the inner product argument for zero rounds, which the verification
+    // below (generator exponents, inversion of the round challenges) does not
+    // support. Consensus rejects such a set before it gets here; reject it
+    // here as well so a direct caller gets false.
+    if (Ys_src.Size() < SET_MEM_PROOF_MIN_SET_SIZE) return false;
 
     size_t n = blsct::Common::GetFirstPowerOf2GreaterOrEqTo(Ys_src.Size());
     if (n > setup.N) {

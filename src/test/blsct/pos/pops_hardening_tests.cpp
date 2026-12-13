@@ -24,6 +24,7 @@
 #include <primitives/transaction.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <util/string.h>
 
 #include <algorithm>
 #include <limits>
@@ -608,7 +609,7 @@ BOOST_AUTO_TEST_CASE(pos_ctor_refuses_fewer_than_two_commitments)
     const uint256 kernel_hash{};
 
     auto refused = [](const std::runtime_error& e) {
-        return std::string(e.what()).find("at least two") != std::string::npos;
+        return std::string(e.what()).find("at least " + ToString(SET_MEM_PROOF_MIN_SET_SIZE)) != std::string::npos;
     };
 
     Elems none;

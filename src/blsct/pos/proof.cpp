@@ -5,6 +5,7 @@
 #include <blsct/common.h>
 #include <blsct/pos/proof.h>
 #include <blsct/range_proof/generators.h>
+#include <util/string.h>
 
 #include <chrono>
 #include <limits>
@@ -34,13 +35,13 @@ bulletproofs_plus::RangeProofWithSeed<Arith> MakeKernelRangeProof(const RangePro
 // exception, which once took the staker down via std::terminate on testnet),
 // and for size 1 `Prove` builds a proof with no rounds that
 // `SetMemProofProver::Verify` always rejects. Consensus likewise requires at
-// least two commitments (ProofOfStakeLogic::Check, ConnectBlock), so this is a
-// client-side precondition that surfaces a clear, recoverable error instead of
-// a meaningless proof.
+// least SET_MEM_PROOF_MIN_SET_SIZE commitments (ProofOfStakeLogic::Check,
+// ConnectBlock), so this is a client-side precondition that surfaces a clear,
+// recoverable error instead of a meaningless proof.
 void RequireProvableSet(const Points& staked_commitments, const char* func)
 {
-    if (staked_commitments.Size() < 2) {
-        throw std::runtime_error(std::string(func) + ": staked_commitments must contain at least two commitments");
+    if (staked_commitments.Size() < SET_MEM_PROOF_MIN_SET_SIZE) {
+        throw std::runtime_error(std::string(func) + ": staked_commitments must contain at least " + ToString(SET_MEM_PROOF_MIN_SET_SIZE) + " commitments");
     }
 }
 } // namespace
