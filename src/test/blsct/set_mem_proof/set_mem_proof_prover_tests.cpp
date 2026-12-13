@@ -181,11 +181,12 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_fewer_than_two_commitments)
     );
     BOOST_REQUIRE_EQUAL(proof.Ls.Size(), 1);  // log2(2) rounds
 
-    // The next two checks are regression pins: other checks already reject
-    // them. The 2-set proof over one commitment has the wrong number of
-    // rounds; the same proof with its (L, R) pairs removed has the right
-    // number for one commitment but its transcript came from the 2-set, so
-    // the omega check rejects it.
+    // The next two checks are regression pins: the set size check rejects
+    // them first, and without it other checks would still reject them. The
+    // 2-set proof over one commitment has the wrong number of rounds; the same
+    // proof with its (L, R) pairs removed has the right number for one
+    // commitment but its transcript came from the 2-set, so the omega check
+    // rejects it.
     auto no_rounds = proof;
     no_rounds.Ls.Clear();
     no_rounds.Rs.Clear();
