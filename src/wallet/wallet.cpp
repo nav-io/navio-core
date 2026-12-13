@@ -3633,8 +3633,9 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // and its inputs stay spent with no transaction left to account for them.
     std::vector<COutPoint> zapped_outputs;
     std::vector<std::pair<COutPoint, uint256>> zapped_spends;
-    // Set when an unconfirmed output of a merged send goes; see below.
-    bool resync_mempool{false};
+    // The transactions an unconfirmed output of a merged send may be restored
+    // from; see below.
+    std::set<uint256> merging_txids;
     for (const uint256& hash : vHashOut) {
         const auto& it = mapWallet.find(hash);
         wtxOrdered.erase(it->second.m_it_wtxOrdered);
@@ -3643,12 +3644,12 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         // transaction and confirmed its outputs, which are on chain and so
         // stay. Unconfirmed outputs of a send whose inputs another
         // transaction spent were conflicted, not merged, and go.
-        bool merged_elsewhere{false};
+        std::set<uint256> merged_into;
         for (const auto& txin : it->second.tx->vin) {
             zapped_spends.emplace_back(txin.prevout, hash);
             const auto spent = mapOutputs.find(txin.prevout);
             if (spent != mapOutputs.end() && !spent->second.m_spent_by.IsNull() && spent->second.m_spent_by != hash) {
-                merged_elsewhere = true;
+                merged_into.insert(spent->second.m_spent_by);
             }
             auto range = mapTxSpends.equal_range(txin.prevout);
             for (auto iter = range.first; iter != range.second; ++iter) {
@@ -3660,9 +3661,9 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         }
         for (const Outid& out_id : it->second.tx->GetOutputIds()) {
             const auto row = mapOutputs.find(COutPoint(out_id));
-            if (!merged_elsewhere || row == mapOutputs.end() || !row->second.state<TxStateConfirmed>()) {
+            if (merged_into.empty() || row == mapOutputs.end() || !row->second.state<TxStateConfirmed>()) {
                 zapped_outputs.emplace_back(out_id);
-                if (merged_elsewhere && row != mapOutputs.end()) resync_mempool = true;
+                if (row != mapOutputs.end()) merging_txids.insert(merged_into.begin(), merged_into.end());
             }
             const auto idx = mapOutpointHashToWalletTx.find(out_id.ToUint256());
             if (idx != mapOutpointHashToWalletTx.end() && idx->second == &it->second) {
@@ -3718,10 +3719,13 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // An unconfirmed output of a merged send also belongs to the transaction
     // it was merged into, which may be in the mempool (typically a block
     // transaction back there after its block was disconnected). The zap erased
-    // the row, so sync the mempool again to restore it from that transaction,
-    // as the block scan does once it confirms. A transaction that only
-    // conflicted with the send does not carry its outputs, so restores nothing.
-    if (resync_mempool && HaveChain()) chain().requestMempoolTransactions(*this);
+    // the row, so deliver those transactions again to restore it from them, as
+    // the block scan does once it confirms. Only they are delivered: the rest
+    // of the mempool includes transactions the user removed on purpose, and
+    // the send itself is never among them (its own hash is not a merger). A
+    // transaction that only conflicted with the send does not carry its
+    // outputs, so restores nothing.
+    if (!merging_txids.empty() && HaveChain()) chain().requestMempoolTransactions(*this, merging_txids);
 
     if (nZapSelectTxRet == DBErrors::NEED_REWRITE) {
         if (GetDatabase().Rewrite("\x04pool")) {

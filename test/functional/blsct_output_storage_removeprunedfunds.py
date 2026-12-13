@@ -38,6 +38,10 @@ If another transaction (here from a copy of the wallet) double-spent the
 send's coin instead, the send was conflicted, not merged: its change goes with
 it, and the double-spend's change stays.
 
+A transaction the user forgot while it sat in the mempool stays forgotten when
+a later zap restores the merged change: only the merged transaction is
+re-delivered to the wallet, not the whole mempool.
+
 A change row kept or restored this way is an ordinary coin: a later send can
 spend it.
 """
@@ -228,6 +232,68 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         self.assert_holds_change(wallet, change_outid, change, "merged unconfirmed reconnected")
         return name, change_outid, change
 
+    def merge_disconnect_keeps_removed_tx_out(self):
+        """Disconnect the block a merged send was merged into, removeprunedfunds
+        a second send that is in the mempool next to the merged transaction,
+        then removeprunedfunds the merged send. The zap re-delivers the merged
+        transaction to restore its change, but not the rest of the mempool: the
+        second send stays forgotten."""
+        node = self.nodes[0]
+        name = "zap_storage_resync"
+        node.createwallet(wallet_name=name, blsct=True, storage_output=True)
+        wallet = node.get_wallet_rpc(name)
+        # Two coins, so the second send does not need the merged one's.
+        for _ in range(2):
+            self.miner.sendtoblsctaddress(wallet.getnewaddress(label="", address_type="blsct"), FUND_AMOUNT)
+            self.generate_blsct_blocks(self.miner_addr, 1)
+        funding_outids = {u["outid"] for u in wallet.listblsctunspent(0, 9999999)}
+        assert_equal(len(funding_outids), 2)
+
+        wallet.sendtoblsctaddress(self.receiver_addr, SEND_AMOUNT)
+        self.miner.sendtoblsctaddress(self.receiver_addr, SEND_AMOUNT)
+        sends = [e for e in wallet.listtransactions("*", 10 ** 9, 0, True)
+                 if e.get("category") == "send"]
+        assert_equal(len(sends), 1)
+        send_txid = sends[0]["txid"]
+        block_hash = self.generatetoblsctaddress(node, 1, self.miner_addr)[0]
+        block_txs = node.getblock(block_hash)["tx"]
+        assert_equal(len(block_txs), 2)
+        assert send_txid not in block_txs, "send was not merged"
+        merged_txid = block_txs[1]
+        # The merged send's change is the one coin that is not a funding coin.
+        (change,) = [to_dec(u["amount"]) for u in wallet.listblsctunspent(0, 9999999)
+                     if u["outid"] not in funding_outids]
+
+        node.invalidateblock(block_hash)
+        node.syncwithvalidationinterfacequeue()
+        assert_equal(node.getrawmempool(), [merged_txid])
+
+        # A second send, in the mempool next to the merged transaction, that
+        # the user forgets again.
+        wallet.sendtoblsctaddress(self.receiver_addr, SEND_AMOUNT)
+        sends = [e["txid"] for e in wallet.listtransactions("*", 10 ** 9, 0, True)
+                 if e.get("category") == "send" and e["txid"] != send_txid]
+        assert_equal(len(sends), 1)
+        second_txid = sends[0]
+        assert_equal(sorted(node.getrawmempool()), sorted([merged_txid, second_txid]))
+        wallet.removeprunedfunds(second_txid)
+
+        wallet.removeprunedfunds(send_txid)
+        assert second_txid in node.getrawmempool()
+        wallet_txids = [e.get("txid") for e in wallet.listtransactions("*", 10 ** 9, 0, True)]
+        assert second_txid not in wallet_txids, "the zap re-delivered the whole mempool"
+        # The merged transaction did come back to restore the change.
+        assert_equal([e["txid"] for e in wallet.listpendingtransactions()], [merged_txid])
+        assert_equal(to_dec(wallet.getbalances()["mine"]["untrusted_pending"]), change)
+
+        node.reconsiderblock(block_hash)
+        assert_equal(node.getbestblockhash(), block_hash)
+        # Mine the second send, so it does not sit in the mempool of what
+        # follows.
+        confirming_block = self.generatetoblsctaddress(node, 1, self.miner_addr)[0]
+        assert second_txid in node.getblock(confirming_block)["tx"]
+        assert_equal(node.getrawmempool(), [])
+
     def conflict_and_forget(self):
         """Double-spend an output-storage wallet's send with a copy of the
         wallet on node 1, so the send is conflicted, not merged. While the
@@ -333,6 +399,9 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
 
         self.log.info("removeprunedfunds of a merged send while its block is disconnected")
         reconnected_name, reconnected_outid, reconnected_change = self.merge_disconnect_and_forget()
+
+        self.log.info("A zap re-delivers the merged transaction, not the whole mempool")
+        self.merge_disconnect_keeps_removed_tx_out()
 
         self.log.info("removeprunedfunds of a send double-spent by another transaction")
         conflicted = self.conflict_and_forget()
