@@ -15,7 +15,7 @@
 
 BEGIN
 {
-    printf("%-7s %-71s %16s %7s %8s\n",
+    printf("%-7s %-64s %16s %7s %8s\n",
           "OP", "Outpoint", "Value", "Height", "Coinbase");
 }
 
@@ -24,21 +24,20 @@ BEGIN
 */
 usdt:./src/naviod:utxocache:add
 {
-  $txid = arg0;
-  $index = (uint32)arg1;
-  $height = (uint32)arg2;
-  $value = (int64)arg3;
-  $isCoinbase = arg4;
+  $outid = arg0;
+  $height = (uint32)arg1;
+  $value = (int64)arg2;
+  $isCoinbase = arg3;
 
   printf("Added   ");
-  $p = $txid + 31;
+  $p = $outid + 31;
   unroll(32) {
     $b = *(uint8*)$p;
     printf("%02x", $b);
     $p-=1;
   }
 
-  printf(":%-6d %16ld %7d %s\n", $index, $value, $height, ($isCoinbase ? "Yes" : "No" ));
+  printf(" %16ld %7d %s\n", $value, $height, ($isCoinbase ? "Yes" : "No" ));
 }
 
 /*
@@ -46,21 +45,20 @@ usdt:./src/naviod:utxocache:add
 */
 usdt:./src/naviod:utxocache:spent
 {
-  $txid = arg0;
-  $index = (uint32)arg1;
-  $height = (uint32)arg2;
-  $value = (int64)arg3;
-  $isCoinbase = arg4;
+  $outid = arg0;
+  $height = (uint32)arg1;
+  $value = (int64)arg2;
+  $isCoinbase = arg3;
 
   printf("Spent   ");
-  $p = $txid + 31;
+  $p = $outid + 31;
   unroll(32) {
     $b = *(uint8*)$p;
     printf("%02x", $b);
     $p-=1;
   }
 
-  printf(":%-6d %16ld %7d %s\n", $index, $value, $height, ($isCoinbase ? "Yes" : "No" ));
+  printf(" %16ld %7d %s\n", $value, $height, ($isCoinbase ? "Yes" : "No" ));
 }
 
 /*
@@ -68,19 +66,18 @@ usdt:./src/naviod:utxocache:spent
 */
 usdt:./src/naviod:utxocache:uncache
 {
-  $txid = arg0;
-  $index = (uint32)arg1;
-  $height = (uint32)arg2;
-  $value = (int64)arg3;
-  $isCoinbase = arg4;
+  $outid = arg0;
+  $height = (uint32)arg1;
+  $value = (int64)arg2;
+  $isCoinbase = arg3;
 
   printf("Uncache ");
-  $p = $txid + 31;
+  $p = $outid + 31;
   unroll(32) {
     $b = *(uint8*)$p;
     printf("%02x", $b);
     $p-=1;
   }
 
-  printf(":%-6d %16ld %7d %s\n", $index, $value, $height, ($isCoinbase ? "Yes" : "No" ));
+  printf(" %16ld %7d %s\n", $value, $height, ($isCoinbase ? "Yes" : "No" ));
 }
