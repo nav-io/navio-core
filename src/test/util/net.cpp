@@ -367,7 +367,11 @@ bool DynSock::Wait(std::chrono::milliseconds timeout,
                    Event* occurred) const
 {
     EventsPerSock ev;
-    ev.emplace(this, Events{requested});
+    // Navio deviation from upstream: `EventsPerSock` is keyed by an owning
+    // `shared_ptr<const Sock>`, so wrapping `this` in the default deleter would
+    // delete the DynSock when `ev` is destroyed, and its real owner would then
+    // delete it again. Use a non-owning deleter.
+    ev.emplace(std::shared_ptr<const Sock>(this, [](const Sock*) {}), Events{requested});
     const bool ret{WaitMany(timeout, ev)};
     if (occurred != nullptr) {
         *occurred = ev.begin()->second.occurred;
