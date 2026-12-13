@@ -336,10 +336,11 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
     }
 }
 
-// The wallet context's scheduler is only set when the wallets are started,
-// after RPC warmup has finished. A walletpassphrase call landing before that
-// must fail with RPC_IN_WARMUP, which clients retry on, without unlocking the
-// wallet, rather than dereference the null scheduler.
+// The wallet context's scheduler is only set when the wallets are started.
+// Init does that before RPC warmup finishes, so this calls the handler
+// directly to exercise the defence-in-depth guard: without a scheduler,
+// walletpassphrase must fail with RPC_IN_WARMUP, which clients retry on,
+// without unlocking the wallet, rather than dereference the null scheduler.
 BOOST_FIXTURE_TEST_CASE(walletpassphrase_without_scheduler, TestingSetup)
 {
     const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());

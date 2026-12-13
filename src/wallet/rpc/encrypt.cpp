@@ -38,9 +38,10 @@ RPCHelpMan walletpassphrase()
     CWallet* const pwallet = wallet.get();
 
     // Get wallet scheduler to queue up the relock callback in the future.
-    // It is only set once the wallets are started, which happens after RPC
-    // warmup has finished, so check it before unlocking: a call that fails
-    // here must not leave the wallet unlocked with no relock scheduled.
+    // It is only set once the wallets are started. Init starts them before RPC
+    // warmup finishes, so this is defence in depth; check it before unlocking:
+    // a call that fails here must not leave the wallet unlocked with no relock
+    // scheduled.
     WalletContext& context = EnsureWalletContext(request.context);
     if (!context.scheduler) {
         throw JSONRPCError(RPC_IN_WARMUP, "Wallets are still starting up");
