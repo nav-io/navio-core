@@ -235,8 +235,10 @@ endif()
 #
 # Sized well above the slowest suite seen across the CI matrix rather than
 # close to it: overshooting costs slower feedback on a hang, undershooting
-# costs a false failure on a loaded runner.
-set(TEST_SUITE_TIMEOUT_SECONDS 1800)
+# costs a false failure on a loaded runner. A cache variable so a build whose
+# tests run much slower than any native runner (under emulation, say) can raise
+# it at configure time with -DTEST_SUITE_TIMEOUT_SECONDS=<seconds>.
+set(TEST_SUITE_TIMEOUT_SECONDS 1800 CACHE STRING "Wall-clock timeout in seconds for each Boost test suite run by ctest.")
 
 function(add_boost_test source_file)
   if(NOT EXISTS ${source_file})
