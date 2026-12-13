@@ -24,6 +24,7 @@ from .messages import (
     CTxInWitness,
     CTxOut,
     SEQUENCE_FINAL,
+    from_hex,
     hash256,
     ser_uint256,
     uint256_from_str,
@@ -86,6 +87,16 @@ def create_block(hashprev=None, coinbase=None, ntime=None, *, version=None, tmpl
             block.vtx.append(tx)
     block.hashMerkleRoot = block.calc_merkle_root()
     block.calc_sha256()
+    return block
+
+def assert_block_round_trips(node, block_hash):
+    """The framework's CBlock parses the block and serializes it back."""
+    block_hex = node.getblock(block_hash, 0)
+    block = from_hex(CBlock(), block_hex)
+    block.rehash()
+    assert_equal(block.hash, block_hash)
+    assert_equal(len(block.vtx), len(node.getblock(block_hash)["tx"]))
+    assert_equal(block.serialize().hex(), block_hex)
     return block
 
 def get_witness_script(witness_root, witness_nonce):
