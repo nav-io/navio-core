@@ -8,6 +8,7 @@
 #include <blsct/range_proof/bulletproofs_plus/range_proof_with_transcript.h>
 #include <blsct/range_proof/common.h>
 #include <blsct/arith/blst/blst.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
 #include <test/util/threads.h>
 
@@ -80,6 +81,33 @@ BOOST_AUTO_TEST_CASE(test_range_proof_prove_verify_one_value)
     auto is_valid = rpl.Verify(
         std::vector<bulletproofs_plus::RangeProofWithSeed<T>>{bulletproofs_plus::RangeProofWithSeed<T>(p, token_id)});
     BOOST_CHECK(is_valid);
+}
+
+// Pins the curve-dependent size of a serialized proof to the closed form
+// that doc/research/bls-curve-size-2026.md (contrib/curve-eval/summarize.py)
+// uses to project proof sizes on other curves:
+//   m*G1 + 2*log2(64*m)*G1 + 3*G1 + 5*Fr   (+ three CompactSize prefixes)
+// with G1 = 48 and Fr = 32 bytes on BLS12-381. If this changes, the size
+// model in the research doc is stale.
+BOOST_AUTO_TEST_CASE(test_range_proof_serialized_size_matches_model)
+{
+    constexpr size_t G1 = 48;
+    constexpr size_t FR = 32;
+    auto nonce = GenNonce();
+    auto msg = GenMsgPair();
+    auto token_id = GenTokenId();
+    RangeProofLogic rpl;
+    for (size_t m : {1, 2, 4}) {
+        Scalars vs;
+        for (size_t i = 0; i < m; ++i) vs.Add(Scalar(static_cast<int64_t>(i + 1)));
+        auto p = rpl.Prove(vs, nonce, msg.second, token_id);
+        DataStream ss;
+        ss << p;
+        size_t rounds = 0;
+        while ((size_t{1} << rounds) < 64 * m) ++rounds;
+        const size_t model = m * G1 + 2 * rounds * G1 + 3 * G1 + 5 * FR;
+        BOOST_CHECK_EQUAL(ss.size(), model + 3);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(test_range_proof_recovery_one_value)
