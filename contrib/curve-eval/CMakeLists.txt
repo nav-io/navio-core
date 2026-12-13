@@ -72,6 +72,9 @@ add_mcl_build(576 576)
 # curve, BLS12-381 included as the in-library reference. All three use the
 # portable GMP backend (RELIC's assembly backends are x86-64 only) and the
 # methods of RELIC's own pbc presets, so only RELIC-to-RELIC ratios are used.
+# CFLAGS replaces RELIC's defaults (as its presets do), so RELIC's own
+# assertions stay compiled in; with CHECK=OFF they are few and identical
+# across the three builds. WSIZE=64 assumes a 64-bit host.
 option(CURVE_EVAL_RELIC "Also build the RELIC-based benchmarks (needs GMP)" ON)
 if(CURVE_EVAL_RELIC)
   find_path(GMP_INCLUDE_DIR gmp.h HINTS /opt/homebrew/include /usr/local/include REQUIRED)

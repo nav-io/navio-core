@@ -117,6 +117,8 @@ def main():
                     n = p + 1 - t
                     assert n % r == 0
                     b = find_b(p, n, rng)
+                    if b is None:
+                        continue  # no small b gives the right order
                     sign = "-" if z < 0 else ""
                     print(f"z={sign}{hex(abs(z))} weight={w} p_bits={p.bit_length()} "
                           f"r_bits={r.bit_length()} cbrt_r={r.bit_length() // 3} b={b} "

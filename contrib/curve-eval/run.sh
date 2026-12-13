@@ -22,11 +22,13 @@ run 512 bn462
 run 512 bls12_461
 run 576 bls12_381
 run 576 bls12_575
-# RELIC: one binary per curve; skipped when built with -DCURVE_EVAL_RELIC=OFF.
+# RELIC: one binary per curve; absent when built with -DCURVE_EVAL_RELIC=OFF.
 for c in bls12_381 bls24_509 bls48_575; do
     if [ -x "$B/relic_eval_$c" ]; then
         echo "== relic_eval_$c" >&2
         "$B/relic_eval_$c" $QUICK | sed 's/^{/{"build":"relic",/' >> "$OUT"
+    else
+        echo "warning: $B/relic_eval_$c not built; skipping RELIC $c" >&2
     fi
 done
 echo "wrote $OUT" >&2

@@ -60,9 +60,10 @@ PROJECTION = [
 def rp_bytes(g1, fr, m=1, bits=64):
     """Bulletproofs+ proof as BLSCT serializes it (range_proof.h,
     proof_base.h): Vs (m), Ls/Rs (one each per inner-product round),
-    A, A_wip, B, and five scalars. CompactSize prefixes ignored."""
+    A, A_wip, B, five scalars, and the one-byte CompactSize length prefixes
+    of Vs, Ls and Rs (pinned by test_range_proof_serialized_size_matches_model)."""
     rounds = int(math.log2(bits * (1 << math.ceil(math.log2(m)))))
-    return m * g1 + 2 * rounds * g1 + 3 * g1 + 5 * fr
+    return m * g1 + 2 * rounds * g1 + 3 * g1 + 5 * fr + 3
 
 
 def output_bytes(c):
@@ -87,6 +88,11 @@ def load(paths):
             if "self_check" in r:
                 assert r["self_check"], (path, key)
                 continue
+            if r.get("build") == "relic" and r.get("op") == "miller_loop":
+                # Older RELIC results named the derived value plainly.
+                r["op"] = "miller_loop_derived"
+            if r.get("op") == "miller_loop_derived":
+                continue  # pairing minus final_exp of independent minima: noise
             if "sizes" in r:
                 sizes[key] = r["sizes"]
             else:

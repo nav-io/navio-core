@@ -32,17 +32,19 @@ PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
   575-bit field generated for this study (BLS12-575), BLS24-509 and
   BLS48-575.
 - **Preferred contingency: BLS24-509.** r = 409 bits (136 under ∛n), a
-  target group designed for the 192-bit level, and the cheapest G1 of the
-  qualifying curves: **about 2.1x** on the multi-scalar multiplications that
-  dominate range-proof and PoPS verification. Its costs are in G2 and the
-  pairing (**about 3.7–4.3x**) and in G2 size (256 bytes), which matter
-  little because a block carries one aggregate signature. BLSCT
-  transactions get **about 43% larger**.
+  target group designed for the 192-bit level, and G1 cost comparable to
+  BLS48-575's and below the other candidates': **about 2.1x** on the
+  multi-scalar multiplications that dominate range-proof and PoPS
+  verification. Its costs are in G2 and the pairing (**about 3.7–4.3x**)
+  and in G2 size (256 bytes). A block carries two aggregate signatures (the
+  coinbase's and the merged user transaction's), so that is about +320
+  bytes and two signature checks per block. BLSCT transactions get **about
+  43% larger**.
 - **Why not the others.** BN462 is 2.4–2.6x on G1, has the thinnest margin
   in the target group (134), and mcl, its only maintained implementation,
   marks it deprecated. BLS12-575 keeps today's tower shape but is 3–4.7x on
   everything and is a curve nobody else uses. BLS48-575 matches BLS24-509
-  on G1 but costs 11–16x on signatures.
+  on G1 but costs 11–16x on signatures, which is what separates the two.
 - **No production library implements any of them.** blst, Navio's
   backend, is BLS12-381 only. A curve change means a new blst-style backend
   for the chosen curve.
@@ -159,9 +161,9 @@ BLSCT's per-output work lives, stays a curve over the base field.
   - Comparing BLS12-381 across the two builds shows the wider build itself
     costs little.
 - **Host and noise handling.** Apple M2 Max, a shared desktop with other
-  load. Each operation's time is the median of 9 batches; the suite was run
-  four times and the best median kept, since background load only adds
-  time.
+  load. Each operation's time is the median of 9 batches; in round 1 the
+  suite was run four times (round 2, below, three times) and the best
+  median kept, since background load only adds time.
 - **Caveat.** mcl on arm64 uses its portable LLVM path; on x86-64 it JITs
   with Xbyak and is much faster in absolute terms. Absolute times here are
   pessimistic and are **not** Navio's production numbers. Use the ratios.
@@ -256,8 +258,9 @@ Method changes from round 1:
   use RELIC's portable GMP backend (its assembly is x86-64 only) and the
   methods of RELIC's own pairing presets. `relic_eval.c` runs the same
   operations as `curve_eval.cpp`. RELIC has no stand-alone Miller loop in
-  its generic API, so its `miller_loop` is pairing minus final
-  exponentiation.
+  its generic API; the tool reports pairing minus final exponentiation as
+  `miller_loop_derived`, which is too noisy to use and is left out of the
+  tables below.
 - **Self-check.** Before timing anything, both tools hash to G1 and G2,
   check [r]P = O on each, and check e(aP, bQ) = e(P, Q)^(ab) ≠ 1. Every
   curve passed.
@@ -265,9 +268,13 @@ Method changes from round 1:
   times are not comparable with each other.
 - **Noise.** The host was heavily loaded on 2026-12-08 (load average
   11–29). Results are the best of three runs, merged with round 1's four
-  runs for the curves both rounds measured. The 576-bit and 384-bit
-  BLS12-381 builds differ by up to 1.5x on some operations, which is
-  noise rather than build cost, so treat ratios as ±25%.
+  runs for the curves both rounds measured. The spread between runs is
+  large: RELIC's BLS24-509 pairing measured 5.6, 22.2 and 10.0 ms in the
+  three runs, and BLS12-381 on the 576-bit mcl build is up to 1.85x slower
+  than on the 384-bit build (`fr_mul`), which is noise, not build cost.
+  The ordering of the curves is stable across runs; the individual ratios
+  are only indicative and need a rerun on a quiet host before a
+  decision rests on them.
 
 mcl, 576-bit build:
 
@@ -299,7 +306,6 @@ RELIC, GMP backend:
 | g1_msm n=4096 | 140.58 ms | 295.08 ms | 297.30 ms | 2.10x | 2.11x |
 | g2_mul | 246.9 µs | 1.34 ms | 3.76 ms | 5.44x | 15.21x |
 | g2_hash_to_curve | 364.4 µs | 1.87 ms | 5.93 ms | 5.12x | 16.28x |
-| miller_loop | 615.4 µs | 2.26 ms | 1.36 ms | 3.68x | 2.20x |
 | final_exp | 698.8 µs | 3.34 ms | 11.52 ms | 4.78x | 16.48x |
 | pairing | 1.31 ms | 5.60 ms | 14.27 ms | 4.26x | 10.86x |
 | aggregate_verify n=2 | 2.20 ms | 8.16 ms | 25.83 ms | 3.71x | 11.76x |
@@ -332,31 +338,35 @@ How to read round 2:
   in degree-8 and degree-48 extensions: 11–16x for pairings and aggregate
   verification. Its target-group margin (256-bit level) is far beyond what
   the threat calls for.
-- **BLS24-509's G2 cost is affordable.** Signature work is 3.7–4.3x, but a
-  block verifies one aggregate signature with one Miller loop per signer;
-  for a 128-signer aggregate that is about 166 ms on RELIC against 46 ms
-  for BLS12-381, while the same block's range proofs dominate either way.
+- **BLS24-509's G2 cost is affordable.** Signature work is 3.7–4.3x. A
+  block verifies two aggregate signatures (coinbase and merged user
+  transaction), with one Miller loop per signed message; for a
+  128-message aggregate that is about 166 ms on RELIC against 46 ms for
+  BLS12-381, while the same block's range proofs dominate either way.
 
 ### Sizes
 
 The curve-dependent bytes of BLSCT data, from the serialization in
 `range_proof.h` / `proof_base.h`. A Bulletproofs+ proof for m 64-bit values
-is m·G1 + 2·log2(64m)·G1 + 3·G1 + 5·Fr. The new unit test
+is m·G1 + 2·log2(64m)·G1 + 3·G1 + 5·Fr, plus three one-byte CompactSize
+length prefixes (for Vs, Ls and Rs). The new unit test
 `test_range_proof_serialized_size_matches_model` pins this formula to the
 real serializer.
 
 | Curve | G1 | G2 | Fr | range proof (1 value) | output | 2-output tx | vs BLS12-381 |
 |---|---|---|---|---|---|---|---|
-| BLS12-381 | 48 | 96 | 32 | 928 | 1072 | 2240 | +0% |
-| BLS12-461 | 58 | 116 | 39 | 1123 | 1297 | 2710 | +21% |
-| BN462 | 58 | 116 | 58 | 1218 | 1392 | 2900 | +29% |
-| BLS12-575 | 72 | 144 | 49 | 1397 | 1613 | 3370 | +50% |
-| BLS24-509 | 64 | 256 | 52 | 1284 | 1476 | 3208 | +43% |
-| BLS48-575 | 72 | 576 | 64 | 1472 | 1688 | 3952 | +76% |
+| BLS12-381 | 48 | 96 | 32 | 931 | 1075 | 2246 | +0% |
+| BLS12-461 | 58 | 116 | 39 | 1126 | 1300 | 2716 | +21% |
+| BN462 | 58 | 116 | 58 | 1221 | 1395 | 2906 | +29% |
+| BLS12-575 | 72 | 144 | 49 | 1400 | 1616 | 3376 | +50% |
+| BLS24-509 | 64 | 256 | 52 | 1287 | 1479 | 3214 | +43% |
+| BLS48-575 | 72 | 576 | 64 | 1475 | 1691 | 3958 | +76% |
 
-The model counts one G2 signature per transaction. After block
-aggregation there is one per block, so BLS24-509's larger G2 costs about
-160 bytes per block, not per transaction.
+The model counts one G2 signature per transaction, which is also what a
+block holds: at most two transactions (`multiple-tx`), the coinbase and the
+merged user transaction, each with its own aggregate signature. BLS24-509's
+larger G2 therefore costs about 160 bytes per transaction, up to 320 per
+block.
 
 Bytes that don't depend on the curve (prevouts, token ids, scripts, view
 tags) are unchanged. As a share of a whole transaction the growth is

@@ -166,7 +166,7 @@ int main(int argc, char** argv)
         const size_t g2 = (size_t)g2_size_bin(c.Q, 1);
         (void)tmp;
         printf("{\"lib\":\"relic\",\"curve\":\"%s\",\"sizes\":{\"p_bits\":%d,\"r_bits\":%zu,\"g1\":%zu,\"g2\":%zu,\"fr\":%zu,\"embed\":%d}}\n",
-               CURVE_NAME, FP_PRIME, bn_bits(c.ord), g1, g2, (bn_bits(c.ord) + 7) / 8, RLC_GT_EMBED);
+               CURVE_NAME, FP_PRIME, (size_t)bn_bits(c.ord), g1, g2, ((size_t)bn_bits(c.ord) + 7) / 8, RLC_GT_EMBED);
     }
 
     emit("fr_mul", measure(b_fr_mul, &c, 200000), 0);
@@ -210,9 +210,10 @@ int main(int argc, char** argv)
     emit("pairing", pairing_ns, 0);
     pc_map(c.e, c.P, c.Q);
     const double fexp_ns = measure(b_final_exp, &c, 300);
-    // RELIC has no stand-alone Miller loop in its generic API; report it as
-    // pairing minus final exponentiation.
-    emit("miller_loop", pairing_ns - fexp_ns, 0);
+    // RELIC has no stand-alone Miller loop in its generic API. Pairing minus
+    // final exponentiation is reported under its own name, as it subtracts
+    // two independent medians and is too noisy to compare with mcl's.
+    emit("miller_loop_derived", pairing_ns - fexp_ns, 0);
     emit("final_exp", fexp_ns, 0);
 
     // Aggregate verification of n signatures: n+1 Miller loops, one final exp.
