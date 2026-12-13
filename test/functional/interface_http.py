@@ -8,6 +8,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, str_to_b64str
 
 import http.client
+import itertools
 import time
 import urllib.parse
 
@@ -17,6 +18,17 @@ RPCSERVERTIMEOUT = 2
 MAX_HEADERS_SIZE = 8192
 # Set in serialize.h and passed to libevent evhttp_set_max_body_size()
 MAX_SIZE = 0x08000000
+# Large bodies are sent in blocks of this size, so the client never holds
+# a whole body (or a copy of it) in memory.
+BLOCK_SIZE = 1 << 20
+
+
+def repeated_blocks(byte, count):
+    """Yield count bytes of byte, as blocks of at most BLOCK_SIZE."""
+    block = byte * BLOCK_SIZE
+    for _ in range(count // BLOCK_SIZE):
+        yield block
+    yield byte * (count % BLOCK_SIZE)
 
 
 class BitcoinHTTPConnection:
@@ -211,19 +223,26 @@ class HTTPBasicsTest (BitcoinTestFramework):
         # to make / break the limit.
         base_request_body_size = len('{"jsonrpc": "2.0", "id": "0", "method": "submitblock", "params": [""]}}')
         bytes_below_limit = MAX_SIZE - base_request_body_size
-        bytes_above_limit = MAX_SIZE - base_request_body_size + 2
 
         # Large request body size is ok: it reaches the RPC handler, which
         # fails to decode the block. Without JSON-RPC 2.0 support the "jsonrpc"
         # field is ignored, so the error is a legacy HTTP 500 rather than 200.
+        body_prefix = b'{"jsonrpc": "2.0", "id": "0", "method": "submitblock", "params": ["'
+        body_suffix = b'"]}'
         conn = BitcoinHTTPConnection(self.node)
-        response4 = conn.post('/', f'{{"jsonrpc": "2.0", "id": "0", "method": "submitblock", "params": ["{"0" * bytes_below_limit}"]}}')
+        # With an explicit Content-Length, http.client sends the blocks as is.
+        conn.add_header("Content-Length", str(len(body_prefix) + bytes_below_limit + len(body_suffix)))
+        response4 = conn.post('/', itertools.chain([body_prefix], repeated_blocks(b'0', bytes_below_limit), [body_suffix]))
         assert_equal(response4.status, http.client.INTERNAL_SERVER_ERROR)
         assert b'"message":"Block decode failed"' in response4.read()
 
         # A declared body size above the limit is refused from the headers
         # alone, before any body is sent, so this 413 and the server closing
         # the connection after it are read without racing the disconnect.
+        # Sending a body of that size too would take the same path, since the
+        # server refuses it from the declared Content-Length, before reading
+        # any of the body, so it is not repeated: it would cost a MAX_SIZE
+        # send for nothing.
         conn = BitcoinHTTPConnection(self.node)
         conn.set_timeout(10)
         conn.post_raw('/', '', content_length=MAX_SIZE + 1)
@@ -231,39 +250,6 @@ class HTTPBasicsTest (BitcoinTestFramework):
         while chunk := conn.recv_raw():
             response += chunk
         assert response.startswith(b"HTTP/1.1 413"), response
-
-        conn = BitcoinHTTPConnection(self.node)
-        try:
-            # Excessive body size is invalid
-            conn.post_raw('/', f'{{"jsonrpc": "2.0", "id": "0", "method": "submitblock", "params": ["{"0" * bytes_above_limit}"]}}')
-            self.log.info("Client finished sending request before connection was terminated")
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            self.log.info("Client did not finish sending request before connection was terminated")
-
-        # The server will send a 413 response and disconnect but due to a race
-        # condition, the python client may or may not read the response before
-        # detecting the broken socket (which it may still be trying to write to).
-        # post_raw bypasses http.client, so read the response from the socket.
-        # The timeout turns a server that neither replies nor closes into a
-        # failure instead of a hang.
-        conn.set_timeout(10)
-        try:
-            response5 = conn.recv_raw()
-        #       macos/linux           windows
-        except (ConnectionResetError, ConnectionAbortedError):
-            response5 = b""
-        if response5:
-            assert response5.startswith(b"HTTP/1.1 413"), response5
-            self.log.info("Client got expected response status 413")
-            # The server closes the connection after the 413, with a FIN or,
-            # since the body was not all read, a reset.
-            try:
-                while conn.recv_raw():
-                    pass
-            except (ConnectionResetError, ConnectionAbortedError):
-                pass
-        else:
-            self.log.info("Client did not read response before disconnecting")
 
 
     def check_pipelining(self):
@@ -333,19 +319,17 @@ class HTTPBasicsTest (BitcoinTestFramework):
         conn = BitcoinHTTPConnection(self.node)
         headers_chunked = conn.headers.copy()
         headers_chunked.update({"Transfer-encoding": "chunked"})
-        body_chunked = [
-            b'{"method": "submitblock", "params": ["',
-            b'0' * (MAX_SIZE // 3),
-            b'1' * (MAX_SIZE // 3),
-            b'2' * (MAX_SIZE // 3),
-            b'3' * (MAX_SIZE // 3),
-            b'"]}'
-        ]
+        # Stream a body just over the limit, one block per chunk.
+        body_chunked = itertools.chain(
+            [b'{"method": "submitblock", "params": ["'],
+            repeated_blocks(b'0', MAX_SIZE),
+            [b'"]}'],
+        )
         try:
             conn.conn.request(
                 method='POST',
                 url='/',
-                body=iter(body_chunked),
+                body=body_chunked,
                 headers=headers_chunked,
                 encode_chunked=True)
             self.log.info("Client finished sending request before connection was terminated")
