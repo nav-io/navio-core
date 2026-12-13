@@ -5,6 +5,7 @@
 #include <wallet/wallet.h>
 
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <future>
 #include <memory>
@@ -16,7 +17,9 @@
 #include <key_io.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
+#include <rpc/protocol.h>
 #include <rpc/server.h>
+#include <scheduler.h>
 #include <script/solver.h>
 #include <test/util/logging.h>
 #include <test/util/random.h>
@@ -40,6 +43,7 @@ namespace wallet {
 RPCHelpMan importmulti();
 RPCHelpMan dumpwallet();
 RPCHelpMan importwallet();
+RPCHelpMan walletpassphrase();
 
 // Ensure that fee levels defined in the wallet are at least as high
 // as the default levels for node policy.
@@ -330,6 +334,52 @@ BOOST_FIXTURE_TEST_CASE(importwallet_rescan, TestChain100Setup)
             BOOST_CHECK_EQUAL(found, expected);
         }
     }
+}
+
+// The wallet context's scheduler is only set when the wallets are started,
+// after RPC warmup has finished. A walletpassphrase call landing before that
+// must fail with RPC_IN_WARMUP, which clients retry on, without unlocking the
+// wallet, rather than dereference the null scheduler.
+BOOST_FIXTURE_TEST_CASE(walletpassphrase_without_scheduler, TestingSetup)
+{
+    const std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    {
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->GetOrCreateLegacyScriptPubKeyMan()->SetupGeneration(true));
+    }
+    BOOST_REQUIRE(wallet->EncryptWallet("encrypt"));
+    BOOST_REQUIRE(wallet->IsLocked());
+
+    WalletContext context;
+    context.args = &m_args;
+    AddWallet(context, wallet);
+    JSONRPCRequest request;
+    request.context = &context;
+    request.params.setArray();
+    const std::chrono::seconds timeout{60};
+    request.params.push_back("encrypt");
+    request.params.push_back(timeout.count());
+
+    BOOST_REQUIRE(context.scheduler == nullptr);
+    BOOST_CHECK_EXCEPTION(walletpassphrase().HandleRequest(request), UniValue, [](const UniValue& error) {
+        return error.find_value("code").getInt<int>() == RPC_IN_WARMUP;
+    });
+    BOOST_CHECK(wallet->IsLocked());
+
+    // Once the wallets are started the same call unlocks the wallet and
+    // schedules its relock. The scheduler is not serviced, so the relock
+    // stays queued for the check.
+    CScheduler scheduler;
+    context.scheduler = &scheduler;
+    std::chrono::steady_clock::time_point first, last;
+    BOOST_REQUIRE_EQUAL(scheduler.getQueueInfo(first, last), 0U);
+    const auto before{std::chrono::steady_clock::now()};
+    walletpassphrase().HandleRequest(request);
+    BOOST_CHECK(!wallet->IsLocked());
+    BOOST_CHECK_EQUAL(scheduler.getQueueInfo(first, last), 1U);
+    BOOST_CHECK(first >= before + timeout);
+
+    RemoveWallet(context, wallet, /* load_on_start= */ std::nullopt);
 }
 
 // Check that GetImmatureCredit() returns a newly calculated value instead of

@@ -37,6 +37,16 @@ RPCHelpMan walletpassphrase()
     if (!wallet) return UniValue::VNULL;
     CWallet* const pwallet = wallet.get();
 
+    // Get wallet scheduler to queue up the relock callback in the future.
+    // It is only set once the wallets are started, which happens after RPC
+    // warmup has finished, so check it before unlocking: a call that fails
+    // here must not leave the wallet unlocked with no relock scheduled.
+    WalletContext& context = EnsureWalletContext(request.context);
+    if (!context.scheduler) {
+        throw JSONRPCError(RPC_IN_WARMUP, "Wallets are still starting up");
+    }
+    CScheduler& scheduler = *context.scheduler;
+
     int64_t nSleepTime;
     int64_t relock_time;
     // Prevent concurrent calls to walletpassphrase with the same wallet.
@@ -89,16 +99,14 @@ RPCHelpMan walletpassphrase()
         relock_time = pwallet->nRelockTime;
     }
 
-    // Get wallet scheduler to queue up the relock callback in the future.
     // Scheduled events don't get destructed until they are executed,
     // and they are executed in series in a single scheduler thread so
     // no cs_wallet lock is needed.
-    WalletContext& context = EnsureWalletContext(request.context);
     // Keep a weak pointer to the wallet so that it is possible to unload the
     // wallet before the following callback is called. If a valid shared pointer
     // is acquired in the callback then the wallet is still loaded.
     std::weak_ptr<CWallet> weak_wallet = wallet;
-    context.scheduler->scheduleFromNow([weak_wallet, relock_time] {
+    scheduler.scheduleFromNow([weak_wallet, relock_time] {
         if (auto shared_wallet = weak_wallet.lock()) {
             LOCK2(shared_wallet->m_relock_mutex, shared_wallet->cs_wallet);
             // Skip if this is not the most recent relock callback.
