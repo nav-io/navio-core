@@ -1121,13 +1121,12 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         if (!fFound)
             return std::nullopt;
 
-        // The set-mem proof is undefined for an empty membership set and
-        // the consensus-side verifier outright rejects size < 2. Bailing
-        // here avoids feeding a degenerate `Points` into
-        // `SetMemProofProver::Prove`, which has previously aborted with
-        // an Elements out-of-range exception when the set is empty.
-        if (staked_elements.empty()) {
-            LogPrintf("%s: [%s] getblocktemplate returned an empty staked_commitments set; cannot construct a PoS proof.\n", __func__, walletName);
+        // The consensus-side verifier rejects fewer than two commitments (an
+        // empty set has already returned above). Bailing here keeps a
+        // degenerate `Points` away from `blsct::ProofOfStake`, which refuses to
+        // prove over it, rather than building a proof that cannot verify.
+        if (staked_elements.size() < 2) {
+            LogPrintf("%s: [%s] getblocktemplate returned fewer than two staked commitments; cannot construct a PoS proof.\n", __func__, walletName);
             return std::nullopt;
         }
 

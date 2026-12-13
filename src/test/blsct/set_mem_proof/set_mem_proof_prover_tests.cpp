@@ -158,6 +158,57 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_padded_ls_rs)
     BOOST_CHECK(!Prover::Verify(setup, Ys, eta_fiat_shamir, eta_phi, truncated));
 }
 
+BOOST_AUTO_TEST_CASE(test_verify_rejects_fewer_than_two_commitments)
+{
+    auto y1 = Point::MapToPoint("y1", Endianness::Little);
+
+    const auto& setup = SetMemProofSetup<Arith>::Get();
+    range_proof::Generators<Arith> gen =
+        setup.Gf().GetInstance(TokenId());
+
+    Scalar m = Scalar::Rand();
+    Scalar f = Scalar::Rand();
+    auto sigma = gen.G * m + gen.H * f;
+
+    Points Ys;
+    Ys.Add(y1);
+    Ys.Add(sigma);
+
+    Scalar eta_fiat_shamir = Scalar::Rand();
+    blsct::Message eta_phi { 1, 2, 3 };
+    auto proof = Prover::Prove(
+        setup, Ys, sigma, m, f, eta_fiat_shamir, eta_phi
+    );
+    BOOST_REQUIRE_EQUAL(proof.Ls.Size(), 1);  // log2(2) rounds
+
+    // The next two checks are regression pins: other checks already reject
+    // them. The 2-set proof over one commitment has the wrong number of
+    // rounds; the same proof with its (L, R) pairs removed has the right
+    // number for one commitment but its transcript came from the 2-set, so
+    // the omega check rejects it.
+    auto no_rounds = proof;
+    no_rounds.Ls.Clear();
+    no_rounds.Rs.Clear();
+
+    Points one;
+    one.Add(sigma);
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, one, eta_fiat_shamir, eta_phi, no_rounds)));
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, one, eta_fiat_shamir, eta_phi, proof)));
+
+    // The case that depends on the set size check: Prove accepts a single
+    // commitment and yields a self-consistent proof with no rounds, which
+    // Verify must refuse all the same.
+    auto one_proof = Prover::Prove(setup, one, sigma, m, f, eta_fiat_shamir, eta_phi);
+    BOOST_REQUIRE_EQUAL(one_proof.Ls.Size(), 0);
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, one, eta_fiat_shamir, eta_phi, one_proof)));
+
+    // Empty set: regression pins, rejected by the omega and phi.IsZero()
+    // checks regardless of the size check.
+    Points none;
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, none, eta_fiat_shamir, eta_phi, no_rounds)));
+    BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, none, eta_fiat_shamir, eta_phi, SetMemProof<Arith>())));
+}
+
 BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_good_inputs_of_non_power_of_2)
 {
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
