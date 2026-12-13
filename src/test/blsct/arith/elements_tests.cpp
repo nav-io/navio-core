@@ -490,6 +490,11 @@ BOOST_AUTO_TEST_CASE(test_invert)
     auto ss_inv = ss.Invert();
     BOOST_CHECK(ss_inv[0] == ss[0].Invert());
     BOOST_CHECK(ss_inv[1] == ss[1].Invert());
+
+    Scalars empty;
+    Scalars empty_inv(std::vector<Scalar> { Scalar{1} });
+    BOOST_CHECK_NO_THROW(empty_inv = empty.Invert());
+    BOOST_CHECK(empty_inv.Empty());
 }
 
 BOOST_AUTO_TEST_CASE(test_reverse)

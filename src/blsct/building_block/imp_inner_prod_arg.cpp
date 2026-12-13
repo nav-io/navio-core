@@ -5,6 +5,9 @@
 #include <blsct/common.h>
 #include <blsct/range_proof/setup.h>
 
+#include <stdexcept>
+#include <string>
+
 template <typename T>
 std::optional<ImpInnerProdArgResult<T>> ImpInnerProdArg::Run(
     const size_t& N,
@@ -95,6 +98,12 @@ std::vector<typename T::Scalar> ImpInnerProdArg::GenGeneratorExponents(
 ) {
     using Scalar = typename T::Scalar;
     using Scalars = Elements<Scalar>;
+
+    // acc_xs[1] and xs[i]/x_invs[i] for every round below need at least one
+    // round and one challenge per round.
+    if (num_rounds == 0 || xs.Size() < num_rounds) {
+        throw std::runtime_error(std::string(__func__) + ": num_rounds must be positive and at most the number of xs");
+    }
 
     Scalars x_invs = xs.Invert();
     std::vector<Scalar> acc_xs(1ull << num_rounds, 1);

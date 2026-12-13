@@ -50,6 +50,18 @@ BOOST_AUTO_TEST_CASE(test_gen_generator_exponents)
     BOOST_CHECK(res[15].GetString(16) == "18");
 }
 
+BOOST_AUTO_TEST_CASE(test_gen_generator_exponents_rejects_bad_rounds)
+{
+    const HasReason reason("GenGeneratorExponents: num_rounds must be positive and at most the number of xs");
+
+    Scalars empty;
+    BOOST_CHECK_EXCEPTION(ImpInnerProdArg::GenGeneratorExponents<Blst>(0, empty), std::runtime_error, reason);
+
+    Scalars one_x;
+    one_x.Add(Scalar(1));
+    BOOST_CHECK_EXCEPTION(ImpInnerProdArg::GenGeneratorExponents<Blst>(2, one_x), std::runtime_error, reason);
+}
+
 BOOST_AUTO_TEST_CASE(test_exec_ypow_loop)
 {
     Scalar y(2);
