@@ -124,7 +124,11 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         # The fee this boundary aggregate paid, and its size, for the
         # unfundable count fee case at the end.
         boundary_fee = n0.getmempoolentry(res["txid"])["fees"]["base"]
-        boundary_size = n0.getrawtransaction(res["txid"], True)["size"]
+        boundary_tx = n0.getrawtransaction(res["txid"], True)
+        boundary_size = boundary_tx["size"]
+        # The output count of that merge, which the unfundable case below must
+        # match: the own half's payment, change and fee plus the cover's one.
+        boundary_vout = len(boundary_tx["vout"])
         self.assert_merged_across_boundary(res["txid"], cand_inputs)
         self.log.info("aggregatesend paid for its 3-byte input count")
 
@@ -140,14 +144,20 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         assert_equal(boundary_fee_sat % boundary_size, 0)
         rate = boundary_fee_sat // boundary_size
         # w2's own half (OWN_INPUTS inputs, payment, change, fee) merged with
-        # one candidate has the shape of the aggregatesend above, so it needs
-        # the same boundary_fee_sat. Its first build funds the merge but not
-        # the count bytes: boundary_fee_sat less the count fee, which is the
-        # two extra bytes of the 3-byte input count, 2 * rate. Leaving `rate`
-        # as change funds that build but not the rebuild that adds the count
-        # fee, and every coin w2 has is already in it.
+        # one candidate is meant to have the shape of the aggregatesend above,
+        # so it needs the same boundary_fee_sat. Its first build funds the
+        # merge but not the count bytes: boundary_fee_sat less the count fee,
+        # which is the two extra bytes of the 3-byte input count, 2 * rate.
+        # Leaving `rate` as change funds that build but not the rebuild that
+        # adds the count fee, and every coin w2 has is already in it.
         unspent = w2.listblsctunspent()
         assert_equal(len(unspent), OWN_INPUTS)
+        # Check the shape rather than assume it. The boundary send's input
+        # count is already asserted above (assert_merged_across_boundary).
+        # w2's OWN_INPUTS coins match it when they are all one reward, and
+        # the outputs match when w2's send leaves change as that one did.
+        assert_equal({Decimal(str(u["amount"])) for u in unspent}, {reward})
+        assert_equal(boundary_vout, 4)
         balance = sum(int(Decimal(str(u["amount"])) * COIN) for u in unspent)
         short_amount = Decimal(balance - boundary_fee_sat + rate) / COIN
         self.serve_candidate()
