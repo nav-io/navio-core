@@ -48,6 +48,18 @@
 /** Maximum size of http request (request line + headers) */
 static const size_t MAX_HEADERS_SIZE = 8192;
 
+/** Maximum length of a request URI, after sanitizing, printed in a log line */
+static constexpr size_t MAX_LOGGED_URI_LENGTH{100};
+
+/**
+ * A request URI is client-controlled, so every log line that prints one goes
+ * through this: it strips unsafe characters and truncates.
+ */
+static std::string LogSafeURI(std::string_view uri)
+{
+    return SanitizeString(uri, SAFE_CHARS_URI).substr(0, MAX_LOGGED_URI_LENGTH);
+}
+
 struct HTTPPathHandler
 {
     HTTPPathHandler(std::string _prefix, bool _exactMatch, HTTPRequestHandler _handler):
@@ -228,7 +240,7 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
     }
 
     LogPrint(BCLog::HTTP, "Received a %s request for %s from %s\n",
-             RequestMethodString(hreq->GetRequestMethod()), SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100), hreq->GetPeer().ToStringAddrPort());
+             RequestMethodString(hreq->GetRequestMethod()), LogSafeURI(hreq->GetURI()), hreq->GetPeer().ToStringAddrPort());
 
     // Find registered handler for prefix
     std::string strURI = hreq->GetURI();
@@ -269,17 +281,17 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
                 // branch has no functional test; it hardens the path for one
                 // that does.
                 if (req->IsReplySent()) {
-                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", uri, e.what());
+                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), e.what());
                     return;
                 }
-                LogWarning("Unexpected error while processing request for '%s'. Error msg: '%s'\n", uri, e.what());
+                LogWarning("Unexpected error while processing request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), e.what());
                 err_msg = e.what();
             } catch (...) {
                 if (req->IsReplySent()) {
-                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", uri, "unknown error");
+                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), "unknown error");
                     return;
                 }
-                LogWarning("Unknown error while processing request for '%s'\n", uri);
+                LogWarning("Unknown error while processing request for '%s'\n", LogSafeURI(uri));
                 err_msg = "unknown error";
             }
             // Reply so the client doesn't hang waiting for the response.
