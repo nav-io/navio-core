@@ -10,6 +10,8 @@
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
+
 BOOST_FIXTURE_TEST_SUITE(imp_inner_prod_arg_tests, BasicTestingSetup)
 
 using Scalar = Blst::Scalar;
@@ -52,7 +54,7 @@ BOOST_AUTO_TEST_CASE(test_gen_generator_exponents)
 
 BOOST_AUTO_TEST_CASE(test_gen_generator_exponents_rejects_bad_rounds)
 {
-    const HasReason reason("GenGeneratorExponents: num_rounds must be positive and at most the number of xs");
+    const HasReason reason("GenGeneratorExponents: num_rounds must be positive, below the bit width of size_t and at most the number of xs");
 
     Scalars empty;
     BOOST_CHECK_EXCEPTION(ImpInnerProdArg::GenGeneratorExponents<Blst>(0, empty), std::runtime_error, reason);
@@ -60,6 +62,13 @@ BOOST_AUTO_TEST_CASE(test_gen_generator_exponents_rejects_bad_rounds)
     Scalars one_x;
     one_x.Add(Scalar(1));
     BOOST_CHECK_EXCEPTION(ImpInnerProdArg::GenGeneratorExponents<Blst>(2, one_x), std::runtime_error, reason);
+
+    // Enough xs for every round, but the accumulator size is a size_t and
+    // cannot hold 2^num_rounds.
+    const size_t too_many_rounds{std::numeric_limits<size_t>::digits};
+    Scalars many_xs;
+    for (size_t i = 0; i < too_many_rounds; ++i) many_xs.Add(Scalar(1));
+    BOOST_CHECK_EXCEPTION(ImpInnerProdArg::GenGeneratorExponents<Blst>(too_many_rounds, many_xs), std::runtime_error, reason);
 }
 
 BOOST_AUTO_TEST_CASE(test_exec_ypow_loop)
