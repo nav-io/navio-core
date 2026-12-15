@@ -9,6 +9,7 @@
 #include <blsct/pos/pos.h>
 #include <blsct/pos/pos_async_verifier.h>
 #include <blsct/pos/proof_logic.h>
+#include <blsct/set_mem_proof/set_mem_proof_prover.h>
 #include <blsct/tokens/predicate_exec.h>
 #include <blsct/wallet/txfactory_global.h>
 #include <chain.h>
@@ -2669,7 +2670,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         const uint256 ring_seed = blsct::CalculateStakeRingSeed(pindex->pprev, block.GetBlockHeader().GetHash(), block.nTime, params.GetConsensus());
         auto staked_commitments_snapshot = prev_staked.GetElements(ring_seed, params.GetConsensus().nStakedCommitmentLimit);
 
-        if (staked_commitments_snapshot.Size() < 2) {
+        if (staked_commitments_snapshot.Size() < SET_MEM_PROOF_MIN_SET_SIZE) {
             LogPrint(BCLog::POPS, "PoPS rejected. Staked commitments size is %d\n", staked_commitments_snapshot.Size());
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blsct-pos-proof");
         }
