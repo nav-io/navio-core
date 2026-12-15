@@ -247,11 +247,14 @@ class NavioBlsctOutputStorageTest(BitcoinTestFramework):
         receive_entry = next((e for e in b_recent
                               if e.get("category") == "receive" and e.get("output_storage")), None)
         assert receive_entry is not None, "no output-storage receive found for gettransaction test"
-        assert "txid" not in receive_entry
-        gt = wb.gettransaction(receive_entry["outid"])
-        assert_equal(gt["output_storage"], True)
-        assert_greater_than(Decimal(str(gt["amount"])), Decimal("0"))
-        assert len(gt["details"]) >= 1
+        # The entry names the transaction holding the output, not its outid.
+        assert receive_entry["txid"] != receive_entry["outid"]
+        # gettransaction finds the entry by either id.
+        for lookup in (receive_entry["outid"], receive_entry["txid"]):
+            gt = wb.gettransaction(lookup)
+            assert_equal(gt["output_storage"], True)
+            assert_greater_than(Decimal(str(gt["amount"])), Decimal("0"))
+            assert len(gt["details"]) >= 1
 
         # --- Scenario: listsinceblock surfaces output-storage receives ---
         self.log.info("Scenario: listsinceblock surfaces output-storage receives")

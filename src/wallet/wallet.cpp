@@ -1312,7 +1312,7 @@ bool CWallet::IsSpentKey(const CScript& scriptPubKey) const
     return false;
 }
 
-CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, const TxState& state, const UpdateWalletOutputFn& update_wout, bool fFlushOnClose, bool rescanning_old_block, const SyncTxState& state_spent, bool fCoinbase, const uint256& spent_by)
+CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, const TxState& state, const UpdateWalletOutputFn& update_wout, bool fFlushOnClose, bool rescanning_old_block, const SyncTxState& state_spent, bool fCoinbase, const uint256& spent_by, const uint256& txid)
 {
     LOCK(cs_wallet);
 
@@ -1326,6 +1326,23 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     CWalletOutput& wout = (*ret.first).second;
     bool fInsertedNew = ret.second;
     bool fUpdated = update_wout && update_wout(wout, fInsertedNew);
+    // Record which transaction carries the output (see m_txid). A confirmed
+    // holder always wins: it is the one on chain, and a send the staker merged
+    // into a block transaction confirms under that transaction's hash. An
+    // unconfirmed holder replaces any holder that is not confirmed, so the
+    // latest mempool transaction carrying the output is named -- after a block
+    // disconnect that is the block transaction back in the mempool, since the
+    // merged send itself conflicts with it and cannot re-enter. The spend-only
+    // path (out == nullptr) is about another transaction and changes nothing.
+    if (out != nullptr && !txid.IsNull() && wout.m_txid != txid) {
+        const bool confirmed_holder{std::holds_alternative<TxStateConfirmed>(state)};
+        const bool mempool_holder{std::holds_alternative<TxStateInMempool>(state)};
+        if (fInsertedNew || wout.m_txid.IsNull() || confirmed_holder ||
+            (mempool_holder && !wout.state<TxStateConfirmed>())) {
+            wout.m_txid = txid;
+            fUpdated = true;
+        }
+    }
     if (fInsertedNew) {
         wout.nTimeReceived = GetTime();
         // When (re)scanning historical blocks — e.g. a wallet imported from a
@@ -1843,7 +1860,8 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
                     outpoint,
                     MakeOutputRef<CTxOut>(std::move(txout)),
                     tx_state, /*update_wout=*/nullptr,
-                    /*fFlushOnClose=*/false, rescanning_old_block, TxStateInactive{}, tx.IsCoinBase());
+                    /*fFlushOnClose=*/false, rescanning_old_block, TxStateInactive{}, tx.IsCoinBase(),
+                    /*spent_by=*/uint256(), /*txid=*/tx.GetHash());
 
                 if (!wout) {
                     throw std::runtime_error("DB error adding output to wallet, write failed");
@@ -3582,7 +3600,9 @@ void CWallet::MirrorBlsctBroadcast(const CTransaction& tx)
             /*fFlushOnClose=*/true,
             /*rescanning_old_block=*/false,
             /*state_spent=*/TxStateInactive{},
-            /*fCoinbase=*/tx.IsCoinBase());
+            /*fCoinbase=*/tx.IsCoinBase(),
+            /*spent_by=*/uint256(),
+            /*txid=*/tx.GetHash());
         if (!wout) output_write_failed = true;
     }
     if (write_failed) {
@@ -3591,6 +3611,55 @@ void CWallet::MirrorBlsctBroadcast(const CTransaction& tx)
     if (output_write_failed) {
         throw std::runtime_error(std::string(__func__) + ": failed to mirror locally-created BLSCT output");
     }
+}
+
+void CWallet::BackfillOutputTxids()
+{
+    AssertLockHeld(cs_wallet);
+    if (!HaveChain()) return;
+
+    // Rows written before m_txid existed name no transaction. A confirmed row
+    // still records its block and its transaction's position in it, so read
+    // each such block once and take the hash from there. An unconfirmed
+    // legacy row gets its hash when the transaction is next delivered, and a
+    // row whose block is pruned stays unresolved.
+    std::map<uint256, std::vector<std::pair<COutPoint, int>>> rows_by_block;
+    for (const auto& [outpoint, wout] : mapOutputs) {
+        if (!wout.m_txid.IsNull()) continue;
+        if (const auto* conf = wout.state<TxStateConfirmed>()) {
+            rows_by_block[conf->confirmed_block_hash].emplace_back(outpoint, conf->position_in_block);
+        }
+    }
+    if (rows_by_block.empty()) return;
+
+    WalletBatch batch(GetDatabase());
+    size_t resolved{0}, unresolved{0};
+    for (const auto& [block_hash, rows] : rows_by_block) {
+        CBlock block;
+        if (!chain().findBlock(block_hash, FoundBlock().data(block))) {
+            unresolved += rows.size();
+            continue;
+        }
+        for (const auto& [outpoint, pos] : rows) {
+            // Check the position against the block rather than trusting it:
+            // the row must be one of that transaction's outputs.
+            if (pos < 0 || static_cast<size_t>(pos) >= block.vtx.size()) {
+                ++unresolved;
+                continue;
+            }
+            const CTransaction& tx{*block.vtx[pos]};
+            const auto& ids{tx.GetOutputIds()};
+            if (std::find(ids.begin(), ids.end(), outpoint.hash) == ids.end()) {
+                ++unresolved;
+                continue;
+            }
+            CWalletOutput& wout{mapOutputs.at(outpoint)};
+            wout.m_txid = tx.GetHash();
+            batch.WriteOutput(outpoint, wout);
+            ++resolved;
+        }
+    }
+    WalletLogPrintf("Recorded the transaction of %u output(s) from their blocks; %u could not be resolved\n", resolved, unresolved);
 }
 
 DBErrors CWallet::LoadWallet()
@@ -4698,6 +4767,8 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         walletInstance->GetDatabase().IncrementUpdateCounter();
     }
     walletInstance->m_attaching_chain = false;
+
+    walletInstance->BackfillOutputTxids();
 
     return true;
 }

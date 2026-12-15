@@ -13,6 +13,7 @@
 #include <key_io.h>
 #include <logging.h>
 #include <rpc/util.h>
+#include <streams.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <test/util/txmempool.h>
@@ -24,6 +25,8 @@
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
+#include <interfaces/chain.h>
+#include <validation.h>
 
 #include <algorithm>
 
@@ -2659,6 +2662,110 @@ BOOST_FIXTURE_TEST_CASE(full_tx_merged_block_keeps_zero_own_fee, TestingSetup)
     BOOST_REQUIRE(wtx != nullptr);
     BOOST_CHECK(wtx->m_own_fee == CAmount{0});
     BOOST_CHECK_EQUAL(fee_of(*wtx), 0);
+}
+
+// An output row names the transaction that carries it: the mempool send while
+// unconfirmed, then the block transaction the staker merged it into once that
+// confirms. Back in the mempool after a disconnect, the latest mempool holder
+// is named.
+BOOST_FIXTURE_TEST_CASE(output_storage_txid_follows_holder, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    OwnAggregate r = MakeOwnAggregate(m_node.chain.get());
+    LOCK2(r.wallet->cs_wallet, r.cover_wallet->cs_wallet);
+    AddFeeOutput(r);
+    const uint256 txid{r.aggregate->GetHash()};
+    const auto change_txid = [&] {
+        const CWalletOutput* change = r.wallet->GetWalletOutput(r.change_outpoint);
+        BOOST_REQUIRE(change != nullptr);
+        return change->m_txid;
+    };
+
+    BOOST_REQUIRE(r.wallet->RecordBroadcastTransaction(r.aggregate, r.own_half_outputs, {}, std::nullopt));
+    r.wallet->transactionAddedToMempool(r.aggregate);
+    BOOST_CHECK_EQUAL(change_txid(), txid);
+
+    r.wallet->transactionRemovedFromMempool(r.aggregate, MemPoolRemovalReason::BLOCK);
+    r.wallet->SetBirthTime(0);
+    const TestBlock block{{MakeMergedBlockTx(r, COIN)}};
+    const uint256 block_txid{block.block.vtx[0]->GetHash()};
+    BOOST_REQUIRE(block_txid != txid);
+    r.wallet->blockConnected(ChainstateRole::NORMAL, block.Info());
+    BOOST_CHECK_EQUAL(change_txid(), block_txid);
+
+    // A mempool delivery of the merged send does not displace the confirmed
+    // holder.
+    r.wallet->transactionAddedToMempool(r.aggregate);
+    BOOST_CHECK_EQUAL(change_txid(), block_txid);
+
+    // Disconnected, the latest mempool holder is named.
+    r.wallet->blockDisconnected(block.Info());
+    r.wallet->transactionAddedToMempool(r.aggregate);
+    BOOST_CHECK_EQUAL(change_txid(), txid);
+    r.wallet->transactionAddedToMempool(block.block.vtx[0]);
+    BOOST_CHECK_EQUAL(change_txid(), block_txid);
+}
+
+// A row written before m_txid existed reads back with it null.
+BOOST_AUTO_TEST_CASE(output_storage_txid_legacy_serialization)
+{
+    CWalletOutput wout(std::make_shared<const CTxOut>(CTxOut(COIN, CScript() << OP_TRUE)), TxStateInactive{});
+    wout.m_txid = uint256::ONE;
+
+    DataStream current;
+    current << wout;
+    CWalletOutput read_back(nullptr, TxStateInactive{});
+    current >> read_back;
+    BOOST_CHECK_EQUAL(read_back.m_txid, uint256::ONE);
+
+    DataStream legacy;
+    legacy << wout;
+    std::vector<std::byte> bytes{legacy.begin(), legacy.end()};
+    bytes.resize(bytes.size() - uint256::size());
+    DataStream truncated{bytes};
+    CWalletOutput legacy_row(nullptr, TxStateInactive{});
+    truncated >> legacy_row;
+    BOOST_CHECK(legacy_row.m_txid.IsNull());
+}
+
+// BackfillOutputTxids() names the transaction of a confirmed legacy row from
+// its block, and leaves a row it cannot place there unresolved.
+BOOST_FIXTURE_TEST_CASE(output_storage_txid_backfill, TestChain100Setup)
+{
+    const uint256 block_hash{WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain()[1]->GetBlockHash())};
+    CBlock block;
+    BOOST_REQUIRE(m_node.chain->findBlock(block_hash, interfaces::FoundBlock().data(block)));
+    BOOST_REQUIRE_EQUAL(block.vtx.size(), 1U);
+    const CTransactionRef& coinbase{block.vtx[0]};
+
+    auto wallet = std::make_unique<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    wallet->InitWalletFlags(WALLET_FLAG_BLSCT | WALLET_FLAG_BLSCT_OUTPUT_STORAGE);
+    LOCK(wallet->cs_wallet);
+
+    const COutPoint in_block{coinbase->GetOutputId(0)};
+    BOOST_REQUIRE(wallet->AddToWallet(in_block, std::make_shared<const CTxOut>(coinbase->vout[0]),
+                                      TxStateConfirmed{block_hash, 1, 0}, nullptr, true, false, TxStateInactive{}, true) != nullptr);
+    // Claims the block's second transaction, which it does not have.
+    const COutPoint bad_position{InsecureRand256()};
+    BOOST_REQUIRE(wallet->AddToWallet(bad_position, std::make_shared<const CTxOut>(coinbase->vout[0]),
+                                      TxStateConfirmed{block_hash, 1, 1}, nullptr, true, false, TxStateInactive{}, false) != nullptr);
+    // Claims the coinbase, which does not carry it.
+    const COutPoint not_in_tx{InsecureRand256()};
+    BOOST_REQUIRE(wallet->AddToWallet(not_in_tx, std::make_shared<const CTxOut>(coinbase->vout[0]),
+                                      TxStateConfirmed{block_hash, 1, 0}, nullptr, true, false, TxStateInactive{}, false) != nullptr);
+    // Unconfirmed: resolved only when its transaction is delivered again.
+    const COutPoint unconfirmed{InsecureRand256()};
+    BOOST_REQUIRE(wallet->AddToWallet(unconfirmed, std::make_shared<const CTxOut>(coinbase->vout[0]),
+                                      TxStateInMempool{}, nullptr, true, false, TxStateInactive{}, false) != nullptr);
+    for (const COutPoint& op : {in_block, bad_position, not_in_tx, unconfirmed}) {
+        BOOST_REQUIRE(wallet->mapOutputs.at(op).m_txid.IsNull());
+    }
+
+    wallet->BackfillOutputTxids();
+    BOOST_CHECK_EQUAL(wallet->mapOutputs.at(in_block).m_txid, coinbase->GetHash());
+    BOOST_CHECK(wallet->mapOutputs.at(bad_position).m_txid.IsNull());
+    BOOST_CHECK(wallet->mapOutputs.at(not_in_tx).m_txid.IsNull());
+    BOOST_CHECK(wallet->mapOutputs.at(unconfirmed).m_txid.IsNull());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

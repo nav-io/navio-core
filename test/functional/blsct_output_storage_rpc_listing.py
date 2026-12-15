@@ -13,9 +13,11 @@ is known to the wallet twice. This test pins how the listing RPCs present it:
   untrusted-pending balance getbalances reports -- the same dedup rule
   GetBlsctBalance() uses.
 * listtransactions/listsinceblock rows that come from mapOutputs alone carry
-  no containing txid. Such rows must omit `txid` rather than repeat `outid`
-  under that name; any `txid` a row does carry must resolve via
-  gettransaction.
+  the txid of the transaction holding the output, never their `outid` under
+  that name, and any `txid` a row carries resolves via gettransaction.
+* listreceivedbyaddress lists only transaction ids under `txids`, and the
+  output ids separately under `outputs`: an unconfirmed receive names the
+  mempool tx, a confirmed one the block tx that carries it.
 * A chain of sends the miner merges into one block tx under a new txid: the
   wallet matches its sends to the block tx, and the final change is listed
   once by listunspent, never as a history row of its own, and the history
@@ -240,7 +242,15 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         self.check_listunspent(sender, "funded")
 
         self.log.info("Send with change; check the sender while the send is in the mempool")
-        sender.sendtoblsctaddress(receiver_addr, SEND_AMOUNT)
+        # sendtoblsctaddress returns the output hash paying the recipient.
+        recipient_outid = sender.sendtoblsctaddress(receiver_addr, SEND_AMOUNT)
+        self.log.info("listreceivedbyaddress names the mempool tx of an unconfirmed receive")
+        mempool = node.getrawmempool()
+        assert_equal(len(mempool), 1)
+        self.wait_until(lambda: len(receiver.listreceivedbyaddress(0, True, False, receiver_addr)[0]["outputs"]) == 1)
+        row = receiver.listreceivedbyaddress(0, True, False, receiver_addr)[0]
+        assert_equal(row["txids"], mempool)
+        assert_equal(row["outputs"], [recipient_outid])
         before = self.check_listunspent(sender, "send in mempool")
         assert any(u["confirmations"] == 0 for u in before), "unconfirmed change not listed"
         # listpendingtransactions shares the listings' row shape: the send is
@@ -255,6 +265,11 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         self.generate_blsct_blocks(sender_addr, 1)
         self.check_listunspent(sender, "send confirmed")
         received = self.check_listunspent(receiver, "receive confirmed")
+        confirming_block = node.getblock(node.getbestblockhash())["tx"]
+        row = receiver.listreceivedbyaddress(1, True, False, receiver_addr)[0]
+        assert_equal(len(row["txids"]), 1)
+        assert row["txids"][0] in confirming_block, (row, confirming_block)
+        assert_equal(node.gettxfromoutputhash(row["outputs"][0])["txid"], row["txids"][0])
         assert_equal([u["address"] for u in received], [receiver_addr])
         assert_equal([to_dec(u["amount"]) for u in received], [SEND_AMOUNT])
 
@@ -287,19 +302,23 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
             self.check_txids(wallet, since["transactions"], f"{name} listsinceblock")
 
         # The receiver did not build the txs paying it: its receive rows exist
-        # only in mapOutputs, and the wallet does not know their txid.
+        # only in mapOutputs, which record the transaction holding them.
         receives = [e for e in receiver.listtransactions("*", 100000, 0, True) if e["category"] == "receive"]
         assert_equal(len(receives), 2)
         for e in receives:
             assert_equal(e["output_storage"], True)
-            assert "txid" not in e, e
+            assert e["txid"] != e["outid"], e
+            # The txid finds the same output-storage entry.
+            by_txid = receiver.gettransaction(e["txid"])
+            assert_equal(by_txid["output_storage"], True)
+            assert_equal(to_dec(by_txid["amount"]), SEND_AMOUNT)
             # The output is still reachable by its output id.
             gt = receiver.gettransaction(e["outid"])
             assert_equal(gt["output_storage"], True)
             assert_equal(to_dec(gt["amount"]), SEND_AMOUNT)
             # The node finds the transaction holding it.
             holder = node.gettxfromoutputhash(e["outid"])
-            assert holder["txid"] != e["outid"]
+            assert_equal(holder["txid"], e["txid"])
             assert_equal(holder["blockhash"], e["blockhash"])
         assert_greater_than(self.check_txids(sender, sender.listtransactions("*", 100000, 0, True), "sender"), 0)
 

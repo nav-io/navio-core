@@ -219,6 +219,7 @@ public:
         outputHash.SetNull();
         fCoverReturn = false;
         m_spent_by.SetNull();
+        m_txid.SetNull();
         blsctRecoveryData = {};
     }
 
@@ -233,6 +234,12 @@ public:
     TxState m_state;
     SyncTxState m_state_spent;  //!< whether the output is spent or not
     uint256 m_spent_by;         //!< txid of the transaction that spent this output (null if unspent / unknown)
+    //! Hash of the transaction that carries this output: the mempool
+    //! transaction while unconfirmed, replaced by the confirming block
+    //! transaction (which may differ, when the staker merged the send into an
+    //! aggregate). Null for a row written before it was recorded that no
+    //! block read could resolve (see CWallet::BackfillOutputTxids()).
+    uint256 m_txid;
 
     void updateState(interfaces::Chain& chain);
     int64_t GetTxTime() const;
@@ -253,6 +260,7 @@ public:
         // can only be cleared by the same transaction (reorg), not a superseded one.
         s << m_spent_by;
         s << fCoverReturn;
+        s << m_txid;
     }
 
     template <typename Stream>
@@ -285,6 +293,11 @@ public:
         // such a row is listed as a receive.
         if (!s.eof()) {
             s >> fCoverReturn;
+        }
+        // Backward compatible: older DBs omit m_txid; leave null until
+        // BackfillOutputTxids() or a block scan records it.
+        if (!s.eof()) {
+            s >> m_txid;
         }
     }
 

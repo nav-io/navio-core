@@ -68,6 +68,7 @@ struct tallyitem
     CAmount nAmount{0};
     int nConf{std::numeric_limits<int>::max()};
     std::vector<uint256> txids;
+    std::vector<uint256> outputs;
     bool fIsWatchonly{false};
     bool fIsStakedCommitment{false};
     tallyitem() = default;
@@ -147,6 +148,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             item.nAmount += txout.HasBLSCTRangeProof() ? wtx.GetBLSCTRecoveryData(i).amount : txout.nValue;
             item.nConf = std::min(item.nConf, nDepth);
             item.txids.push_back(wtx.GetHash());
+            item.outputs.push_back(wtx.tx->GetOutputId(i).ToUint256());
             if (mine & ISMINE_WATCH_ONLY)
                 item.fIsWatchonly = true;
             if (mine & ISMINE_STAKED_COMMITMENT_BLSCT)
@@ -190,7 +192,10 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             tallyitem& item = mapTally[address];
             item.nAmount += wout.blsctRecoveryData.amount;
             item.nConf = std::min(item.nConf, nDepth);
-            item.txids.push_back(outpoint.hash);
+            // Only transaction hashes go in txids; a legacy row whose block
+            // could not be read is still listed under outputs.
+            if (!wout.m_txid.IsNull()) item.txids.push_back(wout.m_txid);
+            item.outputs.push_back(outpoint.hash.ToUint256());
             if (mine & ISMINE_WATCH_ONLY) item.fIsWatchonly = true;
             if (mine & ISMINE_STAKED_COMMITMENT_BLSCT) item.fIsStakedCommitment = true;
         }
@@ -235,6 +240,13 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
                 }
             }
             obj.pushKV("txids", transactions);
+            UniValue outputs(UniValue::VARR);
+            if (it != mapTally.end()) {
+                for (const uint256& out_id : (*it).second.outputs) {
+                    outputs.push_back(out_id.GetHex());
+                }
+            }
+            obj.pushKV("outputs", outputs);
             ret.push_back(obj);
         }
     };
@@ -287,7 +299,13 @@ RPCHelpMan listreceivedbyaddress()
                             {RPCResult::Type::STR, "label", "The label of the receiving address. The default label is \"\""},
                             {RPCResult::Type::ARR, "txids", "",
                             {
-                                {RPCResult::Type::STR_HEX, "txid", "The ids of transactions received with the address"},
+                                {RPCResult::Type::STR_HEX, "txid", "The ids of transactions received with the address. For an unconfirmed output this is\n"
+                                    "the mempool transaction carrying it, which can change on confirmation when the staker merges\n"
+                                    "it into a block transaction."},
+                            }},
+                            {RPCResult::Type::ARR, "outputs", "",
+                            {
+                                {RPCResult::Type::STR_HEX, "outid", "The ids (output hashes) of the outputs received with the address"},
                             }},
                         }},
                     }
@@ -508,10 +526,10 @@ static void WalletOutputToJSON(const CWallet& wallet, const COutPoint& outpoint,
     } else {
         entry.pushKV("trusted", IsOutputTrusted(wallet, wout));
     }
-    // No "txid": a CWalletOutput does not record its containing transaction,
-    // and the outputs whose CWalletTx the wallet knows are listed through that
-    // CWalletTx, under its txid, rather than here. Finding the txid would take
-    // a block read per row, so the entry names the output by outid alone.
+    // The transaction carrying the output, when the row records it (see
+    // CWalletOutput::m_txid); a legacy row whose block could not be read has
+    // none, and is named by outid alone.
+    if (!wout.m_txid.IsNull()) entry.pushKV("txid", wout.m_txid.GetHex());
     //
     // outid is the BLSCT-specific per-output identifier, preserved even after
     // range-proof stripping (see CWalletOutput::GetOutputHash / outputHash).
@@ -713,8 +731,9 @@ static std::vector<RPCResult> TransactionDescriptionString(bool txid_optional = 
            {RPCResult::Type::NUM, "blockindex", /*optional=*/true, "The index of the transaction in the block that includes it."},
            {RPCResult::Type::NUM_TIME, "blocktime", /*optional=*/true, "The block time expressed in " + UNIX_EPOCH_TIME + "."},
            {RPCResult::Type::BOOL, "fee_may_include_other_senders", /*optional=*/true, FEE_MAY_INCLUDE_OTHER_SENDERS_DOC},
-           txid_optional ? RPCResult{RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "The transaction id. Omitted for output-storage entries, whose containing\n"
-                                         "transaction the wallet does not record: see outid."}
+           txid_optional ? RPCResult{RPCResult::Type::STR_HEX, "txid", /*optional=*/true, "The transaction id. For an unconfirmed output-storage entry, the mempool transaction\n"
+                                         "carrying the output, which can change on confirmation. Omitted only for an output-storage entry\n"
+                                         "from an older wallet whose block is not available: see outid."}
                          : RPCResult{RPCResult::Type::STR_HEX, "txid", "The transaction id."},
            {RPCResult::Type::STR_HEX, "wtxid", /*optional=*/true, "The hash of serialized transaction, including witness data. Omitted for output-storage-only entries (range proof stripped, no full tx retained)."},
            {RPCResult::Type::ARR, "walletconflicts", "Conflicting transaction ids.",
@@ -1273,7 +1292,9 @@ RPCHelpMan gettransaction()
         std::vector<std::pair<COutPoint, const CWalletOutput*>> matched;
         if (pwallet->IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
             for (const auto& m : pwallet->mapOutputs) {
-                if (m.first.hash == hash) matched.emplace_back(m.first, &m.second);
+                // The hash may name the transaction carrying the outputs, or,
+                // as before m_txid was recorded, one output.
+                if (m.second.m_txid == hash || m.first.hash.ToUint256() == hash) matched.emplace_back(m.first, &m.second);
             }
         }
         if (matched.empty()) {
