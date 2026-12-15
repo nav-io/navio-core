@@ -7,6 +7,7 @@
 #include <blsct/wallet/txfactory.h>
 #include <blsct/wallet/rpc.h>
 #include <blsct/wallet/verification.h>
+#include <interfaces/chain.h>
 #include <interfaces/wallet.h>
 #include <kernel/chain.h>
 #include <kernel/mempool_removal_reason.h>
@@ -19,14 +20,13 @@
 #include <test/util/txmempool.h>
 #include <txdb.h>
 #include <txmempool.h>
+#include <validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/receive.h>
 #include <wallet/spend.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
-#include <interfaces/chain.h>
-#include <validation.h>
 
 #include <algorithm>
 

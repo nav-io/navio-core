@@ -252,6 +252,7 @@ class NavioBlsctOutputStorageTest(BitcoinTestFramework):
         # gettransaction finds the entry by either id.
         for lookup in (receive_entry["outid"], receive_entry["txid"]):
             gt = wb.gettransaction(lookup)
+            assert_equal(gt["txid"], receive_entry["txid"])
             assert_equal(gt["output_storage"], True)
             assert_greater_than(Decimal(str(gt["amount"])), Decimal("0"))
             assert len(gt["details"]) >= 1

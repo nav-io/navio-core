@@ -237,8 +237,9 @@ public:
     //! Hash of the transaction that carries this output: the mempool
     //! transaction while unconfirmed, replaced by the confirming block
     //! transaction (which may differ, when the staker merged the send into an
-    //! aggregate). Null for a row written before it was recorded that no
-    //! block read could resolve (see CWallet::BackfillOutputTxids()).
+    //! aggregate). Null for some rows written by older versions: unconfirmed
+    //! ones until their transaction is delivered again, and confirmed ones
+    //! CWallet::BackfillOutputTxids() could not resolve from their block.
     uint256 m_txid;
 
     void updateState(interfaces::Chain& chain);

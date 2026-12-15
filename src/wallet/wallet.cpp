@@ -1331,8 +1331,9 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     // into a block transaction confirms under that transaction's hash. An
     // unconfirmed holder replaces any holder that is not confirmed, so the
     // latest mempool transaction carrying the output is named -- after a block
-    // disconnect that is the block transaction back in the mempool, since the
-    // merged send itself conflicts with it and cannot re-enter. The spend-only
+    // disconnect, typically the block transaction back in the mempool, which
+    // the merged send conflicts with; if the block transaction does not get
+    // back and the send is rebroadcast, the send is named again. The spend-only
     // path (out == nullptr) is about another transaction and changes nothing.
     if (out != nullptr && !txid.IsNull() && wout.m_txid != txid) {
         const bool confirmed_holder{std::holds_alternative<TxStateConfirmed>(state)};
@@ -3621,22 +3622,27 @@ void CWallet::BackfillOutputTxids()
     // Rows written before m_txid existed name no transaction. A confirmed row
     // still records its block and its transaction's position in it, so read
     // each such block once and take the hash from there. An unconfirmed
-    // legacy row gets its hash when the transaction is next delivered, and a
-    // row whose block is pruned stays unresolved.
-    std::map<uint256, std::vector<std::pair<COutPoint, int>>> rows_by_block;
+    // legacy row gets its hash when the transaction is next delivered. A row
+    // whose block is pruned, or that its block does not place, stays
+    // unresolved and is retried on the next load; the pruned check needs no
+    // disk access, so a pruned wallet only pays for blocks it can read.
+    std::map<uint256, std::pair<int, std::vector<std::pair<COutPoint, int>>>> rows_by_block;
     for (const auto& [outpoint, wout] : mapOutputs) {
         if (!wout.m_txid.IsNull()) continue;
         if (const auto* conf = wout.state<TxStateConfirmed>()) {
-            rows_by_block[conf->confirmed_block_hash].emplace_back(outpoint, conf->position_in_block);
+            auto& [height, rows] = rows_by_block[conf->confirmed_block_hash];
+            height = conf->confirmed_block_height;
+            rows.emplace_back(outpoint, conf->position_in_block);
         }
     }
     if (rows_by_block.empty()) return;
 
     WalletBatch batch(GetDatabase());
-    size_t resolved{0}, unresolved{0};
-    for (const auto& [block_hash, rows] : rows_by_block) {
+    size_t resolved{0}, unresolved{0}, write_failed{0};
+    for (const auto& [block_hash, height_rows] : rows_by_block) {
+        const auto& [height, rows] = height_rows;
         CBlock block;
-        if (!chain().findBlock(block_hash, FoundBlock().data(block))) {
+        if (!chain().haveBlockOnDisk(height) || !chain().findBlock(block_hash, FoundBlock().data(block))) {
             unresolved += rows.size();
             continue;
         }
@@ -3655,11 +3661,12 @@ void CWallet::BackfillOutputTxids()
             }
             CWalletOutput& wout{mapOutputs.at(outpoint)};
             wout.m_txid = tx.GetHash();
-            batch.WriteOutput(outpoint, wout);
+            // Memory has it either way; a failed write retries on next load.
+            if (!batch.WriteOutput(outpoint, wout)) ++write_failed;
             ++resolved;
         }
     }
-    WalletLogPrintf("Recorded the transaction of %u output(s) from their blocks; %u could not be resolved\n", resolved, unresolved);
+    WalletLogPrintf("Recorded the transaction of %u output(s) from their blocks (%u not saved); %u could not be resolved\n", resolved, write_failed, unresolved);
 }
 
 DBErrors CWallet::LoadWallet()

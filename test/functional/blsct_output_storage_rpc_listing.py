@@ -32,7 +32,7 @@ from collections import Counter
 from decimal import Decimal
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than
+from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
 SEND_AMOUNT = Decimal("10.00000000")
 CHAIN_LENGTH = 3
@@ -186,6 +186,15 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         assert not set(txids) & set(block_txids)
         merged_txid = block_txids[1]
         assert_equal(node.gettxfromoutputhash(change_outid)["txid"], merged_txid)
+        # The merged block tx holds our change, but it is a send of ours, not a
+        # receive: gettransaction does not report the change as received by it.
+        assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", sender.gettransaction, merged_txid)
+        # The receiver's payments from the chain were named by the chain's
+        # mempool txs; confirmed, they are named by the merged block tx.
+        received = [r for r in self.receiver.listreceivedbyaddress(1, True, False, receiver_addr)]
+        assert_equal(len(received), 1)
+        assert merged_txid in received[0]["txids"], received
+        assert not set(txids) & set(received[0]["txids"]), received
 
         unspent = self.check_listunspent(sender, "chain merged")
         assert_equal([u["outid"] for u in unspent if u["outid"] == change_outid], [change_outid])
@@ -233,6 +242,7 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         node.createwallet(wallet_name="receiver", blsct=True, storage_output=True)
         sender = node.get_wallet_rpc("sender")
         receiver = node.get_wallet_rpc("receiver")
+        self.receiver = receiver
         sender_addr = sender.getnewaddress(label="", address_type="blsct")
         receiver_addr = receiver.getnewaddress(label="", address_type="blsct")
 
@@ -267,7 +277,8 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         received = self.check_listunspent(receiver, "receive confirmed")
         confirming_block = node.getblock(node.getbestblockhash())["tx"]
         row = receiver.listreceivedbyaddress(1, True, False, receiver_addr)[0]
-        assert_equal(len(row["txids"]), 1)
+        # Mined on its own, the send confirms under its own txid.
+        assert_equal(row["txids"], mempool)
         assert row["txids"][0] in confirming_block, (row, confirming_block)
         assert_equal(node.gettxfromoutputhash(row["outputs"][0])["txid"], row["txids"][0])
         assert_equal([u["address"] for u in received], [receiver_addr])
@@ -281,7 +292,7 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
 
         self.log.info("listsinceblock's removed rows name the detached tx")
         # The removed array is filled from a block read, so its output-storage
-        # rows know their containing tx and report it as txid.
+        # rows report the detached tx as txid.
         detached = node.getbestblockhash()
         block_txids = set(node.getblock(detached)["tx"])
         node.invalidateblock(detached)
