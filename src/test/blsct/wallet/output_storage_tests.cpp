@@ -15,7 +15,9 @@
 #include <rpc/util.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <test/util/txmempool.h>
 #include <txdb.h>
+#include <txmempool.h>
 #include <wallet/coincontrol.h>
 #include <wallet/context.h>
 #include <wallet/receive.h>
@@ -1921,6 +1923,122 @@ BOOST_FIXTURE_TEST_CASE(output_storage_merged_aggregate_back_in_mempool, Testing
             BOOST_CHECK(r.wallet->IsSpent(r.coin_outpoint));
         }
     }
+}
+
+// removeprunedfunds of our aggregate while the block tx it was merged into is
+// back in the mempool erases the aggregate's change row, and the zap restores it
+// from the block tx. A send of ours that spent the change, still in the
+// mempool, has to be delivered again with it: the restored row is unspent
+// otherwise, although that send spends it.
+BOOST_FIXTURE_TEST_CASE(output_storage_zap_restores_change_spender, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    OwnAggregate r = MakeOwnAggregate(m_node.chain.get());
+    LOCK2(r.wallet->cs_wallet, r.cover_wallet->cs_wallet);
+    AddFeeOutput(r);
+    const uint256 txid{r.aggregate->GetHash()};
+
+    BOOST_REQUIRE(r.wallet->RecordBroadcastTransaction(r.aggregate, r.own_half_outputs, {}, std::nullopt));
+    r.wallet->transactionAddedToMempool(r.aggregate);
+    r.wallet->transactionRemovedFromMempool(r.aggregate, MemPoolRemovalReason::BLOCK);
+    r.wallet->SetBirthTime(0);
+    const TestBlock block{{MakeMergedBlockTx(r, COIN)}};
+    const CTransactionRef& block_tx{block.block.vtx[0]};
+    r.wallet->blockConnected(ChainstateRole::NORMAL, block.Info());
+    r.wallet->blockDisconnected(block.Info());
+    r.wallet->transactionAddedToMempool(block_tx);
+
+    const CTransactionRef child{MakeChainedSend(r)};
+    BOOST_REQUIRE(r.wallet->RecordBroadcastTransaction(child, {child->vout[0]}, {}, std::nullopt));
+    r.wallet->transactionAddedToMempool(child);
+    {
+        const CWalletOutput* change = r.wallet->GetWalletOutput(r.change_outpoint);
+        BOOST_REQUIRE(change != nullptr);
+        BOOST_REQUIRE(change->m_spent_by == child->GetHash());
+    }
+
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    TestMemPoolEntryHelper entry;
+    {
+        LOCK2(cs_main, pool.cs);
+        pool.addUnchecked(entry.Fee(COIN).FromTx(block_tx));
+        pool.addUnchecked(entry.Fee(COIN).FromTx(child));
+    }
+
+    std::vector<uint256> hashes_in{txid}, hashes_out;
+    BOOST_REQUIRE(r.wallet->ZapSelectTx(hashes_in, hashes_out) == DBErrors::LOAD_OK);
+    BOOST_REQUIRE_EQUAL(hashes_out.size(), 1U);
+    BOOST_CHECK(r.wallet->GetWalletTx(txid) == nullptr);
+    BOOST_CHECK(r.wallet->GetWalletTx(child->GetHash()) != nullptr);
+
+    // The block tx restored the change row; the child spends it.
+    const CWalletOutput* change = r.wallet->GetWalletOutput(r.change_outpoint);
+    BOOST_REQUIRE(change != nullptr);
+    BOOST_CHECK(change->IsSpent());
+    BOOST_CHECK(change->m_spent_by == child->GetHash());
+}
+
+// The same zap when the wallet saw the block tx back in the mempool but the
+// node's mempool no longer has it: nothing restores the change row, and the
+// send that spent it is left as it was, though it is delivered again.
+BOOST_FIXTURE_TEST_CASE(output_storage_zap_block_tx_left_mempool, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    OwnAggregate r = MakeOwnAggregate(m_node.chain.get());
+    LOCK2(r.wallet->cs_wallet, r.cover_wallet->cs_wallet);
+    AddFeeOutput(r);
+    const uint256 txid{r.aggregate->GetHash()};
+
+    BOOST_REQUIRE(r.wallet->RecordBroadcastTransaction(r.aggregate, r.own_half_outputs, {}, std::nullopt));
+    r.wallet->transactionAddedToMempool(r.aggregate);
+    r.wallet->transactionRemovedFromMempool(r.aggregate, MemPoolRemovalReason::BLOCK);
+    r.wallet->SetBirthTime(0);
+    const TestBlock block{{MakeMergedBlockTx(r, COIN)}};
+    const CTransactionRef& block_tx{block.block.vtx[0]};
+    r.wallet->blockConnected(ChainstateRole::NORMAL, block.Info());
+    r.wallet->blockDisconnected(block.Info());
+    r.wallet->transactionAddedToMempool(block_tx);
+
+    const CTransactionRef child{MakeChainedSend(r)};
+    BOOST_REQUIRE(r.wallet->RecordBroadcastTransaction(child, {child->vout[0]}, {}, std::nullopt));
+    r.wallet->transactionAddedToMempool(child);
+
+    // Only the child is in the node's mempool.
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    TestMemPoolEntryHelper entry;
+    {
+        LOCK2(cs_main, pool.cs);
+        pool.addUnchecked(entry.Fee(COIN).FromTx(child));
+    }
+
+    const CWalletTx* child_wtx = r.wallet->GetWalletTx(child->GetHash());
+    BOOST_REQUIRE(child_wtx != nullptr);
+    BOOST_REQUIRE(child_wtx->InMempool());
+    const COutPoint child_outpoint{child->vout[0].GetHash()};
+    const CWalletOutput* child_out = r.wallet->GetWalletOutput(child_outpoint);
+    BOOST_REQUIRE(child_out != nullptr);
+    const bool child_out_spent{child_out->IsSpent()};
+    const auto balance = [&] { return GetBalance(*r.wallet).m_mine_trusted + GetBlsctBalance(*r.wallet).m_mine_trusted; };
+    BOOST_REQUIRE_EQUAL(balance(), 98 * COIN);
+
+    std::vector<uint256> hashes_in{txid}, hashes_out;
+    BOOST_REQUIRE(r.wallet->ZapSelectTx(hashes_in, hashes_out) == DBErrors::LOAD_OK);
+    BOOST_REQUIRE_EQUAL(hashes_out.size(), 1U);
+    BOOST_CHECK(r.wallet->GetWalletTx(txid) == nullptr);
+    BOOST_CHECK(r.wallet->GetWalletOutput(r.change_outpoint) == nullptr);
+
+    BOOST_REQUIRE(r.wallet->GetWalletTx(child->GetHash()) == child_wtx);
+    BOOST_CHECK(child_wtx->InMempool());
+    BOOST_CHECK(!child_wtx->isAbandoned());
+    BOOST_CHECK(!child_wtx->isConflicted());
+    child_out = r.wallet->GetWalletOutput(child_outpoint);
+    BOOST_REQUIRE(child_out != nullptr);
+    BOOST_CHECK_EQUAL(child_out->IsSpent(), child_out_spent);
+    // The block tx still holds the coin, and the child is no longer trusted:
+    // with the change row erased it debits nothing of ours, so it is not from
+    // us.
+    BOOST_CHECK(r.wallet->IsSpent(r.coin_outpoint));
+    BOOST_CHECK_EQUAL(balance(), 0);
 }
 
 // The same for a chain of our sends merged into one block tx: back in the

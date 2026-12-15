@@ -3636,6 +3636,9 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // The transactions an unconfirmed output of a merged send may be restored
     // from; see below.
     std::set<uint256> merging_txids;
+    // The wallet transactions that spend an output erased with the send; see
+    // below.
+    std::set<uint256> child_txids;
     for (const uint256& hash : vHashOut) {
         const auto& it = mapWallet.find(hash);
         wtxOrdered.erase(it->second.m_it_wtxOrdered);
@@ -3710,6 +3713,12 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         if (mapOutputs.erase(outpoint) && !output_batch.EraseOutput(outpoint)) {
             output_db_error = true;
         }
+        // The erased row lost its record of being spent, although
+        // mapTxSpends still names the spender.
+        const auto spends = mapTxSpends.equal_range(outpoint);
+        for (auto iter = spends.first; iter != spends.second; ++iter) {
+            child_txids.insert(iter->second);
+        }
     }
     // Notify only once the index is consistent again, since a handler may
     // look outputs up.
@@ -3724,8 +3733,16 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // of the mempool includes transactions the user removed on purpose, and
     // the send itself is never among them (its own hash is not a merger). A
     // transaction that only conflicted with the send does not carry its
-    // outputs, so restores nothing.
-    if (!merging_txids.empty() && HaveChain()) chain().requestMempoolTransactions(*this, merging_txids);
+    // outputs, so restores nothing. A restored row is unspent, so the wallet
+    // transactions that spent it are delivered too, once the merging ones
+    // have recreated it, to mark it spent by them again. A spender's own
+    // rows keep their spends, so a longer chain needs nothing more, unless that
+    // spender was zapped too: its rows are then erased rows themselves, and
+    // their spenders are collected the same way.
+    if (!merging_txids.empty() && HaveChain()) {
+        chain().requestMempoolTransactions(*this, merging_txids);
+        if (!child_txids.empty()) chain().requestMempoolTransactions(*this, child_txids);
+    }
 
     if (nZapSelectTxRet == DBErrors::NEED_REWRITE) {
         if (GetDatabase().Rewrite("\x04pool")) {
