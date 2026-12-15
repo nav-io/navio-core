@@ -2793,13 +2793,21 @@ bool AppInitMain(NodeContext& node)
     // hash=0x0. This will lead to erroroneous responses for things like
     // waitforblockheight.
     RPCNotifyBlockChange(WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
-    SetRPCWarmupFinished();
 
-    uiInterface.InitMessage(_("Done loading").translated);
-
+    // Deliberately differs from upstream, which starts the clients after
+    // SetRPCWarmupFinished(). WalletLoaderImpl::start() stores the scheduler
+    // in the wallet context; started after warmup, that write would race with
+    // RPC threads reading it and leave a window in which walletpassphrase
+    // would fail and mockscheduler's Assert would abort the node. Start the
+    // clients while RPC is still in warmup so the context is fully set before
+    // any RPC can run.
     for (const auto& client : node.chain_clients) {
         client->start(*node.scheduler);
     }
+
+    SetRPCWarmupFinished();
+
+    uiInterface.InitMessage(_("Done loading").translated);
 
     BanMan* banman = node.banman.get();
     node.scheduler->scheduleEvery([banman]{
