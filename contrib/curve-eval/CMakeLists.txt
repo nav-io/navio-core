@@ -119,5 +119,13 @@ if(CURVE_EVAL_RELIC)
 
   add_relic_build(bls12_381 381)
   add_relic_build(bls24_509 509)
+
+  # Known-answer vectors for src/bls24 from the same RELIC build; see
+  # gen_bls24_kats.sh, which also runs the Python cross-check (bls24_ref.py).
+  set(relic_b24 ${CMAKE_BINARY_DIR}/relic_bls24_509/install)
+  add_executable(relic_kat_bls24_509 relic_kat.c)
+  add_dependencies(relic_kat_bls24_509 relic_bls24_509)
+  target_include_directories(relic_kat_bls24_509 PRIVATE ${relic_b24}/include/relic ${GMP_INCLUDE_DIR})
+  target_link_libraries(relic_kat_bls24_509 PRIVATE ${relic_b24}/lib/librelic_s.a ${GMP_LIBRARY})
   add_relic_build(bls48_575 575)
 endif()
