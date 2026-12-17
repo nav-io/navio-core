@@ -17,7 +17,7 @@ namespace blsct {
 // double public key after encoding to bech32_mod is 165-byte long consisting of:
 // - 2-byte hrp
 // - 1-byte separator '1'
-// - 154-byte data
+// - 154-byte data (bech32_mod::DOUBLE_PUBKEY_DATA_ENC_SIZE)
 // - 8-byte checksum
 constexpr size_t DOUBLE_PUBKEY_ENC_SIZE = 3 + 1 + bech32_mod::DOUBLE_PUBKEY_DATA_ENC_SIZE + 8;
 

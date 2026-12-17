@@ -1499,7 +1499,7 @@ bool KeyMan::ExtractAllSpendingKeysFromScript(const CScript& script, std::vector
 
         if (opcode == OP_BLSCHECKSIG) {
             has_blschecksig = true;
-        } else if (opcode <= OP_PUSHDATA4 && vch.size() == 48) {
+        } else if (opcode <= OP_PUSHDATA4 && vch.size() == blsct::PublicKey::SIZE) {
             candidates.push_back(vch);
         }
     }

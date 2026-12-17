@@ -6,6 +6,7 @@
 #define NAVIO_BLSCT_RANGE_PROOF_COMMON_H
 
 #include <blsct/arith/elements.h>
+#include <blsct/arith/hash_to_scalar.h>
 #include <blsct/range_proof/generators.h>
 #include <blsct/range_proof/proof_base.h>
 #include <ctokens/tokenid.h>
@@ -29,7 +30,7 @@ struct GammaSeed {
     {
         if (std::holds_alternative<Scalars>(seed)) {
             auto source = std::get<Scalars>(seed);
-            return (source.Size() > 0 ? source[0] : Scalar()).GetHashWithSalt(salt);
+            return blsct::HashToScalar<Scalar>((source.Size() > 0 ? source[0] : Scalar()).GetHashWithSalt(salt));
         } else if (std::holds_alternative<Point>(seed)) {
             auto source = std::get<Point>(seed);
             return source.GetHashWithSalt(salt);
