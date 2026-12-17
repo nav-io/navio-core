@@ -1,0 +1,207 @@
+// Copyright (c) 2026 The Navio Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+// Fuzz targets for the BLS24-509 library (src/bls24). Nothing in consensus
+// uses it yet; these guard the parts that will face untrusted input
+// (decoding, hashing) and cross-check the constant-time arithmetic.
+
+#include <bls24/bls24.h>
+#include <test/fuzz/FuzzedDataProvider.h>
+#include <test/fuzz/fuzz.h>
+#include <test/fuzz/util.h>
+#include <util/check.h>
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+using namespace bls24;
+
+namespace {
+
+//! Any 64 fuzzer bytes as a field element: canonical decoding when that
+//! succeeds (keeps edge values such as 0 and p - 1 reachable), otherwise the
+//! wide reduction.
+template <class F>
+F ConsumeField(FuzzedDataProvider& fdp)
+{
+    std::array<uint8_t, F::kBytes> b{};
+    const auto v = fdp.ConsumeBytes<uint8_t>(F::kBytes);
+    std::copy(v.begin(), v.end(), b.begin());
+    F x;
+    if (x.from_bytes(b.data())) return x;
+    return F::from_bytes_wide(b.data(), b.size());
+}
+
+Fp4 ConsumeFp4(FuzzedDataProvider& fdp)
+{
+    return {{ConsumeField<Fp>(fdp), ConsumeField<Fp>(fdp)}, {ConsumeField<Fp>(fdp), ConsumeField<Fp>(fdp)}};
+}
+
+template <class F>
+void CheckFieldLaws(const F& a, const F& b, const F& c)
+{
+    Assert((a + b) - b == a);
+    Assert(a - a == F::zero());
+    Assert(-(-a) == a);
+    Assert(a * b == b * a);
+    Assert((a * b) * c == a * (b * c));
+    Assert(a * (b + c) == a * b + a * c);
+    Assert(a.sqr() == a * a);
+    Assert(a.dbl() == a + a);
+    Assert(a.half().dbl() == a);
+    Assert(a.template mul_with<detail::WidePortable>(b) == a * b);
+    if (!a.is_zero()) {
+        Assert(a * a.inv() == F::one());
+    } else {
+        Assert(a.inv().is_zero());
+    }
+    uint8_t buf[F::kBytes];
+    a.to_bytes(buf);
+    F back;
+    Assert(back.from_bytes(buf) && back == a);
+}
+
+} // namespace
+
+FUZZ_TARGET(bls24_fp_arith)
+{
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    const Fp a = ConsumeField<Fp>(fdp), b = ConsumeField<Fp>(fdp), c = ConsumeField<Fp>(fdp);
+    CheckFieldLaws(a, b, c);
+    const Fr ra = ConsumeField<Fr>(fdp), rb = ConsumeField<Fr>(fdp), rc = ConsumeField<Fr>(fdp);
+    CheckFieldLaws(ra, rb, rc);
+
+    // Small values against integer arithmetic: the Montgomery product of
+    // x and y equals the integer x * y, and repeated addition.
+    const uint32_t x = fdp.ConsumeIntegral<uint32_t>();
+    const uint8_t y = fdp.ConsumeIntegral<uint8_t>();
+    Fp acc = Fp::zero();
+    for (unsigned i = 0; i < y; ++i) acc = acc + Fp::from_u64(x);
+    Assert(acc == Fp::from_u64(x) * Fp::from_u64(y));
+    Assert(Fp::from_u64((uint64_t)x * y) == acc);
+    Assert(Fr::from_u64((uint64_t)x * y) == Fr::from_u64(x) * Fr::from_u64(y));
+
+    // Square roots and the Legendre symbol.
+    Fp s;
+    if (fp_sqrt(s, a)) {
+        Assert(s.sqr() == a);
+        Assert(fp_is_square(a));
+    } else {
+        Assert(!fp_is_square(a));
+    }
+
+    // Tower: lazily reduced Fp4 product against the per-coefficient formula,
+    // inversion, and square roots.
+    const Fp4 u = ConsumeFp4(fdp), v = ConsumeFp4(fdp);
+    Assert(u * v == (Fp4{u.c0 * v.c0 + (u.c1 * v.c1).mul_xi(), u.c0 * v.c1 + u.c1 * v.c0}));
+    Assert(u.sqr() == u * u);
+    if (!u.is_zero()) Assert(u * u.inv() == Fp4::one());
+    Fp4 w;
+    if (fp4_sqrt(w, u)) {
+        Assert(w.sqr() == u);
+    } else {
+        Assert(!fp4_is_square(u));
+    }
+}
+
+FUZZ_TARGET(bls24_g1_decode)
+{
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    std::array<uint8_t, 64> in{};
+    const auto v = fdp.ConsumeBytes<uint8_t>(64);
+    std::copy(v.begin(), v.end(), in.begin());
+
+    G1 P, Pn;
+    const DecodeError e = g1_decode(P, in);
+    const DecodeError en = g1_decode(Pn, in, /*check_subgroup=*/false);
+    if (e == DecodeError::OK) {
+        Assert(en == DecodeError::OK && P == Pn);
+        Assert(!P.is_degenerate() && P.is_on_curve());
+        Assert(g1_in_subgroup_reference_vartime(P));
+        uint8_t out[64];
+        g1_compress(out, P);
+        Assert(std::equal(out, out + 64, in.begin()));
+    } else if (e == DecodeError::NOT_IN_SUBGROUP) {
+        Assert(en == DecodeError::OK && Pn.is_on_curve());
+        Assert(!g1_in_subgroup_reference_vartime(Pn));
+    } else {
+        Assert(en == e);
+    }
+    // Points on E(Fp) outside G1 must keep failing the check after adding a
+    // subgroup element (the complete formulas break down on 2-torsion
+    // differences; the result must then be rejected, not accepted).
+    if (en == DecodeError::OK) {
+        const G1 S = Pn + G1::generator();
+        Assert(g1_in_subgroup_vartime(S) == g1_in_subgroup_reference_vartime(S));
+        Assert(g1_in_subgroup_vartime(Pn) == g1_in_subgroup_reference_vartime(Pn));
+    }
+}
+
+FUZZ_TARGET(bls24_g2_decode)
+{
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    std::array<uint8_t, 256> in{};
+    const auto v = fdp.ConsumeBytes<uint8_t>(256);
+    std::copy(v.begin(), v.end(), in.begin());
+
+    G2 Q, Qn;
+    const DecodeError e = g2_decode(Q, in);
+    const DecodeError en = g2_decode(Qn, in, /*check_subgroup=*/false);
+    if (e == DecodeError::OK) {
+        Assert(en == DecodeError::OK && Q == Qn);
+        Assert(!Q.is_degenerate() && Q.is_on_curve());
+        Assert(g2_in_subgroup_reference_vartime(Q));
+        uint8_t out[256];
+        g2_compress(out, Q);
+        Assert(std::equal(out, out + 256, in.begin()));
+    } else if (e == DecodeError::NOT_IN_SUBGROUP) {
+        Assert(en == DecodeError::OK && Qn.is_on_curve());
+        Assert(!g2_in_subgroup_reference_vartime(Qn));
+    } else {
+        Assert(en == e);
+    }
+}
+
+FUZZ_TARGET(bls24_scalar_mul)
+{
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    const Fr k = ConsumeField<Fr>(fdp);
+    const Fr s = ConsumeField<Fr>(fdp);
+    // the constant-time endomorphism path, the generic fixed window and the
+    // variable-time path agree on subgroup points
+    const G1 P = G1::generator().mul_vartime(s);
+    const G1 a = P.mul(k);
+    Assert(a == P.mul_generic(k));
+    Assert(a == P.mul_vartime(k));
+    if (fdp.ConsumeBool()) {
+        const G2 Q = G2::generator().mul_vartime(s);
+        const G2 b = Q.mul(k);
+        Assert(b == Q.mul_generic(k));
+        Assert(b == Q.mul_vartime(k));
+    }
+}
+
+FUZZ_TARGET(bls24_hash_to_curve)
+{
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    // DST must be non-empty (RFC 9380); longer than 255 bytes is hashed.
+    auto dst = fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(1, 300));
+    if (dst.empty()) dst.push_back(0);
+    const auto msg = ConsumeRandomLengthByteVector<uint8_t>(fdp, 512);
+    const G1 P = hash_to_g1(msg, dst);
+    Assert(P.is_on_curve() && g1_in_subgroup_vartime(P));
+    const G1 Pe = encode_to_g1(msg, dst);
+    Assert(Pe.is_on_curve() && g1_in_subgroup_vartime(Pe));
+    // the maps themselves on arbitrary field elements (including the
+    // exceptional inputs of SvdW, e.g. 0)
+    const G1 M = map_to_curve_g1(ConsumeField<Fp>(fdp));
+    Assert(M.is_on_curve() && !M.is_infinity());
+    if (fdp.ConsumeBool()) {
+        const G2 Q = hash_to_g2(msg, dst);
+        Assert(Q.is_on_curve() && g2_in_subgroup_vartime(Q));
+        const G2 N = map_to_curve_g2(ConsumeFp4(fdp));
+        Assert(N.is_on_curve() && !N.is_infinity());
+    }
+}
