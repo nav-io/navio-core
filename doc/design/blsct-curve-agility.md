@@ -221,19 +221,41 @@ ignored.
 The groundwork is done. These steps still need the new backend, or a
 decision that belongs with the fork.
 
-1. **Backend.** A `Bls24` arith backend (Fp4 tower, wide scalars) that
-   satisfies `arith/README.md`, cross-checked against RELIC. It is being
-   developed separately in `src/bls24/`.
+1. **Backend.** *Done, test-only:* `struct Bls24`
+   (`src/blsct/arith/bls24/`) wraps `src/bls24` (Fp4 tower, 52-byte
+   scalars, 64-byte G1) and satisfies `arith/README.md`. The BP+ range
+   proof, set membership, the PoS-proof composition, `Elements` and the
+   generators run as typed tests on both backends
+   (`src/test/blsct/arith_backends.h`). Its template instantiations live in
+   the test-only `blsct_bls24` library; no consensus target links it.
 
-   It also needs BLS24-509 versions of the parts that are not templated
-   today:
-   - the BLS signature layer (`Signature`, `PublicKey::Verify`,
-     `PublicKeys` aggregation, which call blst's G2 and pairing API);
-   - `FixedBaseWindow`, which uses blst wbits tables;
-   - `Scalar(msg, index)`, which must use wide reduction.
+   Still BLS12-381-only, to be adopted at fork time:
+   - the consensus signature layer (`Signature`, `PublicKey::Verify`,
+     `PublicKeys` aggregation). `blsct::CurveSignature<T>` runs the same
+     scheme on either curve but is used only in tests. Decide whether
+     BLS24 keeps `CoreAggregateVerify`'s zero-padding of messages to the
+     batch width (a BLS12-381 consensus quirk that `CurveSignature<Bls24>`
+     does not reproduce);
+   - `FixedBaseWindow`/`FixedBaseCache` (blst wbits tables): Bls24 takes
+     the generic `T::Util::MSM` path, so its single-proof verify has no
+     fixed-base speedup yet;
+   - `Scalar(msg, index)`: `Bls24Scalar` widens the SHA-256 digest with
+     `HashToScalar` (64 bytes, big-endian); BLS12-381 reduces it
+     little-endian. Freeze the BLS24 form with the rest of the spec;
+   - the legacy Bulletproofs (`range_proof/bulletproofs/`) are not
+     instantiated for Bls24;
+   - BP+ message capacity: `message_1_max_size` (23 bytes) and the 31-byte
+     msg2 were sized for a 255-bit r. With r at 409 bits msg1 could carry
+     43 bytes; whether to grow the 54-byte memo is a wallet/format choice;
+   - the deterministic shuffle of the staked-commitment set orders points
+     by encoding, so its canonical vector is per curve
+     (`test_deterministic_shuffle_canonical_vector` pins both).
 2. **Fix the provisional constants.**
-   - G1 and G2 hash-to-curve suites and DSTs (SHA-512 vs SHA-256, isogeny
-     maps).
+   - G1 and G2 hash-to-curve suites and DSTs. The traits now name what
+     `src/bls24` implements (`XMD:SHA-256_SVDW_RO_POP_`; the backend
+     static_asserts the G2 DST against `bls24::sig::kDstSign`). Whether to
+     keep SHA-256 (128-bit collision resistance in expand_message_xmd) at
+     a 192-bit curve is still open.
    - The generator salt.
    - The `HashToScalar` expansion. Keep it, or switch to RFC 9380
      `expand_message_xmd`. 64 vs 68 bytes is a free choice: both exceed the
@@ -353,3 +375,14 @@ curve fork.
     transaction;
   - `getdeploymentinfo` has no curve entry;
   - `-testactivationheight=bls24@…` is refused at startup.
+- Typed tests (`BOOST_AUTO_TEST_CASE_TEMPLATE(..., ArithBackends)`, one
+  instance per backend, named `<Blst>` / `<Bls24>`):
+  `bulletproofs_plus_range_proof_logic_tests` (prove/verify/recover,
+  aggregation up to 8 values, transcript v1/v2, identity rejection, batch
+  verdicts, serialized size against the research doc's model),
+  `bulletproofs_plus_range_proof_tests`, `set_mem_proof_prover_tests`
+  (including `test_pos_proof_composition`, the `ProofOfStake` construction
+  step for step), `set_mem_proof_tests`, `elements_tests`,
+  `generators_tests`, and `sign_verify_tests/test_curve_signature_scheme`.
+- `bench_navio -filter='BLSCTCurve.*'`: range-proof prove/verify (1 and 8
+  values), signature verify and G1 mul, BLS12-381 against BLS24-509.
