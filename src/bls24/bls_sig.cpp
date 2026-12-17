@@ -66,15 +66,33 @@ std::optional<SecretKey> KeyGen(std::span<const uint8_t> ikm, std::span<const ui
             std::memcpy(okm + (i - 1) * 32, t, 32);
         }
         const Fr sk = Fr::from_bytes_wide(okm, L);
-        if (!sk.is_zero()) return sk;
+        bool nonzero = !sk.is_zero(); // false with probability 1/r
+        detail::declassify(&nonzero, sizeof(nonzero));
+        if (nonzero) return sk;
     }
     return std::nullopt;
 }
 
+namespace {
+//! Normalizes a secret-derived result to affine form in constant time and
+//! declassifies it: the affine point is the public output, whereas the
+//! projective (X : Y : Z) would leak information about the computation.
+template <class Pt>
+Pt public_affine(const Pt& P)
+{
+    const auto zi = P.Z.inv(); // 0 for infinity
+    Pt A = Pt::from_affine(P.X * zi, P.Y * zi);
+    A.cmov(Pt::infinity(), P.Z.is_zero());
+    detail::declassify(&A, sizeof(A));
+    return A;
+}
+} // namespace
+
 PublicKey SkToPk(const SecretKey& sk)
 {
     PublicKey pk;
-    g1_compress(pk.data(), G1::generator().mul(sk));
+    const G1 P = public_affine(G1::generator().mul(sk)); // the public key is public
+    g1_compress(pk.data(), P);
     return pk;
 }
 
@@ -87,7 +105,8 @@ bool KeyValidate(const PublicKey& pk)
 Signature Sign(const SecretKey& sk, std::span<const uint8_t> msg)
 {
     Signature s;
-    g2_compress(s.data(), hash_msg(msg, kDstSign).mul(sk));
+    const G2 S = public_affine(hash_msg(msg, kDstSign).mul(sk)); // the signature is public
+    g2_compress(s.data(), S);
     return s;
 }
 
@@ -147,7 +166,8 @@ Signature PopProve(const SecretKey& sk)
 {
     const PublicKey pk = SkToPk(sk);
     Signature s;
-    g2_compress(s.data(), hash_msg(pk, kDstPop).mul(sk));
+    const G2 S = public_affine(hash_msg(pk, kDstPop).mul(sk)); // the proof is public
+    g2_compress(s.data(), S);
     return s;
 }
 

@@ -51,8 +51,19 @@ option(BLS24_CTIME_TESTS "Build bls24_ctime_tests (run under valgrind)." OFF)
 if(BLS24_CTIME_TESTS)
   include(CheckIncludeFileCXX)
   check_include_file_cxx(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK_H)
-  add_executable(bls24_ctime_tests ctime_tests.cpp)
-  target_link_libraries(bls24_ctime_tests PRIVATE core_interface bls24)
+  # The library sources are compiled into the checker itself so that its
+  # deliberate declassifications (detail::declassify) become valgrind
+  # client requests.
+  add_executable(bls24_ctime_tests
+    ctime_tests.cpp
+    bls_sig.cpp
+    curve.cpp
+    fields.cpp
+    hash_to_curve.cpp
+    pairing.cpp
+  )
+  target_include_directories(bls24_ctime_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(bls24_ctime_tests PRIVATE core_interface navio_crypto navio_util)
   if(HAVE_VALGRIND_MEMCHECK_H)
     target_compile_definitions(bls24_ctime_tests PRIVATE BLS24_CTIME_VALGRIND)
   endif()

@@ -23,6 +23,10 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(BLS24_CTIME_VALGRIND)
+#include <valgrind/memcheck.h>
+#endif
+
 // The whole library lives in an inline namespace named after the multiply
 // policy, so a portable build (BLS24_FORCE_PORTABLE) and the default build
 // can be linked into one binary (the unit tests do this) without clashes.
@@ -145,6 +149,19 @@ inline uint64_t value_barrier(uint64_t x)
     __asm__("" : "+r"(x));
 #endif
     return x;
+}
+
+//! Marks a value derived from secrets as public before the library branches
+//! on it deliberately (e.g. KeyGen's negligible-probability retry). A no-op
+//! except in the constant-time checker build (src/bls24/ctime_tests.cpp).
+inline void declassify(const void* p, size_t n)
+{
+#if defined(BLS24_CTIME_VALGRIND)
+    (void)VALGRIND_MAKE_MEM_DEFINED(p, n);
+#else
+    (void)p;
+    (void)n;
+#endif
 }
 
 } // namespace detail
