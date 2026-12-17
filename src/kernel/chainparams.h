@@ -6,6 +6,7 @@
 #ifndef BITCOIN_KERNEL_CHAINPARAMS_H
 #define BITCOIN_KERNEL_CHAINPARAMS_H
 
+#include <blsct/curve.h>
 #include <consensus/params.h>
 #include <kernel/messagestartchars.h>
 #include <primitives/block.h>
@@ -106,6 +107,13 @@ public:
     const std::vector<unsigned char>& Base58Prefix(Base58Type type) const { return base58Prefixes[type]; }
     const std::string& Bech32HRP() const { return bech32_hrp; }
     const std::string& Bech32ModHRP() const { return bech32_mod_hrp; }
+    /** Bech32-mod HRP of double-public-key addresses on `curve`. The
+     *  BLS24-509 HRP is reserved: such addresses are recognised so they can
+     *  be refused with a clear error, never decoded into a destination. */
+    const std::string& Bech32ModHRP(blsct::CurveId curve) const
+    {
+        return curve == blsct::CurveId::BLS12_381 ? bech32_mod_hrp : bech32_mod_hrp_bls24;
+    }
     const std::vector<uint8_t>& FixedSeeds() const { return vFixedSeeds; }
 
     std::optional<AssumeutxoData> AssumeutxoForHeight(int height) const
@@ -176,6 +184,7 @@ protected:
     std::vector<unsigned char> base58Prefixes[MAX_BASE58_TYPES];
     std::string bech32_hrp;
     std::string bech32_mod_hrp;
+    std::string bech32_mod_hrp_bls24;
     ChainType m_chain_type;
     CBlock genesis;
     std::vector<uint8_t> vFixedSeeds;
