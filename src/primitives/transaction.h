@@ -8,6 +8,7 @@
 
 #include <attributes.h>
 #include <blsct/arith/blst/blst.h>
+#include <blsct/curve.h>
 #include <blsct/private_key.h>
 #include <blsct/range_proof/bulletproofs_plus/range_proof.h>
 #include <blsct/range_proof/generators.h>
@@ -465,6 +466,30 @@ static constexpr TransactionSerParams TX_WITH_WITNESS{.allow_witness = true};
 static constexpr TransactionSerParams TX_NO_WITNESS{.allow_witness = false};
 
 /**
+ * Extended-serialization flag reserved for a BLSCT curve tag.
+ *
+ * When a non-default BLSCT curve is activated, a transaction whose BLSCT data
+ * lives on that curve is to be serialized in the extended format with this
+ * flag set, followed by a one-byte blsct::CurveId, so that every curve-
+ * dependent field after it (inputs, outputs, txSig) is parsed with that
+ * curve's sizes. The flags byte is read before vin/vout, which no other
+ * version field of the transaction offers except nVersion -- and nVersion
+ * bits are consensus-valid today, so a future selector there could collide
+ * with existing chain data.
+ *
+ * The top bit is used rather than 0x02 so the low bits stay free for any
+ * upstream (segwit-style) use and the inherited p2p_segwit expectations for
+ * flag 0x03 ("Unknown transaction optional data") are unchanged.
+ *
+ * Today the flag is unknown and has always made deserialization fail
+ * ("Unknown transaction optional data"); it still fails, now with the
+ * distinct reason blsct::REJECT_BAD_CURVE_VERSION. No transaction that was
+ * valid before can carry it, so reserving it is not a consensus change. See
+ * doc/design/blsct-curve-agility.md.
+ */
+static constexpr unsigned char TX_SER_FLAG_BLSCT_CURVE{0x80};
+
+/**
  * Basic transaction serialization format:
  * - int32_t nVersion
  * - std::vector<CTxIn> vin
@@ -480,6 +505,9 @@ static constexpr TransactionSerParams TX_NO_WITNESS{.allow_witness = false};
  * - if (flags & 1):
  *   - CScriptWitness scriptWitness; (deserialized into CTxIn)
  * - uint32_t nLockTime
+ * - if BLSCT (nVersion & CTransaction::BLSCT_MARKER): blsct::Signature txSig
+ *
+ * flags & TX_SER_FLAG_BLSCT_CURVE is reserved (rejected) for a BLSCT curve tag.
  */
 template<typename Stream, typename TxType>
 void UnserializeTransaction(TxType& tx, Stream& s, const TransactionSerParams& params)
@@ -495,6 +523,13 @@ void UnserializeTransaction(TxType& tx, Stream& s, const TransactionSerParams& p
     if (tx.vin.size() == 0 && fAllowWitness) {
         /* We read a dummy or an empty vin. */
         s >> flags;
+        if (flags & TX_SER_FLAG_BLSCT_CURVE) {
+            /* Reserved BLSCT curve tag. Unknown before it was reserved, so
+             * this was always a deserialization failure; only the reason is
+             * new. No curve other than the default is supported. */
+            throw std::ios_base::failure(std::string{blsct::REJECT_BAD_CURVE_VERSION} +
+                                         ": transaction serialization flag 0x80 (BLSCT curve tag) is reserved");
+        }
         if (flags != 0) {
             s >> tx.vin;
             s >> tx.vout;

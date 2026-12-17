@@ -106,6 +106,16 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
         // if invalid, try other types of destinations
     }
 
+    // A double-public-key address for a reserved (not active) BLSCT curve:
+    // recognised so it is refused with a clear reason instead of a generic
+    // "invalid address", and never decoded into a destination.
+    if (const auto curve = blsct::DecodeAddressCurve(params.Bech32ModHRP(), params.Bech32ModHRP(blsct::CurveId::BLS24_509), str);
+        curve && !blsct::IsCurveSupported(*curve)) {
+        error_str = strprintf("%s: address is for the %s curve, which is not active on this network",
+                              blsct::REJECT_BAD_CURVE_VERSION, std::string{blsct::CurveName(*curve)});
+        return CNoDestination();
+    }
+
     std::vector<unsigned char> data;
     uint160 hash;
     error_str = "";

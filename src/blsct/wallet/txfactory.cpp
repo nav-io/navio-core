@@ -140,6 +140,11 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
     // height >= tip + 1 it is actually mined at.
     const int tip_height = wallet->chain().getHeight().value_or(-1);
     transactionData.transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
+    // Curve selection point for building: inert placeholder (never active),
+    // see Consensus::Params::nBLS24_509Height.
+    if (Params().GetConsensus().BLSCTCurveAtHeight(tip_height + 1) != blsct::DEFAULT_CURVE) {
+        return std::nullopt;
+    }
 
     std::vector<InputCandidates> inputCandidates;
 
