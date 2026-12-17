@@ -276,7 +276,11 @@ G2 endo_mul_ct(const G2& Q, const Fr& k)
         const unsigned rest = e & ~(1u << top);
         t0[e] = rest ? t0[rest] + base[top] : base[top];
     }
-    for (unsigned e = 0; e < 16; ++e) t1[e] = g2_psi(g2_psi(g2_psi(g2_psi(t0[e]))));
+    // psi^4 is Fp4-linear in each coordinate (frob^4 is the identity on
+    // Fp4): psi^4(X : Y : Z) = (A X : B Y : Z), with A, B read off psi^4
+    // applied to (1 : 1 : 1).
+    static const G2 kPsi4 = g2_psi(g2_psi(g2_psi(g2_psi(G2{Fp4::one(), Fp4::one(), Fp4::one()}))));
+    for (unsigned e = 0; e < 16; ++e) t1[e] = {t0[e].X * kPsi4.X, t0[e].Y * kPsi4.Y, t0[e].Z};
     G2 R = G2::infinity();
     for (int bit = 51; bit >= 0; --bit) {
         R = R.dbl();
