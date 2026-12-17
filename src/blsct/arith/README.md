@@ -87,7 +87,7 @@ must expose:
 | `Point::Traits`, `Scalar::Traits` | same traits as `T::Traits` (generic code that only has `Point`/`Scalar` reads them there) | | |
 | `Point::SERIALIZATION_SIZE` | compressed G1 encoding | 48 | 64 |
 | `Point::FP_SIZE` | big-endian Fp coordinate | 48 | 64 |
-| `Point::HASH_TO_G1_DST` | RFC 9380 DST of `HashAndMap` | `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` | `BLS_SIG_BLS24509G1_XMD:SHA-256_SVDW_RO_POP_` (provisional) |
+| `Point::HASH_TO_G1_DST` | RFC 9380 DST of `HashAndMap` | `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` | `BLS_SIG_BLS24509G1_XMD:SHA-512_SVDW_RO_POP_` (provisional) |
 | `Scalar::SERIALIZATION_SIZE` | canonical scalar encoding | 32 | 52 |
 | `Scalar::HASH_TO_SCALAR_BYTES` | hash bytes reduced into one scalar | 32 | 64 |
 | `Scalar::FromUniformBytes(Span<const uint8_t>)` | reduce a big-endian byte string of any length mod r (wide reduction) | `blst_scalar_from_be_bytes` | `bls24::Fr::from_bytes_wide` |

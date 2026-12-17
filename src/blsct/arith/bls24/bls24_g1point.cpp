@@ -10,6 +10,7 @@
 #include <hash.h>
 #include <streams.h>
 #include <support/cleanse.h>
+#include <util/check.h>
 
 #include <sstream>
 #include <stdexcept>
@@ -101,7 +102,8 @@ Bls24G1Point Bls24G1Point::MapToPoint(const std::string& s, const Endianness e)
 Bls24G1Point Bls24G1Point::HashAndMap(const std::vector<uint8_t>& vec)
 {
     const std::span<const uint8_t> dst{reinterpret_cast<const uint8_t*>(HASH_TO_G1_DST.data()), HASH_TO_G1_DST.size()};
-    return Bls24G1Point(bls24::hash_to_g1(std::span<const uint8_t>{vec.data(), vec.size()}, dst));
+    // HASH_TO_G1_DST is a non-empty constant, so hashing cannot fail
+    return Bls24G1Point(*Assert(bls24::hash_to_g1(std::span<const uint8_t>{vec.data(), vec.size()}, dst)));
 }
 
 Bls24G1Point Bls24G1Point::Rand()
@@ -118,7 +120,10 @@ bool Bls24G1Point::IsValid() const
 std::vector<uint8_t> Bls24G1Point::GetVch() const
 {
     std::vector<uint8_t> b(SERIALIZATION_SIZE);
-    bls24::g1_compress(b.data(), m_point);
+    // A degenerate triple (arithmetic on an unchecked point with a 2-torsion
+    // component) has no encoding: return all zeros, which no decoder accepts
+    // (compression flag clear).
+    if (!bls24::g1_compress(b.data(), m_point)) std::fill(b.begin(), b.end(), 0);
     return b;
 }
 

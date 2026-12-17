@@ -252,10 +252,10 @@ decision that belongs with the fork.
      (`test_deterministic_shuffle_canonical_vector` pins both).
 2. **Fix the provisional constants.**
    - G1 and G2 hash-to-curve suites and DSTs. The traits now name what
-     `src/bls24` implements (`XMD:SHA-256_SVDW_RO_POP_`; the backend
-     static_asserts the G2 DST against `bls24::sig::kDstSign`). Whether to
-     keep SHA-256 (128-bit collision resistance in expand_message_xmd) at
-     a 192-bit curve is still open.
+     `src/bls24` implements (`XMD:SHA-512_SVDW_RO_POP_`; the backend
+     static_asserts the G2 DST against `bls24::sig::kDstSign`). The suites
+     use SHA-512 because RFC 9380 section 5.3.1 requires a hash of at least
+     2k = 384 bits for a k = 192 curve, which SHA-256 is not.
    - The generator salt.
    - The `HashToScalar` expansion. Keep it, or switch to RFC 9380
      `expand_message_xmd`. 64 vs 68 bytes is a free choice: both exceed the

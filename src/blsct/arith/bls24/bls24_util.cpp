@@ -4,6 +4,8 @@
 
 #include <blsct/arith/bls24/bls24_util.h>
 
+#include <util/check.h>
+
 #include <atomic>
 #include <span>
 
@@ -22,8 +24,9 @@ Bls24G1Point Bls24Util::MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars,
         points.push_back(pts[i].m_point);
         exps.push_back(scalars[i].m_scalar);
     }
-    Bls24G1Point ret(bls24::g1_msm_vartime(std::span<const bls24::G1>{points.data(), points.size()},
-                                           std::span<const bls24::Fr>{exps.data(), exps.size()}));
+    // equal lengths by construction, so the MSM cannot fail
+    Bls24G1Point ret(*Assert(bls24::g1_msm_vartime(std::span<const bls24::G1>{points.data(), points.size()},
+                                                   std::span<const bls24::Fr>{exps.data(), exps.size()})));
     for (auto& e : exps) memory_cleanse(&e, sizeof(e));
     return ret;
 }
