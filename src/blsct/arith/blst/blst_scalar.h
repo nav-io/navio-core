@@ -9,6 +9,7 @@
 #define NAVIO_BLSCT_ARITH_BLST_BLST_SCALAR_H
 
 #include <blst.h>
+#include <blsct/curve.h>
 #include <hash.h>
 #include <serialize.h>
 #include <span.h>
@@ -41,6 +42,11 @@ public:
     template <size_t L>
     BlstScalar(const std::array<uint8_t, L>& a);
     BlstScalar(const Underlying& other_underlying);
+    // Hash-to-scalar of a 256-bit digest: the raw bytes are read as a
+    // big-endian integer and reduced mod r. This is the BLS12-381 consensus
+    // hash-to-scalar (HASH_TO_SCALAR_BYTES == 32); generic code should call
+    // blsct::HashToScalar<Scalar>() (blsct/arith/hash_to_scalar.h), which
+    // picks this or FromUniformBytes by the backend's width.
     BlstScalar(const uint256& n);
     BlstScalar(const std::string& s, int radix);
     BlstScalar(const std::vector<uint8_t>& msg, uint8_t index);
@@ -90,6 +96,12 @@ public:
 
     static BlstScalar Rand(bool exclude_zero = true);
 
+    // Reduce an arbitrary-length big-endian byte string mod r ("wide
+    // reduction"). For a 32-byte input this is exactly BlstScalar(uint256).
+    // Part of the arith backend interface: a backend whose r is wider than
+    // 256 bits is fed HASH_TO_SCALAR_BYTES of hash output through this.
+    static BlstScalar FromUniformBytes(Span<const uint8_t> be);
+
     uint64_t GetUint64() const;
 
     std::vector<uint8_t> GetVch(bool trim_preceeding_zeros = false) const;
@@ -123,7 +135,7 @@ public:
         // DIFFERENT scalar than its byte string denotes; reject it instead.
         // The legacy-decode scope (baked consensus parameters whose encoding
         // predates the canonical serializer) keeps the lenient behaviour.
-        // Note GetVch() here must be the untrimmed 32-byte form.
+        // Note GetVch() here must be the untrimmed SERIALIZATION_SIZE form.
         bool canonical{true};
         if (!BlstLegacyPointDecodeActive()) {
             auto reencoded = GetVch();
@@ -136,7 +148,13 @@ public:
         }
     }
 
-    static constexpr int SERIALIZATION_SIZE = 32;
+    //! Curve this backend implements; sizes below come from its traits.
+    using Traits = blsct::CurveTraits<blsct::CurveId::BLS12_381>;
+
+    //! Canonical (big-endian, < r) encoding of a scalar.
+    static constexpr int SERIALIZATION_SIZE = Traits::FR_SIZE;
+    //! Bytes of hash output turned into one scalar; see Traits.
+    static constexpr size_t HASH_TO_SCALAR_BYTES = Traits::HASH_TO_SCALAR_BYTES;
 
     // Value-initialised so every constructor hands blst a zeroed object:
     // blst's assembly is invisible to MemorySanitizer, and a poisoned
@@ -144,7 +162,7 @@ public:
     Underlying m_scalar{};
 
 private:
-    // Canonical little-endian 32-byte form (blst_scalar) of m_scalar.
+    // Canonical little-endian SERIALIZATION_SIZE form (blst_scalar) of m_scalar.
     blst_scalar ToScalar() const;
     void FromScalar(const blst_scalar& s);
 };

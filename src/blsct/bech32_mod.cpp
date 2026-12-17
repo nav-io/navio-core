@@ -149,7 +149,7 @@ bool CheckCharacters(const std::string& str, std::vector<int>& errors)
 data ExpandHRP(const std::string& hrp)
 {
     data ret;
-    ret.reserve(hrp.size() + 154 + 5 + 1);  // 154=data part, 5=expanded 2-char hrp, 1=separator
+    ret.reserve(hrp.size() + DOUBLE_PUBKEY_DATA_ENC_SIZE + 5 + 1);  // data part, 5=expanded 2-char hrp, 1=separator
     ret.resize(hrp.size() * 2 + 1);
     for (size_t i = 0; i < hrp.size(); ++i) {
         unsigned char c = hrp[i];

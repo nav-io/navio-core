@@ -21,6 +21,14 @@
 
 #include <tuple>
 
+namespace {
+// Hex lengths of the seeds -seed accepts: a master key (one scalar) or an
+// audit key (view scalar || spend public key).
+constexpr size_t MASTER_SEED_HEX_LEN{2 * blsct::PrivateKey::SIZE};
+constexpr size_t AUDIT_KEY_HEX_LEN{2 * (blsct::PrivateKey::SIZE + blsct::PublicKey::SIZE)};
+static_assert(MASTER_SEED_HEX_LEN == 64 && AUDIT_KEY_HEX_LEN == 64 + 96);
+} // namespace
+
 namespace wallet {
 namespace WalletTool {
 
@@ -267,13 +275,13 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
         // A seed is either a master key or a view key, as in createwallet
         // (which also skips whitespace). Any other value used to leave a
         // BLSCT wallet with no seed, or with a random one never shown.
-        if (!seed.empty() && !(IsHex(seed) && (seed.size() == 64 || seed.size() == 64 + 96))) {
+        if (!seed.empty() && !(IsHex(seed) && (seed.size() == MASTER_SEED_HEX_LEN || seed.size() == AUDIT_KEY_HEX_LEN))) {
             tfm::format(std::cerr, "Seed must be 64 (master) or 160 (view) characters long\n");
             return false;
         }
         // Refused here rather than by SetupGeneration, which runs only once
         // the wallet database exists.
-        if (seed.size() == 64 + 96) {
+        if (seed.size() == AUDIT_KEY_HEX_LEN) {
             seed_bytes = ParseHex(seed);
             if (!blsct::DecodeAuditKey(seed_bytes)) {
                 tfm::format(std::cerr, "Invalid audit key: the view key or the spend key is not a valid key\n");
@@ -339,9 +347,9 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
 
         if (is_mnemonic_derived) {
             type = blsct::IMPORT_MNEMONIC;
-        } else if (seed.size() == 64) {
+        } else if (seed.size() == MASTER_SEED_HEX_LEN) {
             type = blsct::IMPORT_MASTER_KEY;
-        } else if (seed.size() == 64 + 96) {
+        } else if (seed.size() == AUDIT_KEY_HEX_LEN) {
             type = blsct::IMPORT_VIEW_KEY;
             options.create_flags |= WALLET_FLAG_DISABLE_PRIVATE_KEYS;
         }

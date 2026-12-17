@@ -41,10 +41,10 @@ std::optional<blsct::DoublePublicKey> DecodeDoublePublicKey(
 
     // check if it has expected encoding and the data is of the expected length
     if ((dec.encoding != bech32_mod::Encoding::BECH32 && dec.encoding != bech32_mod::Encoding::BECH32M)
-        || dec.data.size() != 154
+        || dec.data.size() != bech32_mod::DOUBLE_PUBKEY_DATA_ENC_SIZE
     ) return std::nullopt;
 
-    // The data part consists of two concatenated 48-byte public keys
+    // The data part consists of two concatenated compressed G1 public keys
     std::vector<uint8_t> data;
     data.reserve(blsct::DoublePublicKey::SIZE);
     if (!ConvertBits<5, 8, false>([&](unsigned char c) { data.push_back(c); }, dec.data.begin(), dec.data.end())) {
