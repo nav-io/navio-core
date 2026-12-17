@@ -44,3 +44,16 @@ target_link_libraries(bls24_portable
     navio_crypto
     navio_util
 )
+
+# Constant-time checks (see ctime_tests.cpp). Off by default; meaningful
+# under valgrind memcheck, which needs valgrind/memcheck.h at build time.
+option(BLS24_CTIME_TESTS "Build bls24_ctime_tests (run under valgrind)." OFF)
+if(BLS24_CTIME_TESTS)
+  include(CheckIncludeFileCXX)
+  check_include_file_cxx(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK_H)
+  add_executable(bls24_ctime_tests ctime_tests.cpp)
+  target_link_libraries(bls24_ctime_tests PRIVATE core_interface bls24)
+  if(HAVE_VALGRIND_MEMCHECK_H)
+    target_compile_definitions(bls24_ctime_tests PRIVATE BLS24_CTIME_VALGRIND)
+  endif()
+endif()
