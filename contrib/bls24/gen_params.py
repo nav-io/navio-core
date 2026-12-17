@@ -2,7 +2,8 @@
 # Copyright (c) 2026 The Navio Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Generates src/bls24/params.h from the reference model in params_model.py.
+"""Generates src/bls24/params.h from the BLS24-509 reference model in
+contrib/curve-eval/bls24_ref.py (the same model that produces the KATs).
 
     python3 contrib/bls24/gen_params.py > src/bls24/params.h
 
@@ -15,8 +16,25 @@ src/epx/relic_ep4_curve.c); the rest is computed here. The unit tests
 import math
 import os
 import sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from params_model import *  # noqa
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "curve-eval"))
+import bls24_ref as ref  # noqa: E402
+
+# Short names for the reference model's objects.
+z, r, p, h1, t = ref.Z, ref.R, ref.P, ref.H1, ref.TRACE
+B, B2, XI = 1, ref.B2, ref.XI
+F2, F4 = ref.Fp2, ref.Fp4
+F2.__pow__ = ref.fp2_pow
+G1 = ref.G1_GEN
+G2X, G2Y = ref.G2_GEN
+
+
+def inv(a, m=None):
+    return pow(a, -1, p if m is None else m)
+
+
+def ec_mul(pt, k):
+    return ref.G1_CURVE.mul(pt, k)
+
 
 R64 = 2**64
 
@@ -41,12 +59,12 @@ def fp_c(name, x, doc=None):
     s += "inline constexpr Limbs<8> %s = %s;\n" % (name, arr(mont_p(x), NP))
     return s
 
-def fp2_limbs(f): return "{%s, %s}" % (arr(mont_p(f.a), NP), arr(mont_p(f.b), NP))
+def fp2_limbs(f): return "{%s, %s}" % (arr(mont_p(f.c0), NP), arr(mont_p(f.c1), NP))
 
 # ---- legendre / sqrt helpers (model) -----------------------------------------
 def legendre(a): return pow(a % p, (p - 1) // 2, p)
 def f2_is_square(a):
-    n = (a.a * a.a + a.b * a.b) % p
+    n = (a.c0 * a.c0 + a.c1 * a.c1) % p
     return n == 0 or legendre(n) == 1
 def f2_sqrt(a):
     a1 = a ** ((p - 3) // 4)
@@ -61,7 +79,7 @@ def f2_sqrt(a):
 def f4_norm(a): return a.a * a.a - a.b * a.b * XI
 def f4_is_square(a):
     n = f4_norm(a)
-    nn = (n.a * n.a + n.b * n.b) % p
+    nn = (n.c0 * n.c0 + n.c1 * n.c1) % p
     return nn == 0 or legendre(nn) == 1
 def f4_sqrt(a):
     inv2 = inv(2)
