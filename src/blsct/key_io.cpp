@@ -59,4 +59,32 @@ std::optional<blsct::DoublePublicKey> DecodeDoublePublicKey(
     }
 }
 
+std::string EncodeDoublePublicKeyBytes(
+    const std::string& bech32_mod_hrp,
+    const bech32_mod::Encoding encoding,
+    const std::vector<uint8_t>& dpk_bytes
+) {
+    std::vector<uint8_t> v5;
+    ConvertBits<8, 5, true>([&](uint8_t c) { v5.push_back(c); }, dpk_bytes.begin(), dpk_bytes.end());
+    return Encode(encoding, bech32_mod_hrp, v5);
+}
+
+std::optional<CurveId> DecodeAddressCurve(
+    const std::string& hrp_bls12_381,
+    const std::string& hrp_bls24_509,
+    const std::string& str
+) {
+    for (const auto& [curve, hrp] : {std::pair{CurveId::BLS12_381, &hrp_bls12_381},
+                                     std::pair{CurveId::BLS24_509, &hrp_bls24_509}}) {
+        const size_t data_len{bech32_mod::DoublePubKeyDataEncSize(curve)};
+        if (str.size() != hrp->size() + 1 + data_len + 8) continue;
+        if (ToLower(str.substr(0, hrp->size())) != *hrp || str[hrp->size()] != '1') continue;
+        const auto dec = bech32_mod::Decode(str);
+        if (dec.encoding != bech32_mod::Encoding::BECH32 && dec.encoding != bech32_mod::Encoding::BECH32M) continue;
+        if (dec.data.size() != data_len) continue;
+        return curve;
+    }
+    return std::nullopt;
+}
+
 } // namespace blsct

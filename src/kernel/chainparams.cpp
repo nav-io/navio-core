@@ -185,6 +185,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
                 (blsct_proof_v2_height && *blsct_proof_v2_height > buried)
                     ? *blsct_proof_v2_height
                     : buried;
+            consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (no BLS24-509 backend)
         }
         // PoW->PoS boundary. Block 1 mints the whole supply but its coinbase only
         // matures at tip height 101 (COINBASE_MATURITY). Each wallet's stakelocks
@@ -284,6 +285,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
         bech32_hrp = "bc";
         bech32_mod_hrp = "nav";
+        bech32_mod_hrp_bls24 = "n24"; // reserved, see blsct/curve.h
 
         vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
 
@@ -334,6 +336,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         // fresh testnet sync reproduces v1-below / v2-at-and-above by height.
         // Still overridable via -blsctproofv2height=N for regtest/local testing.
         consensus.nBLSCTProofV2Height = blsct_proof_v2_height.value_or(70600);
+        consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (no BLS24-509 backend)
         consensus.nLastPOWHeight = 1000;
         consensus.MinBIP9WarningHeight = 836640; // segwit activation height + miner confirmation window
         consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
@@ -393,6 +396,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
         bech32_hrp = "tb";
         bech32_mod_hrp = "tnv";
+        bech32_mod_hrp_bls24 = "t24"; // reserved, see blsct/curve.h
 
         fDefaultConsistencyChecks = false;
         m_is_mockable_chain = false;
@@ -459,6 +463,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
             consensus.nStakedCommitmentLimit = 16;
             consensus.nBLSCTProofV2Height = 0; // active from genesis
+            consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (no BLS24-509 backend)
             consensus.nLastPOWHeight = 1000;
             consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
             consensus.nPowTargetSpacing = 10 * 60;
@@ -517,6 +522,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
             bech32_hrp = "tb";
             bech32_mod_hrp = "snv";
+            bech32_mod_hrp_bls24 = "s24"; // reserved, see blsct/curve.h
 
             fDefaultConsistencyChecks = false;
             m_is_mockable_chain = false;
@@ -547,6 +553,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             consensus.nStakedCommitmentLimit = 16;
             // Dormant until an activation height is chosen; see Params::nBLSCTProofV2Height.
             consensus.nBLSCTProofV2Height = std::numeric_limits<int>::max();
+            consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (no BLS24-509 backend)
             consensus.nLastPOWHeight = 1000;
             consensus.MinBIP9WarningHeight = 0;
             consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
@@ -657,6 +664,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
             bech32_hrp = "bcrt";
             bech32_mod_hrp = "rnv";
+            bech32_mod_hrp_bls24 = "r24"; // reserved, see blsct/curve.h
         }
     };
 
@@ -688,6 +696,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             // -blsctproofv2height=N so the dedicated boundary test can still put
             // the activation mid-chain and exercise the v1->v2 cutover.
             consensus.nBLSCTProofV2Height = opts.blsct_proof_v2_height.value_or(0);
+            consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (no BLS24-509 backend)
             consensus.nLastPOWHeight = opts.last_pow_height.value_or(25000);
             consensus.MinBIP9WarningHeight = 0;
             consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
@@ -777,6 +786,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
             bech32_hrp = "bcrt";
             bech32_mod_hrp = "rnv";
+            bech32_mod_hrp_bls24 = "r24"; // reserved, see blsct/curve.h
         }
     };
 
