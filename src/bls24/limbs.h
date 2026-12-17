@@ -93,6 +93,14 @@ using WideDefault = WidePortable;
 //! a + b + carry (carry in {0,1}); carry <- carry out.
 inline uint64_t adc(uint64_t a, uint64_t b, uint64_t& carry)
 {
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_addcll)
+    unsigned long long co;
+    const uint64_t r0 = __builtin_addcll(a, b, carry, &co);
+    carry = co;
+    return r0;
+#endif
+#endif
     const uint64_t s = a + b;
     const uint64_t c1 = s < a;
     const uint64_t r = s + carry;
@@ -104,6 +112,14 @@ inline uint64_t adc(uint64_t a, uint64_t b, uint64_t& carry)
 //! a - b - borrow (borrow in {0,1}); borrow <- borrow out.
 inline uint64_t sbb(uint64_t a, uint64_t b, uint64_t& borrow)
 {
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_subcll)
+    unsigned long long bo;
+    const uint64_t r0 = __builtin_subcll(a, b, borrow, &bo);
+    borrow = bo;
+    return r0;
+#endif
+#endif
     const uint64_t d = a - b;
     const uint64_t b1 = a < b;
     const uint64_t r = d - borrow;

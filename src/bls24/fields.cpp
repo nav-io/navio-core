@@ -30,35 +30,25 @@ bool fp2_is_square(const Fp2& a) { return fp_is_square(a.norm()); }
 
 bool fp2_sqrt(Fp2& out, const Fp2& a)
 {
-    // Adj and Rodriguez-Henriquez, "Square root computation over even
-    // extension fields", Algorithm 9 (q = p = 3 mod 4).
-    const Fp2 a1 = [&] {
-        // a^((p-3)/4) in Fp2
-        Fp2 r = Fp2::one(), b = a;
-        const auto& e = params::kPMinus3Div4;
-        for (int i = 8 * 64 - 1; i >= 0; --i) {
-            r = r.sqr();
-            if ((e[i / 64] >> (i % 64)) & 1) r = r * b;
+    // "Complex method" (i^2 = -1, p = 3 mod 4). Branches on the input, so
+    // for public data only (decompression, hashing).
+    if (a.c1.is_zero()) {
+        Fp s;
+        if (fp_sqrt(s, a.c0)) {
+            out = {s, Fp::zero()};
+            return true;
         }
-        return r;
-    }();
-    const Fp2 alpha = a1.sqr() * a;
-    const Fp2 x0 = a1 * a;
-    const Fp2 minus_one = -Fp2::one();
-    // alpha == -1 -> x = i * x0
-    const Fp2 xi_case{-x0.c1, x0.c0};
-    Fp2 b = alpha + Fp2::one();
-    {
-        Fp2 r = Fp2::one();
-        const auto& e = params::kPMinus1Div2;
-        for (int i = 8 * 64 - 1; i >= 0; --i) {
-            r = r.sqr();
-            if ((e[i / 64] >> (i % 64)) & 1) r = r * b;
-        }
-        b = r;
+        // a0 is a non-square, so -a0 is a square: sqrt(a0) = sqrt(-a0) i
+        if (!fp_sqrt(s, -a.c0)) return false;
+        out = {Fp::zero(), s};
+        return true;
     }
-    out = b * x0;
-    out.cmov(xi_case, alpha == minus_one);
+    Fp d;
+    if (!fp_sqrt(d, a.norm())) return false;
+    static const Fp half = Fp::from_u64(2).inv();
+    Fp x0;
+    if (!fp_sqrt(x0, (a.c0 + d) * half) && !fp_sqrt(x0, (a.c0 - d) * half)) return false;
+    out = {x0, a.c1 * x0.dbl().inv()};
     return out.sqr() == a;
 }
 
@@ -85,17 +75,16 @@ bool fp4_sqrt(Fp4& out, const Fp4& a)
             return true;
         }
         // a0 = xi * s^2 / xi ... sqrt(a0) = sqrt(a0/xi) * v
-        if (!fp2_sqrt(s, a.c0 * Fp2{Fp::one(), Fp::one()}.inv())) return false;
+        static const Fp2 xi_inv = Fp2{Fp::one(), Fp::one()}.inv();
+        if (!fp2_sqrt(s, a.c0 * xi_inv)) return false;
         out = {Fp2::zero(), s};
         return out.sqr() == a;
     }
     Fp2 d;
     if (!fp2_sqrt(d, a.c0.sqr() - a.c1.sqr().mul_xi())) return false;
-    const Fp half = Fp::from_u64(2).inv();
-    Fp2 t = (a.c0 + d).mul_fp(half);
-    if (!fp2_is_square(t)) t = (a.c0 - d).mul_fp(half);
+    static const Fp half = Fp::from_u64(2).inv();
     Fp2 x0;
-    if (!fp2_sqrt(x0, t)) return false;
+    if (!fp2_sqrt(x0, (a.c0 + d).mul_fp(half)) && !fp2_sqrt(x0, (a.c0 - d).mul_fp(half))) return false;
     out = {x0, a.c1 * x0.dbl().inv()};
     return out.sqr() == a;
 }

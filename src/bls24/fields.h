@@ -70,8 +70,10 @@ struct Fp2 {
     Fp2 dbl() const { return {c0.dbl(), c1.dbl()}; }
     Fp2 operator*(const Fp2& b) const
     {
-        const Fp v0 = c0 * b.c0, v1 = c1 * b.c1;
-        return {v0 - v1, (c0 + c1) * (b.c0 + b.c1) - v0 - v1};
+        // Karatsuba with one reduction per output coefficient.
+        const Fp::Wide v0 = Fp::mul_wide(c0, b.c0), v1 = Fp::mul_wide(c1, b.c1);
+        const Fp::Wide s = Fp::mul_wide(Fp::add_nr(c0, c1), Fp::add_nr(b.c0, b.c1));
+        return {Fp::reduce(Fp::wide_sub_mod(v0, v1)), Fp::reduce(Fp::wide_sub(Fp::wide_sub(s, v0), v1))};
     }
     Fp2 sqr() const { return {(c0 + c1) * (c0 - c1), (c0 * c1).dbl()}; }
     Fp2 mul_fp(const Fp& b) const { return {c0 * b, c1 * b}; }

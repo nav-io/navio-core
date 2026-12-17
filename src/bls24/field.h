@@ -26,6 +26,14 @@
 #include <cstring>
 #include <string>
 
+#if defined(__clang__)
+#define BLS24_UNROLL _Pragma("clang loop unroll(full)")
+#elif defined(__GNUC__)
+#define BLS24_UNROLL _Pragma("GCC unroll 16")
+#else
+#define BLS24_UNROLL
+#endif
+
 BLS24_NS_BEGIN
 
 template <class P>
@@ -99,7 +107,143 @@ public:
         mont_mul<detail::WideDefault>(r.v.data(), v.data(), b.v.data());
         return r;
     }
-    MontField sqr() const { return *this * *this; }
+    MontField sqr() const
+    {
+        Wide t;
+        sqr_wide<detail::WideDefault>(t, v.data());
+        MontField r;
+        redc<detail::WideDefault>(r.v.data(), t);
+        return r;
+    }
+
+    // ---- lazy reduction (used by the tower) --------------------------------
+    //
+    // A Wide value is a 2N-limb integer T < m * R, reduced by redc() to
+    // T R^-1 mod m. Products of two (possibly unreduced, < 2m) elements stay
+    // below 4 m^2 < m R because 4m < R for both moduli (asserted below).
+
+    using Wide = std::array<uint64_t, 2 * N>;
+    static_assert(P::kMod[N - 1] < (1ULL << 61), "lazy reduction needs 4m < R");
+
+    //! a + b without reduction (< 2m).
+    static MontField add_nr(const MontField& a, const MontField& b)
+    {
+        MontField r;
+        uint64_t c = 0;
+        for (unsigned i = 0; i < N; ++i) r.v[i] = detail::adc(a.v[i], b.v[i], c);
+        return r;
+    }
+    static Wide mul_wide(const MontField& a, const MontField& b)
+    {
+        Wide t;
+        mul_wide<detail::WideDefault>(t, a.v.data(), b.v.data());
+        return t;
+    }
+    static MontField reduce(const Wide& t)
+    {
+        MontField r;
+        redc<detail::WideDefault>(r.v.data(), t);
+        return r;
+    }
+    //! a - b for wide values with a >= b.
+    static Wide wide_sub(const Wide& a, const Wide& b)
+    {
+        Wide r;
+        uint64_t br = 0;
+        for (unsigned i = 0; i < 2 * N; ++i) r[i] = detail::sbb(a[i], b[i], br);
+        return r;
+    }
+    //! a - b mod m R for wide values a, b < m R.
+    static Wide wide_sub_mod(const Wide& a, const Wide& b)
+    {
+        Wide r;
+        uint64_t br = 0;
+        for (unsigned i = 0; i < 2 * N; ++i) r[i] = detail::sbb(a[i], b[i], br);
+        const uint64_t mask = detail::value_barrier((uint64_t)0 - br);
+        uint64_t c = 0;
+        for (unsigned i = 0; i < N; ++i) r[N + i] = detail::adc(r[N + i], P::kMod[i] & mask, c);
+        return r;
+    }
+    //! a + b for wide values; caller guarantees the sum stays < m R.
+    static Wide wide_add(const Wide& a, const Wide& b)
+    {
+        Wide r;
+        uint64_t c = 0;
+        for (unsigned i = 0; i < 2 * N; ++i) r[i] = detail::adc(a[i], b[i], c);
+        return r;
+    }
+
+    template <class W>
+    static inline void mul_wide(Wide& t, const uint64_t* a, const uint64_t* b)
+    {
+        BLS24_UNROLL
+        for (unsigned i = 0; i < 2 * N; ++i) t[i] = 0;
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) {
+            uint64_t c = 0;
+            BLS24_UNROLL
+            for (unsigned j = 0; j < N; ++j) t[i + j] = W::mac(a[j], b[i], t[i + j], c);
+            t[i + N] = c;
+        }
+    }
+    template <class W>
+    static inline void sqr_wide(Wide& t, const uint64_t* a)
+    {
+        BLS24_UNROLL
+        for (unsigned i = 0; i < 2 * N; ++i) t[i] = 0;
+        // off-diagonal products once
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) {
+            uint64_t c = 0;
+            BLS24_UNROLL
+            for (unsigned j = i + 1; j < N; ++j) t[i + j] = W::mac(a[i], a[j], t[i + j], c);
+            t[i + N] = c;
+        }
+        // double
+        uint64_t top = 0;
+        BLS24_UNROLL
+        for (unsigned i = 0; i < 2 * N; ++i) {
+            const uint64_t nt = t[i] >> 63;
+            t[i] = (t[i] << 1) | top;
+            top = nt;
+        }
+        // add the squares on the diagonal
+        uint64_t c = 0;
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) {
+            uint64_t lo, hi;
+            W::mul(a[i], a[i], lo, hi);
+            t[2 * i] = detail::adc(t[2 * i], lo, c);
+            t[2 * i + 1] = detail::adc(t[2 * i + 1], hi, c);
+        }
+    }
+    //! Montgomery reduction of T < m R: out = T R^-1 mod m (fully reduced).
+    template <class W>
+    static inline void redc(uint64_t* out, Wide t)
+    {
+        uint64_t extra = 0; // carry out of limb 2N-1
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) {
+            const uint64_t m = t[i] * P::kInv;
+            uint64_t c = 0;
+            BLS24_UNROLL
+            for (unsigned j = 0; j < N; ++j) t[i + j] = W::mac(m, P::kMod[j], t[i + j], c);
+            // propagate c into t[i+N...]
+            uint64_t cc = 0;
+            t[i + N] = detail::adc(t[i + N], c, cc);
+            BLS24_UNROLL
+            for (unsigned k = i + N + 1; k < 2 * N; ++k) t[k] = detail::adc(t[k], 0, cc);
+            extra += cc;
+        }
+        // result = t[N..2N) + extra 2^(64N) < 2m
+        uint64_t borrow = 0;
+        uint64_t s[N];
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) s[i] = detail::sbb(t[N + i], P::kMod[i], borrow);
+        const uint64_t use_s = detail::value_barrier((uint64_t)0 - (extra | (borrow ^ 1)));
+        BLS24_UNROLL
+        for (unsigned i = 0; i < N; ++i) out[i] = (s[i] & use_s) | (t[N + i] & ~use_s);
+    }
 
     //! Multiplication through an explicit wide-multiply policy (tests).
     template <class W>
@@ -284,12 +428,14 @@ public:
     static inline void mont_mul(uint64_t* out, const uint64_t* a, const uint64_t* b)
     {
         uint64_t t[N] = {};
+        BLS24_UNROLL
         for (unsigned i = 0; i < N; ++i) {
             uint64_t A = 0;
             t[0] = W::mac(a[0], b[i], t[0], A);
             const uint64_t m = t[0] * P::kInv;
             uint64_t C = 0;
             (void)W::mac(m, P::kMod[0], t[0], C);
+            BLS24_UNROLL
             for (unsigned j = 1; j < N; ++j) {
                 t[j] = W::mac(a[j], b[i], t[j], A);
                 t[j - 1] = W::mac(m, P::kMod[j], t[j], C);
@@ -299,9 +445,11 @@ public:
         // t < 2m; conditional subtraction
         uint64_t borrow = 0;
         uint64_t s[N];
+        BLS24_UNROLL
         for (unsigned i = 0; i < N; ++i) s[i] = detail::sbb(t[i], P::kMod[i], borrow);
         // borrow == 1 -> t < m -> keep t
         const uint64_t keep = detail::value_barrier((uint64_t)0 - borrow);
+        BLS24_UNROLL
         for (unsigned i = 0; i < N; ++i) out[i] = (t[i] & keep) | (s[i] & ~keep);
     }
 
