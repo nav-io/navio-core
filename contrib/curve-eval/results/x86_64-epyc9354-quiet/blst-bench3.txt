@@ -1,0 +1,31 @@
+Warning, results might be unstable:
+* CPU frequency scaling enabled: CPU 0 between 1,500.0 and 3,250.0 MHz
+
+Recommendations
+* Use 'pyperf system tune' before benchmarking. See https://github.com/psf/pyperf
+
+|           ns/verify |            verify/s |    err% |      ins/verify |      cyc/verify |    IPC |     bra/verify |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|          811,162.75 |            1,232.80 |    1.4% |    3,132,814.50 |    1,325,809.25 |  2.363 |      90,077.00 |    0.1% |      0.03 | `BLSCTAggregateSignVerify4`
+
+|             ns/hash |              hash/s |    err% |        ins/hash |        cyc/hash |    IPC |       bra/hash |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|           70,935.46 |           14,097.32 |    0.5% |      581,216.36 |      267,122.70 |  2.176 |      11,229.21 |    0.0% |      0.01 | `BLSCTHashAndMapG1`
+
+|    ns/setmem-verify |     setmem-verify/s |    err% |ins/setmem-verify |cyc/setmem-verify |    IPC |bra/setmem-verify |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|       36,754,040.00 |               27.21 |    7.1% |  382,069,431.00 |  138,429,075.00 |  2.760 |  12,256,624.00 |    0.1% |      0.40 | :wavy_dash: `BLSCTPoPSSetMemVerify_1024` (Unstable with ~1.0 iters. Increase `minEpochIterations` to e.g. 10)
+
+|      ns/deserialize |       deserialize/s |    err% | ins/deserialize | cyc/deserialize |    IPC |bra/deserialize |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|           71,336.15 |           14,018.14 |    1.9% |      606,040.38 |      269,197.77 |  2.251 |      14,371.23 |    0.0% |      0.01 | `BLSCTPointDeserialize`
+
+|        ns/rp-verify |         rp-verify/s |    err% |   ins/rp-verify |   cyc/rp-verify |    IPC |  bra/rp-verify |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|        3,109,357.97 |              321.61 |    1.0% |    1,682,685.28 |      546,426.56 |  3.079 |      71,805.28 |    0.2% |      1.11 | `BLSCTRPVerify_32`
+
+|           ns/verify |            verify/s |    err% |      ins/verify |      cyc/verify |    IPC |     bra/verify |   miss% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------------:|----------------:|-------:|---------------:|--------:|----------:|:----------
+|        2,836,551.00 |              352.54 |    1.2% |   32,495,907.00 |   10,674,490.00 |  3.044 |   1,174,960.00 |    0.1% |      0.03 | `BLSCTRangeProofVerify`
+|        1,125,276.00 |              888.67 |    0.5% |   13,297,874.00 |    4,244,596.00 |  3.133 |     376,566.00 |    0.0% |      0.01 | `BLSCTVerify`
+Created "~/navio-curveeval/results-quiet/blst-bench3.json"

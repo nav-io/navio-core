@@ -32,19 +32,21 @@ PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
   575-bit field generated for this study (BLS12-575), BLS24-509 and
   BLS48-575.
 - **Preferred contingency: BLS24-509.** r = 409 bits (136 under ∛n), a
-  target group designed for the 192-bit level, and G1 cost comparable to
-  BLS48-575's and below the other candidates': **about 2.1x** on the
-  multi-scalar multiplications that dominate range-proof and PoPS
-  verification. Its costs are in G2 and the pairing (**about 3.7–4.3x**)
+  target group designed for the 192-bit level, and the lowest G1 cost of
+  the four: **about 2.25x** on the multi-scalar multiplications that
+  dominate range-proof and PoPS verification (quiet-host rerun, the same on
+  arm64 and x86-64). Its costs are in G2 and the pairing (**about
+  4.1–4.4x**)
   and in G2 size (256 bytes). A block carries two aggregate signatures (the
   coinbase's and the merged user transaction's), so that is about +320
   bytes and two signature checks per block. BLSCT transactions get **about
   43% larger**.
-- **Why not the others.** BN462 is 2.4–2.6x on G1, has the thinnest margin
+- **Why not the others.** BN462 is about 2.5x on G1, has the thinnest margin
   in the target group (134), and mcl, its only maintained implementation,
   marks it deprecated. BLS12-575 keeps today's tower shape but is 3–4.7x on
-  everything and is a curve nobody else uses. BLS48-575 matches BLS24-509
-  on G1 but costs 11–16x on signatures, which is what separates the two.
+  everything and is a curve nobody else uses. BLS48-575 costs about 3.4x
+  on G1 and 15–19x on signatures. (An earlier, noisy run had put its G1
+  cost level with BLS24-509's; the quiet-host rerun does not.)
 - **No production library implements any of them.** blst, Navio's
   backend, is BLS12-381 only. A curve change means a new blst-style backend
   for the chosen curve.
@@ -327,22 +329,54 @@ ratio comes from the build or library that hosts it):
 How to read round 2:
 
 - **G1 decides block validation cost.** Range proofs and PoPS proofs are
-  G1 multi-scalar multiplications. On G1, BLS24-509 and BLS48-575 cost
-  about 2.1x, BN462 about 2.6x, BLS12-575 about 4.6x.
+  G1 multi-scalar multiplications. On G1, BLS24-509 costs about 2.25x,
+  BN462 about 2.5x, BLS48-575 about 3.4x and BLS12-575 about 3.9x (quiet
+  hosts, below; this loaded-laptop run had BLS48-575 at 2.1x).
 - **BLS12-575 is the worst of the four.** Its 575-bit field needs nine
   64-bit limbs where BLS24-509 needs eight, and with p this close to 2^576
   mcl also loses its Fp2 fast path. A hand-tuned implementation would
   narrow the gap but not close it: G1 arithmetic is over a field 13% wider
   than BLS24-509's, with a scalar of similar size.
 - **BLS48-575 loses on signatures.** Its G2 and final exponentiation work
-  in degree-8 and degree-48 extensions: 11–16x for pairings and aggregate
-  verification. Its target-group margin (256-bit level) is far beyond what
+  in degree-8 and degree-48 extensions: 15–19x for pairings and aggregate
+  verification on quiet hosts (11–16x in this run). Its target-group margin (256-bit level) is far beyond what
   the threat calls for.
-- **BLS24-509's G2 cost is affordable.** Signature work is 3.7–4.3x. A
+- **BLS24-509's G2 cost is affordable.** Signature work is 4.1–4.4x. A
   block verifies two aggregate signatures (coinbase and merged user
   transaction), with one Miller loop per signed message; for a
   128-message aggregate that is about 166 ms on RELIC against 46 ms for
   BLS12-381, while the same block's range proofs dominate either way.
+
+### Round 3: quiet-host rerun (2026-12-17)
+
+The round 2 runs were rerun unchanged on two quiet hosts, seven runs each,
+pinned to one core with the performance governor: an aarch64 Cortex-X925
+(load about 1, 3.9 GHz) and an x86-64 AMD EPYC 9354 (an idle SMT pair,
+3.8 GHz). Every self-check passed. The median spread of a ratio across
+runs was 1.03x on aarch64 and 1.08x on x86-64, against 2.2x on the laptop.
+Raw data, per-op spreads and host state are in
+`contrib/curve-eval/results/aarch64-gx10-quiet/` and
+`contrib/curve-eval/results/x86_64-epyc9354-quiet/`.
+
+| Curve | G1 / range-proof cost, aarch64 | G1, x86-64 | Signature cost, aarch64 | Signature, x86-64 |
+|---|---|---|---|---|
+| BLS12-461 | 1.79–1.83x | (mcl JIT, see below) | 2.80–2.90x | (mcl JIT) |
+| BN462 | 2.53–2.59x | (mcl JIT) | 2.26–2.59x | (mcl JIT) |
+| BLS12-575 | 3.75–3.99x | (mcl JIT) | 3.67–3.81x | (mcl JIT) |
+| **BLS24-509** | **2.24–2.26x** | **2.25–2.29x** | **4.12–4.44x** | **4.15–4.39x** |
+| BLS48-575 | 3.34–3.45x | 3.38–3.46x | 14.67–18.67x | 14.54–18.21x |
+
+G1 cost is the ratio to BLS12-381 of the G1 multi-scalar multiplication at
+256 and 4096 points; signature cost is that of the pairing and of a
+two-message aggregate verification. On x86-64, mcl JIT-compiles fields of
+up to six limbs, so its BLS12-381 reference is JIT-accelerated and its wider
+curves are not, which roughly doubles those ratios; only the aarch64 mcl
+numbers are comparable. RELIC (BLS24-509, BLS48-575) has no such asymmetry,
+and its ratios agree between the two architectures within about 0.05x.
+
+What changed against round 2: BLS48-575's G1 cost is 3.4x, not 2.1x (that
+was noise), which leaves BLS24-509 clearly the cheapest on G1 of the curves
+with ∛r ≥ 128, on both architectures. The recommendation stands.
 
 ### Sizes
 
@@ -474,6 +508,62 @@ alike.
    security (117–126) is below 128. Any future fork should use a curve that
    clears 128 there as well.
 
+## 8. Activation criteria and fork runbook
+
+The BLS24-509 backend and the curve-agility plumbing ship inert: no chain
+activates them and no validation path calls them. This section fixes in
+advance what would turn them on, so the decision is not made under pressure.
+
+### Triggers
+
+Any one of the following starts the fork process (a "trigger"):
+
+1. **A public sub-√n ECDLP algorithm** for prime-order elliptic curves:
+   a paper or preprint with a cost analysis that has survived review by
+   independent cryptanalysts (for example a CFRG or IACR discussion with no
+   open refutation), or a working implementation.
+2. **A credible precomputation estimate below about 2^100** for a 255-bit
+   group, which would make a non-uniform (Bernstein–Lange style) attack
+   practical for a well-funded attacker.
+3. **A broken production canary.** [ecdlp.live](https://ecdlp.live/pairings)
+   derives fresh public keys every day from drand randomness and tracks
+   solves per curve. BLS12-381 is one of its "production pairing canaries"
+   (estimated at about 2^124 by NFS, versus about 2^185 for BLS24-509).
+   As of 2026-12-17 it reports no breached canaries and zero solves for
+   either curve. A verified BLS12-381 or BN254 canary solve, listed under
+   `breachedCanaries` in `https://ecdlp.live/api/overview`, is direct
+   evidence of an attack well below the generic bound.
+   The site only gives upper bounds: an attacker with a private break has
+   no reason to spend it on a canary, so a quiet canary is not evidence of
+   safety. It is a tripwire, not a proof.
+4. **A target-group (pairing) result** that puts BLS12-381's GT below
+   about 110 bits.
+
+Rumors, advisories without an algorithm (such as NSA PP-26-4956), and
+attacks on curves outside the BLS/BN families do not trigger a fork on their
+own. They raise the readiness level (below).
+
+### Readiness levels
+
+| Level | State | Action |
+|---|---|---|
+| 0 | Today | Backend and agility merged, inert. KATs and the BLSCT suite run against BLS24-509 in CI. |
+| 1 | Credible rumor or advisory | External audit of `src/bls24` commissioned; quiet-host benchmarks refreshed; activation PR drafted with the deployment parameters left blank. |
+| 2 | Trigger hit | Activation PR merged and released, with the deployment scheduled for roughly 4–8 weeks out. Exchanges and wallet authors notified. |
+| 3 | Activation | New outputs, keys and addresses use BLS24-509. Old BLS12-381 outputs stay spendable during a migration window, and their spends are then restricted to the hash-anchored / post-quantum path (§7 item 4). |
+
+### What must already be true before level 2
+
+- `src/bls24` has had an external audit. Internal review and agreement
+  with RELIC and an independent Python reference are necessary but not
+  sufficient.
+- The full BLSCT unit and functional suite passes with the BLS24-509
+  backend selected.
+- Wallets can derive BLS24-509 keys from the existing seed, so users do
+  not need a new backup.
+- Benchmarks on a quiet x86-64 host confirm the block-validation budget
+  (G1 about 2.1x, signatures about 4x) at the current block weight limit.
+
 ## Sources
 
 - NSA, "Immediate Actions to Push Toward Post-Quantum", PP-26-4956, 2026-12-02
@@ -493,4 +583,5 @@ alike.
 - Google Quantum AI, cryptocurrency ECDLP resource estimate, 2026-03-30, https://quantumai.google/static/site-assets/downloads/cryptocurrency-whitepaper.pdf
 - Chia: https://github.com/bramcohen/chialisp-shrincs, https://github.com/emlowe/chialisp-sphincs-minus, https://github.com/judeallred/chia-post-quantum-chip
 - herumi/mcl v4.43, commit 50e4c6f2826de6b041f857caf9f253cc736ea926; wide fpDbl guard from commit d452d825
+- ecdlp.live pairing track and API, https://ecdlp.live/pairings, https://ecdlp.live/api/overview (read 2026-12-17)
 - relic-toolkit, commit 534a9a6472c26b19a594126f988ac25d69ad30d9 (2026-11-20)
