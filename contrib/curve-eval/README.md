@@ -43,6 +43,18 @@ Files:
   build.
 - `summarize.py`: security table, BLSCT size model, measured ratios, and the
   blst projection. When given several runs it keeps the best median.
+- `relic_kat.c`, `bls24_ref.py`, `gen_bls24_kats.sh`: known-answer vectors
+  for the BLS24-509 library in `src/bls24/`. `relic_kat.c` (target
+  `relic_kat_bls24_509`) prints RELIC's values to
+  `src/test/data/bls24_kat_relic.json`; `bls24_ref.py` is an independent
+  pure-Python reference (stdlib only) that cross-checks every RELIC vector and
+  writes the RFC 9380 hash-to-curve (SvdW) and compressed-encoding vectors to
+  `src/test/data/bls24_kat_h2c.json`. `gen_bls24_kats.sh [build dir]` does
+  both and fails on any disagreement (about a minute in Python). Conventions
+  (tower, coefficient order, encodings) are written into the JSON headers.
+  Note RELIC's pairing is the cube of the textbook optimal ate pairing (its
+  final exponentiation raises to 3(p^24-1)/r), and G2 cofactor clearing is a
+  psi-polynomial that is not a scalar multiplication on E'(Fp4).
 - `regen_mcl_wide.sh BITS`: widens mcl to 512- or 576-bit fields (applied
   automatically as an ExternalProject patch step), including a one-line fix
   that mcl needs above 512 bits.

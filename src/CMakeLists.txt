@@ -56,6 +56,7 @@ add_dependencies(navio_clientversion generate_build_info)
 
 add_subdirectory(crypto)
 add_subdirectory(util)
+add_subdirectory(bls24)
 
 # blsct sources shared across multiple libraries
 set(BLSCT_SOURCES
