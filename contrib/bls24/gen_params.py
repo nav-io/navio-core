@@ -163,6 +163,10 @@ using Limbs = std::array<uint64_t, N>;
     w("inline constexpr Limbs<8> kPMinus1Div2 = %s;\n" % arr((p - 1) // 2, NP))
     w("//! (p - 3) / 4 (Fp2 square root exponent)\n")
     w("inline constexpr Limbs<8> kPMinus3Div4 = %s;\n\n" % arr((p - 3) // 4, NP))
+    w("//! p^2, 2 p^2 and 4 p^2 (16 limbs): non-negative offsets for lazy reduction.\n")
+    w("inline constexpr Limbs<16> kP2x1 = %s;\n" % arr(p * p, 16))
+    w("inline constexpr Limbs<16> kP2x2 = %s;\n" % arr(2 * p * p, 16))
+    w("inline constexpr Limbs<16> kP2x4 = %s;\n" % arr(4 * p * p, 16))
     # ---- Fr
     w("// ---- Fr ---------------------------------------------------------------\n")
     w("//! r = 0x%x\n" % r)
@@ -178,6 +182,15 @@ using Limbs = std::array<uint64_t, N>;
     w("inline constexpr bool kZNegative = true;\n")
     w("//! 1 - z (> 0), the effective G1 cofactor (clears E(Fp) to G1; see tests).\n")
     w("inline constexpr uint64_t kG1HEff = 0x%x;\n\n" % (1 - z))
+    # ---- constant-time scalar decomposition
+    zabs4 = (-z) ** 4
+    w("// ---- constant-time GLV/GLS decomposition -------------------------------\n")
+    w("//! |z|^4 = z^4: G1 splits k = a + b z^4 with a, b >= 0, and [z^4]P = -phi(P).\n")
+    w("inline constexpr Limbs<4> kZ4 = %s;\n" % arr(zabs4, 4))
+    w("//! floor(2^448 / z^4): Barrett-style quotient estimate for the G1 split.\n")
+    w("inline constexpr Limbs<4> kZ4Recip = %s;\n" % arr(2**448 // zabs4, 4))
+    w("//! floor(2^448 / |z|): quotient estimate for the G2 base-|z| digits.\n")
+    w("inline constexpr Limbs<7> kZRecip = %s;\n\n" % arr(2**448 // (-z), 7))
     # ---- curve constants
     w("// ---- curves -----------------------------------------------------------\n")
     w(fp_c("kB1x3", 3 * B, "3 * b for E: y^2 = x^3 + 1"))

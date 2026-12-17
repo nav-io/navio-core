@@ -99,6 +99,21 @@ struct Fp2 {
     Fp2& operator*=(const Fp2& b) { return *this = *this * b; }
 };
 
+//! An Fp2 element before Montgomery reduction (each part < 6 p^2 < p R).
+struct Fp2Wide {
+    Fp::Wide re, im;
+};
+
+//! x y unreduced, for reduced x, y: re = x0 y0 - x1 y1 + p^2 and
+//! im = x0 y1 + x1 y0, both in [0, 2 p^2).
+inline Fp2Wide fp2_mul_wide(const Fp2& x, const Fp2& y)
+{
+    static constexpr Fp::Wide kP2x1 = params::kP2x1;
+    const Fp::Wide v0 = Fp::mul_wide(x.c0, y.c0), v1 = Fp::mul_wide(x.c1, y.c1);
+    const Fp::Wide s = Fp::mul_wide(Fp::add_nr(x.c0, x.c1), Fp::add_nr(y.c0, y.c1));
+    return {Fp::wide_sub(Fp::wide_add(v0, kP2x1), v1), Fp::wide_sub(Fp::wide_sub(s, v0), v1)};
+}
+
 bool fp2_is_square(const Fp2& a);
 bool fp2_sqrt(Fp2& out, const Fp2& a);
 
@@ -117,8 +132,20 @@ struct Fp4 {
     Fp4 dbl() const { return {c0.dbl(), c1.dbl()}; }
     Fp4 operator*(const Fp4& b) const
     {
-        const Fp2 v0 = c0 * b.c0, v1 = c1 * b.c1;
-        return {v0 + v1.mul_xi(), (c0 + c1) * (b.c0 + b.c1) - v0 - v1};
+        // Karatsuba over Fp2 with lazy reduction: 9 products, 4 reductions.
+        // Every intermediate stays in [0, 6 p^2) (bounds in fp2_mul_wide);
+        // subtractions are preceded by adding a multiple of p^2.
+        static constexpr Fp::Wide kP2x2 = params::kP2x2, kP2x4 = params::kP2x4;
+        const Fp2Wide v0 = fp2_mul_wide(c0, b.c0), v1 = fp2_mul_wide(c1, b.c1);
+        const Fp2Wide s = fp2_mul_wide(c0 + c1, b.c0 + b.c1);
+        using W = Fp::Wide;
+        // c0 = v0 + xi v1, xi (r + i m) = (r - m) + (r + m) i
+        const W r0 = Fp::wide_sub(Fp::wide_add(Fp::wide_add(v0.re, v1.re), kP2x2), v1.im);
+        const W i0 = Fp::wide_add(Fp::wide_add(v0.im, v1.re), v1.im);
+        // c1 = s - v0 - v1
+        const W r1 = Fp::wide_sub(Fp::wide_sub(Fp::wide_add(s.re, kP2x4), v0.re), v1.re);
+        const W i1 = Fp::wide_sub(Fp::wide_sub(Fp::wide_add(s.im, kP2x4), v0.im), v1.im);
+        return {{Fp::reduce(r0), Fp::reduce(i0)}, {Fp::reduce(r1), Fp::reduce(i1)}};
     }
     Fp4 sqr() const
     {

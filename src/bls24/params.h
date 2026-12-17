@@ -45,6 +45,10 @@ inline constexpr Limbs<8> kPMinus1Div2 = {0x509e88c6dc5fe955, 0x7731de83b746c980
 //! (p - 3) / 4 (Fp2 square root exponent)
 inline constexpr Limbs<8> kPMinus3Div4 = {0x284f44636e2ff4aa, 0xbb98ef41dba364c0, 0x33f2d7181c6eb4f4, 0xd89ba16fdf06283c, 0x0cba8040f804242e, 0xb2e2b21257461fa3, 0xff3b7cad3e703b3d, 0x055555bfffce72a6};
 
+//! p^2, 2 p^2 and 4 p^2 (16 limbs): non-negative offsets for lazy reduction.
+inline constexpr Limbs<16> kP2x1 = {0xfe1b14efd886fe39, 0xe4690084f16dd563, 0x0b7a54a448871cb1, 0xa94b5bbfadc223f6, 0x3b755fc85a384874, 0x8589466e8892bdd8, 0x511e8a2ffcdab642, 0x494ca489e17700a4, 0x8669989b6f6df96a, 0x65181b1fe3e0a563, 0xbd035b14d9b69aa2, 0xde66b7e6dc07fe19, 0x5831dd5b4bddae05, 0x6a0a37b770e89879, 0x6acb9f3539f5d303, 0x01c71cb8e36ff717};
+inline constexpr Limbs<16> kP2x2 = {0xfc3629dfb10dfc72, 0xc8d20109e2dbaac7, 0x16f4a948910e3963, 0x5296b77f5b8447ec, 0x76eabf90b47090e9, 0x0b128cdd11257bb0, 0xa23d145ff9b56c85, 0x92994913c2ee0148, 0x0cd33136dedbf2d4, 0xca30363fc7c14ac7, 0x7a06b629b36d3544, 0xbccd6fcdb80ffc33, 0xb063bab697bb5c0b, 0xd4146f6ee1d130f2, 0xd5973e6a73eba606, 0x038e3971c6dfee2e};
+inline constexpr Limbs<16> kP2x4 = {0xf86c53bf621bf8e4, 0x91a40213c5b7558f, 0x2de95291221c72c7, 0xa52d6efeb7088fd8, 0xedd57f2168e121d2, 0x162519ba224af760, 0x447a28bff36ad90a, 0x2532922785dc0291, 0x19a6626dbdb7e5a9, 0x94606c7f8f82958e, 0xf40d6c5366da6a89, 0x799adf9b701ff866, 0x60c7756d2f76b817, 0xa828deddc3a261e5, 0xab2e7cd4e7d74c0d, 0x071c72e38dbfdc5d};
 // ---- Fr ---------------------------------------------------------------
 //! r = 0x100000ffff870ff91ce195db5b6f3ebd1e08c94c9e193b724ed58b907ff7c311a80d7cabc647746ae3ecb627c943998457fe001
 inline constexpr Limbs<7> kR = {0x7c943998457fe001, 0xbc647746ae3ecb62, 0x07ff7c311a80d7ca, 0xc9e193b724ed58b9, 0xb5b6f3ebd1e08c94, 0xfff870ff91ce195d, 0x000000000100000f};
@@ -59,6 +63,14 @@ inline constexpr uint64_t kZAbs = 0x800000ffff801;
 inline constexpr bool kZNegative = true;
 //! 1 - z (> 0), the effective G1 cofactor (clears E(Fp) to G1; see tests).
 inline constexpr uint64_t kG1HEff = 0x800000ffff802;
+
+// ---- constant-time GLV/GLS decomposition -------------------------------
+//! |z|^4 = z^4: G1 splits k = a + b z^4 with a, b >= 0, and [z^4]P = -phi(P).
+inline constexpr Limbs<4> kZ4 = {0x865009f8417fe001, 0x5ce962fda007979c, 0x007fffc187fe8230, 0x0000000000001000};
+//! floor(2^448 / z^4): Barrett-style quotient estimate for the G1 split.
+inline constexpr Limbs<4> kZ4Recip = {0x81f2121e37a47561, 0x17140a3c44a75442, 0xfd7650aef91abb7a, 0x000fffff80004277};
+//! floor(2^448 / |z|): quotient estimate for the G2 base-|z| digits.
+inline constexpr Limbs<7> kZRecip = {0x0c24be9603aeb732, 0x2a9c852817c5a702, 0x9044a817e52c22d5, 0x423a8be4d281889f, 0x2179cfbc2c9ffd47, 0xffc000207bff7f10, 0x0000000000001fff};
 
 // ---- curves -----------------------------------------------------------
 //! 3 * b for E: y^2 = x^3 + 1

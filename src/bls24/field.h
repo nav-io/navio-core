@@ -100,6 +100,18 @@ public:
     MontField& operator-=(const MontField& b) { return *this = *this - b; }
     MontField& operator*=(const MontField& b) { return *this = *this * b; }
     MontField dbl() const { return *this + *this; }
+    //! x / 2 (constant time): add m if odd, then shift. Linear, so it
+    //! commutes with the Montgomery representation.
+    MontField half() const
+    {
+        const uint64_t mask = detail::value_barrier((uint64_t)0 - (v[0] & 1));
+        uint64_t c = 0;
+        MontField r;
+        for (unsigned i = 0; i < N; ++i) r.v[i] = detail::adc(v[i], P::kMod[i] & mask, c);
+        for (unsigned i = 0; i + 1 < N; ++i) r.v[i] = (r.v[i] >> 1) | (r.v[i + 1] << 63);
+        r.v[N - 1] = (r.v[N - 1] >> 1) | (c << 63);
+        return r;
+    }
 
     MontField operator*(const MontField& b) const
     {
