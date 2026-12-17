@@ -5,6 +5,7 @@
 #include <blsct/wallet/address.h>
 
 #ifdef LIBBLSCT
+#include <blsct/arith/hash_to_scalar.h>
 #include <blsct/chain.h>
 #include <blsct/key_io.h>
 #endif
@@ -48,7 +49,7 @@ SubAddress::SubAddress(const PrivateKey& viewKey, const PublicKey& spendKey, con
     // M = m*G
     // D = B + M
     // C = a*D
-    BlstScalar m{string.GetHash()};
+    BlstScalar m{blsct::HashToScalar<BlstScalar>(string)};
     BlstG1Point M = BlstG1Point::GetBasePoint() * m;
     BlstG1Point B = spendKey.GetG1Point();
 

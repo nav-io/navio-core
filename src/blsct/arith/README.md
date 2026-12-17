@@ -70,3 +70,44 @@ Below is an example taken from [range_proof_logic.h](../range_proof/range_proof_
 2. CRTP (Curiously Recurring Template Pattern) pattern: it was hard to use for this use case involving nested classes that implemented arithmetic functions that returned an instance of a nested class. *Not adopted*.
 
 3. Template class with associated classes: there is no interface to enforce an API and the usage will be based on duck-typing. But it allows local stack-allocated instances to be used and bears no additional run-time cost. *Adopted*.
+
+## Curve agility: what a backend must provide
+
+The templated proof code (range proofs, BP+, set membership, PoS, `Elements`,
+the generator factories and fixed-base caches) takes every curve-dependent
+constant from the backend type, so a backend for another curve (e.g. the
+reserved BLS24-509, see `blsct/curve.h` and
+`doc/design/blsct-curve-agility.md`) can be dropped in as a new top-level
+struct. Beyond the arithmetic API of [Blst](../arith/blst/blst.h), a backend
+must expose:
+
+| Member | Meaning | BLS12-381 (`Blst`) |
+|---|---|---|
+| `T::CURVE`, `T::Traits` | `blsct::CurveId` and its `blsct::CurveTraits` | `BLS12_381` |
+| `Point::Traits`, `Scalar::Traits` | same traits as `T::Traits` (generic code that only has `Point`/`Scalar` reads them there) | |
+| `Point::SERIALIZATION_SIZE` | compressed G1 encoding | 48 |
+| `Point::FP_SIZE` | big-endian Fp coordinate | 48 |
+| `Point::HASH_TO_G1_DST` | RFC 9380 DST of `HashAndMap` | `BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_` |
+| `Scalar::SERIALIZATION_SIZE` | canonical scalar encoding | 32 |
+| `Scalar::HASH_TO_SCALAR_BYTES` | hash bytes reduced into one scalar | 32 |
+| `Scalar::FromUniformBytes(Span<const uint8_t>)` | reduce a big-endian byte string of any length mod r (wide reduction) | `blst_scalar_from_be_bytes` |
+| `Scalar(const uint256&)` | 32-byte big-endian reduction (used by `HashToScalar` when the width is 32) | |
+| `Point::GetHashWithSalt(salt)` | must return `blsct::HashToScalar<Scalar>(digest)` | |
+| `Scalar(msg, index)` | set-membership H1..H4; a wide-r backend must reduce at least `HASH_TO_SCALAR_BYTES` of hash output | SHA-256, 32 bytes, little-endian |
+
+Hash-to-scalar in generic code goes through `blsct::HashToScalar<Scalar>()`
+([hash_to_scalar.h](hash_to_scalar.h)), including the `GEN_FIAT_SHAMIR_VAR`
+transcript macro. With `HASH_TO_SCALAR_BYTES == 32` it is exactly the
+historical `Scalar(hw.GetHash())`; a wider backend gets the digest expanded to
+`HASH_TO_SCALAR_BYTES` and reduced with `FromUniformBytes`. The generator
+salt (`Traits::GENERATOR_SALT`) seeds `GeneratorDeriver` for the range-proof
+and set-membership generators, so a second curve never shares derivation
+inputs with BLS12-381.
+
+Not yet backend-generic (BLS12-381-only code that a second curve has to
+reimplement rather than re-instantiate): the BLS signature layer
+(`blsct::Signature`, `PublicKey::Verify`, `PublicKeys` aggregation, which call
+blst's G2 / pairing API directly), EIP-2333 key derivation
+(`eip_2333/bls12_381_keygen`), `FixedBaseWindow` (blst wbits tables), and the
+non-templated wallet / PoS code that names `BlstG1Point` / `BlstScalar`
+directly.

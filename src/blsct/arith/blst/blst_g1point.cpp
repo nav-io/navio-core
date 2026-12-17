@@ -4,6 +4,7 @@
 
 #include <blsct/arith/blst/blst_g1point.h>
 #include <blsct/arith/blst/blst_strconv.h>
+#include <blsct/arith/hash_to_scalar.h>
 #include <streams.h>
 #include <support/cleanse.h>
 #include <util/strencodings.h>
@@ -25,13 +26,14 @@ thread_local int g_blst_g1_legacy_decode_depth = 0;
 blst_fp FpFromBigEndianMod(const uint8_t* be, size_t n)
 {
     blst_fp acc{};
-    if (n <= 48) {
+    constexpr size_t FP_SIZE{BlstG1Point::FP_SIZE};
+    if (n <= FP_SIZE) {
         // Fast path: value < 2^384. blst_fp_from_bendian requires the input
         // to be < p; a 48-byte value may not be, so only take it for <= 47
         // bytes (< 2^376 < p) and fall through otherwise.
-        if (n <= 47) {
-            uint8_t buf[48] = {0};
-            std::memcpy(buf + (48 - n), be, n);
+        if (n <= FP_SIZE - 1) {
+            uint8_t buf[FP_SIZE] = {0};
+            std::memcpy(buf + (FP_SIZE - n), be, n);
             blst_fp_from_bendian(&acc, buf);
             return acc;
         }
@@ -150,7 +152,7 @@ BlstG1Point BlstG1Point::MapToPoint(const std::vector<uint8_t>& vec, const Endia
     if (vec.size() == 0) {
         throw std::runtime_error(std::string(__func__) + ": Cannot map empty input vector to a point");
     }
-    if (vec.size() > 48 * 2) {
+    if (vec.size() > FP_SIZE * 2) {
         throw std::runtime_error(std::string(__func__) + ": Size of vector must be smaller or equal to the size of Fp * 2");
     }
     blst_fp u{};
@@ -173,7 +175,7 @@ BlstG1Point BlstG1Point::HashAndMap(const std::vector<uint8_t>& vec)
 {
     BlstG1Point ret;
     blst_hash_to_g1(&ret.m_point, vec.data(), vec.size(),
-                    reinterpret_cast<const byte*>(HASH_TO_G1_DST), std::strlen(HASH_TO_G1_DST),
+                    reinterpret_cast<const byte*>(HASH_TO_G1_DST.data()), HASH_TO_G1_DST.size(),
                     nullptr, 0);
     return ret;
 }
@@ -270,10 +272,10 @@ std::string BlstG1Point::GetString(const uint8_t& radix) const
     if (IsZero()) return "0";
     blst_p1_affine aff{};
     blst_p1_to_affine(&aff, &m_point);
-    uint8_t x[48], y[48];
+    uint8_t x[FP_SIZE], y[FP_SIZE];
     blst_bendian_from_fp(x, &aff.x);
     blst_bendian_from_fp(y, &aff.y);
-    return "1 " + blst_arith::BytesToRadixString(x, 48, radix) + " " + blst_arith::BytesToRadixString(y, 48, radix);
+    return "1 " + blst_arith::BytesToRadixString(x, FP_SIZE, radix) + " " + blst_arith::BytesToRadixString(y, FP_SIZE, radix);
 }
 
 void BlstG1Point::SetString(const std::string& hex)
@@ -289,8 +291,8 @@ void BlstG1Point::SetString(const std::string& hex)
     if (flag != "1" || xs.empty() || ys.empty()) {
         throw std::runtime_error(std::string(__func__) + ": blst_p1 setStr failed");
     }
-    auto xb = blst_arith::RadixStringToBytes(xs, 16, 48);
-    auto yb = blst_arith::RadixStringToBytes(ys, 16, 48);
+    auto xb = blst_arith::RadixStringToBytes(xs, 16, FP_SIZE);
+    auto yb = blst_arith::RadixStringToBytes(ys, 16, FP_SIZE);
     blst_p1_affine aff{};
     blst_fp_from_bendian(&aff.x, xb.data());
     blst_fp_from_bendian(&aff.y, yb.data());
@@ -367,7 +369,7 @@ BlstG1Point::Scalar BlstG1Point::GetHashWithSalt(const uint64_t salt) const
     hasher.write(MakeByteSpan(vch));
     hasher << salt;
     uint256 hash{hasher.GetHash()};
-    BlstScalar ret(hash);
+    BlstScalar ret = blsct::HashToScalar<BlstScalar>(hash);
     memory_cleanse(vch.data(), vch.size());
     memory_cleanse(&hasher, sizeof(hasher));
     memory_cleanse(hash.data(), hash.size());
