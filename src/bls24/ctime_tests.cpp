@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -56,6 +57,10 @@
 #define CT_RUNNING() 0
 #define CT_TOOL "none"
 #endif
+
+// navio_util references the translation hook that executables define; this
+// binary has nothing to translate (needed to link on Linux).
+const std::function<std::string(const char*)> G_TRANSLATION_FUN{nullptr};
 
 using namespace bls24;
 
