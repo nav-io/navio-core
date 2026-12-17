@@ -5,11 +5,13 @@
 #define BOOST_UNIT_TEST
 
 #include <blst.h>
+#include <blsct/arith/bls24/curve_signature.h>
 #include <blsct/common.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
 #include <blsct/public_keys.h>
 #include <boost/test/unit_test.hpp>
+#include <test/blsct/arith_backends.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 
@@ -162,6 +164,70 @@ BOOST_AUTO_TEST_CASE(test_verify_batch_bad_inputs)
         };
         BOOST_CHECK_THROW(pks.VerifyBatch(msgs, sig), std::runtime_error);
     }
+}
+
+// The curve-parametrised signature path (CurveSignature<T>): the BLSCT
+// scheme -- min-pk BLS, message augmentation, core sign for balance/fee --
+// on each backend. CurveSignature<Blst> is the consensus classes; the Bls24
+// side runs on bls24::sig and is test-only until the fork.
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_curve_signature_scheme, T, ArithBackends)
+{
+    using Sig = CurveSignature<T>;
+    using Scalar = typename T::Scalar;
+    using Message = typename Sig::Message;
+
+    const Scalar sk1(int64_t{123456789});
+    const Scalar sk2 = Scalar::Rand();
+    const auto pk1 = Sig::SkToPk(sk1);
+    const auto pk2 = Sig::SkToPk(sk2);
+
+    // The public key is sk * G1 in the backend's own encoding.
+    BOOST_CHECK((typename T::Point(std::vector<uint8_t>(pk1.begin(), pk1.end())) == T::Point::GetBasePoint() * sk1));
+
+    const Message msg{'n', 'a', 'v', 'i', 'o'};
+    const Message other{'n', 'a', 'v', 'i', 'O'};
+
+    // Message augmentation.
+    const auto sig1 = Sig::Sign(sk1, msg);
+    BOOST_CHECK(Sig::Verify(pk1, msg, sig1));
+    BOOST_CHECK(!Sig::Verify(pk1, other, sig1));
+    BOOST_CHECK(!Sig::Verify(pk2, msg, sig1));
+    // An augmented signature is not a core signature on the bare message.
+    BOOST_CHECK(!Sig::CoreVerify(pk1, msg, sig1));
+
+    // Core (basic) scheme, as for the balance and fee signatures.
+    const Message balance(Common::BLSCTBALANCE.begin(), Common::BLSCTBALANCE.end());
+    const auto core = Sig::CoreSign(sk1, balance);
+    BOOST_CHECK(Sig::CoreVerify(pk1, balance, core));
+    BOOST_CHECK(!Sig::CoreVerify(pk2, balance, core));
+
+    // A flipped bit anywhere in the signature fails (decode or equation).
+    auto bad = sig1;
+    bad[bad.size() - 1] ^= 1;
+    BOOST_CHECK(!Sig::Verify(pk1, msg, bad));
+
+    // Aggregation over distinct signers and messages.
+    const auto sig2 = Sig::Sign(sk2, other);
+    const std::vector<typename Sig::Signature> sigs{sig1, sig2};
+    const auto agg = Sig::Aggregate(sigs);
+    BOOST_REQUIRE(agg.has_value());
+    const std::vector<typename Sig::PublicKey> pks{pk1, pk2};
+    BOOST_CHECK(Sig::AggregateVerify(pks, {msg, other}, *agg));
+    BOOST_CHECK(!Sig::AggregateVerify(pks, {other, msg}, *agg));
+    BOOST_CHECK(!Sig::AggregateVerify(pks, {msg, other}, sig1));
+}
+
+// CurveSignature<Blst> is a thin wrapper: its bytes are the consensus
+// classes' bytes.
+BOOST_AUTO_TEST_CASE(test_curve_signature_blst_matches_consensus_classes)
+{
+    const BlstScalar sk(int64_t{42});
+    const blsct::PrivateKey priv(sk);
+    const PublicKey::Message msg{1, 2, 3};
+    const auto pk = CurveSignature<Blst>::SkToPk(sk);
+    BOOST_CHECK(std::vector<uint8_t>(pk.begin(), pk.end()) == priv.GetPublicKey().GetVch());
+    const auto sig = CurveSignature<Blst>::Sign(sk, msg);
+    BOOST_CHECK(std::vector<uint8_t>(sig.begin(), sig.end()) == priv.Sign(msg).GetVch());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

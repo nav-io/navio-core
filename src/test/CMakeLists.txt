@@ -210,6 +210,7 @@ target_link_libraries(test_navio
   navio_cli
   navio_node
   navio_consensus
+  blsct_bls24
   bls24
   bls24_portable
   # navio_blsct_core/wallet are pulled in transitively via navio_node ->
