@@ -253,6 +253,7 @@ struct Fp24 {
     Fp24 mul_line(const Fp4& l00, const Fp4& l01, const Fp4& l11) const;
 
     bool is_one() const { return *this == one(); }
+    bool is_zero() const { return *this == zero(); }
     bool operator==(const Fp24& b) const { return unsigned(c0 == b.c0) & unsigned(c1 == b.c1) & unsigned(c2 == b.c2); }
     bool operator!=(const Fp24& b) const { return !(*this == b); }
     void cmov(const Fp24& b, bool f)

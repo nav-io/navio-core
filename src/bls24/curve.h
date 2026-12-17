@@ -16,8 +16,10 @@
 // order 2, and E(Fp) has full 2-torsion (x^3 + 1 = 0 has three roots in Fp).
 // The exceptional pairs are those with P - Q of order 2; then the output is
 // (0 : 0 : 0), which absorbs every later operation. That cannot happen inside
-// G1 (odd prime order) and E'(Fp4) has odd order, so only untrusted points of
-// E(Fp) can reach it. Such a "degenerate" triple is never equal to anything,
+// G1 (odd prime order) and E'(Fp4) has odd order, so only points of E(Fp)
+// with a 2-torsion component can reach it -- including O + T itself, i.e.
+// any scalar multiplication of such a point that starts from the identity.
+// g1_clear_cofactor doubles first for that reason. Such a "degenerate" triple is never equal to anything,
 // is not infinity and is not on the curve, so subgroup checks and equality
 // tests fail closed.
 //
@@ -32,6 +34,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -98,15 +101,18 @@ struct Point {
     //! sequence are independent of k and P. Wrong for points outside the
     //! subgroup -- use mul_generic for those.
     Point mul(const Fr& k) const;
-    //! [k]P for a secret scalar and any curve point: fixed 4-bit window,
-    //! constant-time table lookup, complete additions. Slower; kept for
-    //! points of unknown order and as a cross-check of mul.
+    //! [k]P for a secret scalar and any point of odd order (on G1 that
+    //! excludes points with a 2-torsion component: the complete formulas
+    //! fail on O + T for T of order 2 and return the degenerate triple).
+    //! Fixed 4-bit window, constant-time table lookup, complete additions.
+    //! Slower; kept for points outside the subgroup and as a cross-check.
     Point mul_generic(const Fr& k) const;
     //! [k]P for a public scalar and P in the prime-order subgroup (G1/G2):
     //! GLV (2-dim, phi) on G1, GLS (8-dim, psi) on G2. Wrong for points
     //! outside the subgroup -- use mul_limbs_vartime for those.
     Point mul_vartime(const Fr& k) const;
-    //! [k]P for a public little-endian multi-limb integer.
+    //! [k]P for a public little-endian multi-limb integer; P of odd order
+    //! (same caveat as mul_generic).
     Point mul_limbs_vartime(const uint64_t* k, size_t nlimbs) const;
     //! [k]P for a public 64-bit integer.
     Point mul_u64_vartime(uint64_t k) const { return mul_limbs_vartime(&k, 1); }
@@ -138,8 +144,11 @@ bool g2_in_subgroup_vartime(const G2& Q);
 bool g1_in_subgroup_reference_vartime(const G1& P);
 bool g2_in_subgroup_reference_vartime(const G2& Q);
 
-//! [1 - z] P: maps E(Fp) onto G1.
+//! [1 - z] P: maps E(Fp) onto G1. Computed as [(1 - z)/2](2P) so that
+//! points with a 2-torsion component are handled (see curve.cpp).
 G1 g1_clear_cofactor(const G1& P);
+//! [(1 - z)/2] P for P of odd order (e.g. P = 2Q); used by hash_to_g1.
+G1 g1_mul_heff_half_vartime(const G1& P);
 //! Budroni-Pintore style cofactor clearing for BLS24 (as in MIRACL core):
 //! [z^4 - z^3 - 1] Q + psi([z^3 - z^2] Q) + psi^2([z^2 - z] Q)
 //!   + psi^3([z - 1] Q) + psi^4([2] Q). Maps E'(Fp4) onto G2.
@@ -154,8 +163,11 @@ void g2_gls_digits(const Fr& k, std::array<uint64_t, 8>& d);
 // ---- multi-scalar multiplication (public data) -------------------------------
 
 //! sum [k_i] P_i, Pippenger bucket method (Straus-like for small n).
-G1 g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars);
-G2 g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
+//! std::nullopt if the spans differ in length. Points must be in the
+//! prime-order subgroup: for n < 8 each term uses mul_vartime (GLV/GLS),
+//! which is only correct there.
+std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars);
+std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
 
 // ---- serialization ------------------------------------------------------------
 //
@@ -173,8 +185,9 @@ G2 g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
 // coefficient compared as an integer in [0, p).
 //
 // Decoding is strict: C must be set; I must come with all-zero remaining bits
-// and S clear; every coordinate must be < p; x must be on the curve and the
-// point in the prime-order subgroup.
+// and S clear; every coordinate must be < p; x must be on the curve; S must
+// be clear when y = 0 (one encoding per point, even without the subgroup
+// check); and the point must be in the prime-order subgroup.
 
 //! Why a decoding failed; strings match src/test/data/bls24_kat_h2c.json.
 enum class DecodeError {
@@ -185,15 +198,17 @@ enum class DecodeError {
     NON_CANONICAL_COORDINATE,
     NOT_ON_CURVE,
     NOT_IN_SUBGROUP,
+    NON_CANONICAL_SIGN, //!< S set for y = 0 (only on E(Fp), points of order 2)
 };
 const char* decode_error_string(DecodeError e);
 
-void g1_compress(uint8_t out[64], const G1& P);
+//! Compressed encoding; false (out untouched) for a degenerate triple.
+[[nodiscard]] bool g1_compress(uint8_t out[64], const G1& P);
 //! Strict decoding (see above); `check_subgroup` = false skips only the
 //! subgroup check, for callers that batch it.
 DecodeError g1_decode(G1& out, std::span<const uint8_t> in, bool check_subgroup = true);
 bool g1_decompress(G1& out, const uint8_t in[64]);
-void g2_compress(uint8_t out[256], const G2& Q);
+[[nodiscard]] bool g2_compress(uint8_t out[256], const G2& Q);
 DecodeError g2_decode(G2& out, std::span<const uint8_t> in, bool check_subgroup = true);
 bool g2_decompress(G2& out, const uint8_t in[256]);
 

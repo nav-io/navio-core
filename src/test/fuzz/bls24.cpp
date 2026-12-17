@@ -121,7 +121,7 @@ FUZZ_TARGET(bls24_g1_decode)
         Assert(!P.is_degenerate() && P.is_on_curve());
         Assert(g1_in_subgroup_reference_vartime(P));
         uint8_t out[64];
-        g1_compress(out, P);
+        Assert(g1_compress(out, P));
         Assert(std::equal(out, out + 64, in.begin()));
     } else if (e == DecodeError::NOT_IN_SUBGROUP) {
         Assert(en == DecodeError::OK && Pn.is_on_curve());
@@ -154,7 +154,7 @@ FUZZ_TARGET(bls24_g2_decode)
         Assert(!Q.is_degenerate() && Q.is_on_curve());
         Assert(g2_in_subgroup_reference_vartime(Q));
         uint8_t out[256];
-        g2_compress(out, Q);
+        Assert(g2_compress(out, Q));
         Assert(std::equal(out, out + 256, in.begin()));
     } else if (e == DecodeError::NOT_IN_SUBGROUP) {
         Assert(en == DecodeError::OK && Qn.is_on_curve());
@@ -186,22 +186,33 @@ FUZZ_TARGET(bls24_scalar_mul)
 FUZZ_TARGET(bls24_hash_to_curve)
 {
     FuzzedDataProvider fdp{buffer.data(), buffer.size()};
-    // DST must be non-empty (RFC 9380); longer than 255 bytes is hashed.
-    auto dst = fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(1, 300));
-    if (dst.empty()) dst.push_back(0);
+    // DST may be empty (must be rejected, RFC 9380 section 3.1) or longer
+    // than 255 bytes (hashed).
+    const auto dst = fdp.ConsumeBytes<uint8_t>(fdp.ConsumeIntegralInRange<size_t>(0, 300));
     const auto msg = ConsumeRandomLengthByteVector<uint8_t>(fdp, 512);
-    const G1 P = hash_to_g1(msg, dst);
-    Assert(P.is_on_curve() && g1_in_subgroup_vartime(P));
-    const G1 Pe = encode_to_g1(msg, dst);
-    Assert(Pe.is_on_curve() && g1_in_subgroup_vartime(Pe));
-    // the maps themselves on arbitrary field elements (including the
-    // exceptional inputs of SvdW, e.g. 0)
-    const G1 M = map_to_curve_g1(ConsumeField<Fp>(fdp));
+    const auto P = hash_to_g1(msg, dst);
+    Assert(P.has_value() == !dst.empty());
+    if (P) Assert(P->is_on_curve() && g1_in_subgroup_vartime(*P));
+    const auto Pe = encode_to_g1(msg, dst);
+    if (Pe) Assert(Pe->is_on_curve() && g1_in_subgroup_vartime(*Pe));
+    // the maps themselves on arbitrary field elements, including the
+    // exceptional SvdW input 0, whose image (-1, 0) has order 2; clearing
+    // the cofactor of any map output must give a valid G1 element
+    const Fp u = fdp.ConsumeBool() ? Fp::zero() : ConsumeField<Fp>(fdp);
+    const G1 M = map_to_curve_g1(u);
     Assert(M.is_on_curve() && !M.is_infinity());
+    const G1 C = g1_clear_cofactor(M);
+    Assert(!C.is_degenerate() && C.is_on_curve() && g1_in_subgroup_vartime(C));
+    uint8_t enc[64];
+    Assert(g1_compress(enc, C));
     if (fdp.ConsumeBool()) {
-        const G2 Q = hash_to_g2(msg, dst);
-        Assert(Q.is_on_curve() && g2_in_subgroup_vartime(Q));
-        const G2 N = map_to_curve_g2(ConsumeFp4(fdp));
+        const auto Q = hash_to_g2(msg, dst);
+        Assert(Q.has_value() == !dst.empty());
+        if (Q) Assert(Q->is_on_curve() && g2_in_subgroup_vartime(*Q));
+        const Fp4 u4 = fdp.ConsumeBool() ? Fp4::zero() : ConsumeFp4(fdp);
+        const G2 N = map_to_curve_g2(u4);
         Assert(N.is_on_curve() && !N.is_infinity());
+        const G2 CN = g2_clear_cofactor(N);
+        Assert(!CN.is_degenerate() && g2_in_subgroup_vartime(CN));
     }
 }

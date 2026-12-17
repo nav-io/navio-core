@@ -94,12 +94,17 @@ Fp24 miller_loop(std::span<const G1> Ps, std::span<const G2> Qs)
         G2Proj T;
     };
     std::vector<Pair> pairs;
-    const size_t n = std::min(Ps.size(), Qs.size());
+    // Fail closed: mismatched lengths, degenerate triples (0 : 0 : 0) and
+    // off-curve inputs give 0, which no final exponentiation maps to 1.
+    if (Ps.size() != Qs.size()) return Fp24::zero();
+    const size_t n = Ps.size();
     pairs.reserve(n);
     for (size_t i = 0; i < n; ++i) {
+        if (!Ps[i].is_on_curve() || !Qs[i].is_on_curve()) return Fp24::zero();
+        if (Ps[i].is_infinity() || Qs[i].is_infinity()) continue;
         Fp xp, yp;
         Fp4 qx, qy;
-        if (!Ps[i].to_affine(xp, yp) || !Qs[i].to_affine(qx, qy)) continue;
+        if (!Ps[i].to_affine(xp, yp) || !Qs[i].to_affine(qx, qy)) return Fp24::zero();
         Pair pr;
         pr.xp = xp;
         pr.yp = yp;

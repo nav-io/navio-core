@@ -691,26 +691,30 @@ L_BYTES = 88  # ceil((ceil(log2 p) + k) / 8) with k = 192
 assert L_BYTES == -(-(509 + 192) // 8)
 
 
-def expand_message_xmd(msg, dst, len_in_bytes):
-    b_in_bytes, s_in_bytes = 32, 64
+def expand_message_xmd(msg, dst, len_in_bytes, h=hashlib.sha512):
+    """RFC 9380 section 5.3.1. The suites use SHA-512: section 5.3.1 needs
+    b_in_bytes >= 2k / 8, and k = 192 for BLS24-509, so SHA-256 (b = 256)
+    is too short. h=hashlib.sha256 is kept only to cross-check RELIC's
+    ep_map_dst, which is built on SHA-256."""
+    b_in_bytes, s_in_bytes = h().digest_size, h().block_size
     ell = -(-len_in_bytes // b_in_bytes)
-    assert ell <= 255 and len_in_bytes <= 65535 and len(dst) <= 255
+    assert ell <= 255 and len_in_bytes <= 65535 and 0 < len(dst) <= 255
     dst_prime = dst + bytes([len(dst)])
     z_pad = bytes(s_in_bytes)
     l_i_b_str = len_in_bytes.to_bytes(2, "big")
     msg_prime = z_pad + msg + l_i_b_str + b"\x00" + dst_prime
-    b0 = hashlib.sha256(msg_prime).digest()
-    b1 = hashlib.sha256(b0 + b"\x01" + dst_prime).digest()
+    b0 = h(msg_prime).digest()
+    b1 = h(b0 + b"\x01" + dst_prime).digest()
     out = [b1]
     for i in range(2, ell + 1):
         prev = bytes(x ^ y for x, y in zip(b0, out[-1]))
-        out.append(hashlib.sha256(prev + bytes([i]) + dst_prime).digest())
+        out.append(h(prev + bytes([i]) + dst_prime).digest())
     return b"".join(out)[:len_in_bytes]
 
 
-def hash_to_field(msg, count, dst, m):
+def hash_to_field(msg, count, dst, m, h=hashlib.sha512):
     """Elements of Fp^m as coefficient lists in the basis (1, i, s, i s)."""
-    uniform = expand_message_xmd(msg, dst, count * m * L_BYTES)
+    uniform = expand_message_xmd(msg, dst, count * m * L_BYTES, h)
     out = []
     for i in range(count):
         e = []
@@ -818,9 +822,9 @@ def maps():
     return MAP_G1, MAP_G2
 
 
-def hash_to_g1(msg, dst, svdw=None):
+def hash_to_g1(msg, dst, svdw=None, h=hashlib.sha512):
     m = svdw or maps()[0]
-    u = [MAP_FP.from_coeffs(c) for c in hash_to_field(msg, 2, dst, 1)]
+    u = [MAP_FP.from_coeffs(c) for c in hash_to_field(msg, 2, dst, 1, h)]
     q0, q1 = m(u[0]), m(u[1])
     return clear_cofactor_g1(G1_CURVE.add(q0, q1)), u, q0, q1
 
@@ -1214,10 +1218,12 @@ def cross_check(rep, kat, e11):
     dst = rm["ep_map_dst_dst"].encode()
     m1, _ = maps()
     relic_z = unhx(c["g1_map_svdw_z"])
+    # RELIC's ep_map_dst hashes with SHA-256 (its MD_MAP), so this cross-check
+    # uses the SHA-256 expander; the suites of bls24_kat_h2c.json use SHA-512.
     rep.info(f"SvdW Z for G1: RFC 9380 H.1 gives {_small(m1.z)}, RELIC uses {_small(relic_z)}")
-    ok_rfc = sum(hash_to_g1(v["msg"].encode(), dst)[0] == g1_from_json(v["P"]) for v in rm["ep_map_dst"])
+    ok_rfc = sum(hash_to_g1(v["msg"].encode(), dst, h=hashlib.sha256)[0] == g1_from_json(v["P"]) for v in rm["ep_map_dst"])
     relic_map = SvdW(G1_CURVE, MAP_FP, z=relic_z)
-    ok_relz = sum(hash_to_g1(v["msg"].encode(), dst, relic_map)[0] == g1_from_json(v["P"]) for v in rm["ep_map_dst"])
+    ok_relz = sum(hash_to_g1(v["msg"].encode(), dst, relic_map, hashlib.sha256)[0] == g1_from_json(v["P"]) for v in rm["ep_map_dst"])
     n = len(rm["ep_map_dst"])
     if m1.z == relic_z:
         rep.check("RELIC ep_map_dst == RFC 9380 hash_to_G1", ok_rfc == n, f"{ok_rfc}/{n}")
@@ -1244,10 +1250,10 @@ def _find_power(base, target):
 # ---------------------------------------------------------------------------
 
 MSGS = ["", "abc", "abcdef0123456789", "q128_" + "q" * 128, "a512_" + "a" * 512]
-DSTS_G1 = ["QUUX-V01-CS02-with-BLS24509G1_XMD:SHA-256_SVDW_RO_",
-           "BLS_SIG_BLS24509G1_XMD:SHA-256_SVDW_RO_POP_"]
-DSTS_G2 = ["QUUX-V01-CS02-with-BLS24509G2_XMD:SHA-256_SVDW_RO_",
-           "BLS_SIG_BLS24509G2_XMD:SHA-256_SVDW_RO_POP_"]
+DSTS_G1 = ["QUUX-V01-CS02-with-BLS24509G1_XMD:SHA-512_SVDW_RO_",
+           "BLS_SIG_BLS24509G1_XMD:SHA-512_SVDW_RO_POP_"]
+DSTS_G2 = ["QUUX-V01-CS02-with-BLS24509G2_XMD:SHA-512_SVDW_RO_",
+           "BLS_SIG_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_"]
 
 
 def fe_json(x):
@@ -1401,7 +1407,7 @@ def main():
                 "g1": "affine {x, y}", "g2": "affine {x, y} over Fp4 on E': y^2 = x^3 + 1/s",
             },
             "suite": {
-                "expand_message": "expand_message_xmd(SHA-256), b_in_bytes = 32, s_in_bytes = 64",
+                "expand_message": "expand_message_xmd(SHA-512), b_in_bytes = 64, s_in_bytes = 128 (SHA-256 would violate RFC 9380 section 5.3.1, b_in_bytes >= 2k/8 with k = 192)",
                 "L": L_BYTES,
                 "L_note": "ceil((ceil(log2 p) + k) / 8) with k = 192",
                 "hash_to_field": "count = 2; G1: m = 1; G2: m = 4, element j of u_i is uniform[L*(j + i*m) : L*(j + 1 + i*m)] "
@@ -1411,8 +1417,8 @@ def main():
                 "svdw_z_g1": fe_json(m1.z), "svdw_z_g2": fe_json(m2.z),
                 "svdw_c3_g1": fe_json(m1.c3), "svdw_c3_g2": fe_json(m2.c3),
                 "z_note": "Z from RFC 9380 appendix H.1 (tries 1, -1, 2, -2, ... as elements of Fp). "
-                          "For G1 this is Z = 2, the same Z RELIC's ep_map_dst finds, and RELIC's ep_map_dst "
-                          "reproduces the G1 vectors here (checked by bls24_ref.py --relic).",
+                          "For G1 this is Z = 2, the same Z RELIC's ep_map_dst finds; RELIC's ep_map_dst (SHA-256) "
+                          "equals this hash_to_G1 with the SHA-256 expander (checked by bls24_ref.py --relic).",
                 "clear_cofactor_g1": "multiply by h_eff = 1 - z = " + hex(1 - Z),
                 "clear_cofactor_g2": "[z^3(z-1) - 1]P + [z^2(z-1)]psi(P) + [z(z-1)]psi^2(P) + [z-1]psi^3(P) + [2]psi^4(P), "
                                      "psi(x, y) = (x^p * s^((p-1)/3), y^p * s^((p-1)/2)); identical to RELIC ep4_mul_cof. "

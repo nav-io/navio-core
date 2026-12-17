@@ -31,6 +31,9 @@
 BLS24_NS_BEGIN
 
 //! prod_i f_{z, Q_i}(P_i); pairs with an infinite point contribute 1.
+//! Returns 0 (so that the pairing is 0 and pairing_check is false) if the
+//! spans differ in length or any input is off the curve or degenerate.
+//! Subgroup membership is the caller's responsibility (decode checks it).
 Fp24 miller_loop(std::span<const G1> P, std::span<const G2> Q);
 //! Final exponentiation, see above.
 Fp24 final_exponentiation(const Fp24& f);
@@ -43,7 +46,8 @@ bool pairing_check(std::span<const G1> P, std::span<const G2> Q);
 
 //! f^z for f in the cyclotomic subgroup (z < 0, so this conjugates).
 Fp24 gt_pow_z(const Fp24& f);
-//! f^k for f in the cyclotomic subgroup, public k.
+//! f^k for f in the cyclotomic subgroup (e.g. a pairing value), public k.
+//! Uses cyclotomic squaring, so other inputs give wrong results.
 Fp24 gt_pow_vartime(const Fp24& f, const Fr& k);
 //! True iff f is in GT = mu_r (checks f^r == 1; slow).
 bool gt_in_subgroup_vartime(const Fp24& f);
