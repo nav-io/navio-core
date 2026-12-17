@@ -377,6 +377,7 @@ BASE_SCRIPTS = [
     'blsct_setblsctseed.py',
     'blsct_spend_rpc_guards.py',
     'blsct_address_rpc.py',
+    'feature_blsct_curve_agility.py',
     'blsct_script_validation.py',
     'blsct_balance_proof.py',
     'blsct_pos_block_relay.py',
