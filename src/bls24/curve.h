@@ -91,9 +91,17 @@ struct Point {
     //! y^2 Z = X^3 + b Z^3 (true for infinity).
     bool is_on_curve() const;
 
-    //! [k]P for a secret scalar: fixed 4-bit window, constant-time table
-    //! lookup, complete additions. Time depends only on the scalar size.
+    //! [k]P for a secret scalar and P in the prime-order subgroup (G1/G2):
+    //! constant-time GLV on G1 (k = a + b z^4, joint 2-bit windows over
+    //! {P, -phi(P)}) and GLS on G2 (8 base-|z| digits, two 4-point joint
+    //! tables over (-psi)^i Q). Scalar split, table scans and the operation
+    //! sequence are independent of k and P. Wrong for points outside the
+    //! subgroup -- use mul_generic for those.
     Point mul(const Fr& k) const;
+    //! [k]P for a secret scalar and any curve point: fixed 4-bit window,
+    //! constant-time table lookup, complete additions. Slower; kept for
+    //! points of unknown order and as a cross-check of mul.
+    Point mul_generic(const Fr& k) const;
     //! [k]P for a public scalar and P in the prime-order subgroup (G1/G2):
     //! GLV (2-dim, phi) on G1, GLS (8-dim, psi) on G2. Wrong for points
     //! outside the subgroup -- use mul_limbs_vartime for those.
@@ -136,6 +144,12 @@ G1 g1_clear_cofactor(const G1& P);
 //! [z^4 - z^3 - 1] Q + psi([z^3 - z^2] Q) + psi^2([z^2 - z] Q)
 //!   + psi^3([z - 1] Q) + psi^4([2] Q). Maps E'(Fp4) onto G2.
 G2 g2_clear_cofactor(const G2& Q);
+
+//! Constant-time scalar splits used by mul (exposed for tests).
+//! k = a + b z^4 with 0 <= a < 2 z^4 < 2^206 and 0 <= b < 2^205.
+void g1_glv_split(const Fr& k, std::array<uint64_t, 4>& a, std::array<uint64_t, 4>& b);
+//! k = sum_{i<8} d_i |z|^i with 0 <= d_i < |z| < 2^52.
+void g2_gls_digits(const Fr& k, std::array<uint64_t, 8>& d);
 
 // ---- multi-scalar multiplication (public data) -------------------------------
 

@@ -17,13 +17,6 @@ Fp fpc(const params::Limbs<8>& c) { return Fp::from_mont(c); }
 Fp2 fp2c(const params::Limbs<8> (&c)[2]) { return {fpc(c[0]), fpc(c[1])}; }
 Fp4 fp4c(const params::Limbs<8> (&c)[4]) { return {{fpc(c[0]), fpc(c[1])}, {fpc(c[2]), fpc(c[3])}}; }
 
-//! 3/2 mod p, Montgomery form.
-const Fp& three_halves()
-{
-    static const Fp v = Fp::from_u64(3) * Fp::from_u64(2).inv();
-    return v;
-}
-
 //! Signed width-w NAF of a little-endian integer; digits are odd or zero,
 //! |d| < 2^(w-1). Output length bits + 1.
 std::vector<int8_t> wnaf(const uint64_t* k, size_t nlimbs, unsigned w)
@@ -168,6 +161,138 @@ static G2 endo_mul_vartime(const G2& Q, const Fr& k)
     return straus_vartime<G2Traits>(bases, nafs);
 }
 
+// ---- endomorphism-accelerated constant-time multiplication ---------------------
+//
+// Everything below runs in time independent of the scalar and the point: the
+// split uses only multiplications, additions and masks; bit positions and
+// loop bounds are public; table entries are selected by a full masked scan.
+
+namespace {
+
+template <size_t A, size_t B>
+std::array<uint64_t, A + B> mul_limbs(const std::array<uint64_t, A>& a, const std::array<uint64_t, B>& b)
+{
+    std::array<uint64_t, A + B> t{};
+    for (size_t i = 0; i < B; ++i) {
+        uint64_t c = 0;
+        for (size_t j = 0; j < A; ++j) t[i + j] = detail::WideDefault::mac(a[j], b[i], t[i + j], c);
+        t[i + A] = c;
+    }
+    return t;
+}
+
+template <class P>
+P lookup16(const P (&table)[16], unsigned idx)
+{
+    P sel = table[0];
+    for (unsigned i = 1; i < 16; ++i) sel.cmov(table[i], detail::value_barrier((uint64_t)(idx ^ i)) == 0);
+    return sel;
+}
+
+} // namespace
+
+void g1_glv_split(const Fr& k, std::array<uint64_t, 4>& a, std::array<uint64_t, 4>& b)
+{
+    // b = floor(k g / 2^448), g = floor(2^448 / z^4). Since k < 2^409,
+    // k/z^4 - 1 < b <= k/z^4, so a = k - b z^4 lies in [0, 2 z^4).
+    const std::array<uint64_t, 7> kc = k.to_canonical();
+    const auto t = mul_limbs(kc, params::kZ4Recip);
+    for (size_t i = 0; i < 4; ++i) b[i] = t[7 + i];
+    const auto bz = mul_limbs(b, params::kZ4); // <= k
+    uint64_t br = 0;
+    for (size_t i = 0; i < 4; ++i) a[i] = detail::sbb(kc[i], bz[i], br);
+    // the higher limbs of k - b z^4 are zero; nothing to propagate
+}
+
+void g2_gls_digits(const Fr& k, std::array<uint64_t, 8>& d)
+{
+    std::array<uint64_t, 7> n = k.to_canonical();
+    for (size_t i = 0; i < 7; ++i) {
+        // q = floor(n g / 2^448), g = floor(2^448 / |z|): floor(n/|z|) - 1 <= q
+        const auto t = mul_limbs(n, params::kZRecip);
+        std::array<uint64_t, 7> q;
+        for (size_t j = 0; j < 7; ++j) q[j] = t[7 + j];
+        const auto qz = mul_limbs(q, std::array<uint64_t, 1>{params::kZAbs});
+        // rem = n - q |z| < 2 |z| < 2^53: only the low limb survives
+        uint64_t br = 0;
+        uint64_t rem = detail::sbb(n[0], qz[0], br);
+        // one masked correction makes the digit exact
+        br = 0;
+        const uint64_t r2 = detail::sbb(rem, params::kZAbs, br);
+        const uint64_t ge = detail::value_barrier(br - 1); // all ones iff rem >= |z|
+        rem = (r2 & ge) | (rem & ~ge);
+        uint64_t c = ge & 1;
+        for (size_t j = 0; j < 7; ++j) q[j] = detail::adc(q[j], 0, c);
+        d[i] = rem;
+        n = q;
+    }
+    d[7] = n[0]; // k < r < |z|^8
+}
+
+namespace {
+
+//! G1: [k]P = [a]P + [b]([z^4]P) = [a]P + [b](-phi(P)); 103 joint 2-bit windows.
+G1 endo_mul_ct(const G1& P, const Fr& k)
+{
+    std::array<uint64_t, 4> a, b;
+    g1_glv_split(k, a, b);
+    G1 m0[4], m1[4];
+    m0[0] = G1::infinity();
+    m0[1] = P;
+    m0[2] = P.dbl();
+    m0[3] = m0[2] + P;
+    for (int i = 0; i < 4; ++i) m1[i] = -g1_endo(m0[i]);
+    G1 table[16]; // table[i + 4j] = [i]P + [j](-phi(P))
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            table[i + 4 * j] = (i == 0) ? m1[j] : (j == 0) ? m0[i] : m0[i] + m1[j];
+        }
+    }
+    constexpr int kWindows = 103; // 206 bits
+    G1 R = G1::infinity();
+    for (int w = kWindows - 1; w >= 0; --w) {
+        R = R.dbl().dbl();
+        const unsigned bit = 2 * (unsigned)w; // even: never straddles a limb
+        const unsigned idx = (unsigned)((a[bit / 64] >> (bit % 64)) & 3) |
+                             ((unsigned)((b[bit / 64] >> (bit % 64)) & 3) << 2);
+        R = R + lookup16(table, idx);
+    }
+    return R;
+}
+
+//! G2: [k]Q = sum_i [d_i] B_i with B_i = (-psi)^i Q. Two joint tables over
+//! {B_0..B_3} and {B_4..B_7} = psi^4 {B_0..B_3}; 52 single-bit columns.
+G2 endo_mul_ct(const G2& Q, const Fr& k)
+{
+    std::array<uint64_t, 8> d;
+    g2_gls_digits(k, d);
+    G2 base[4];
+    base[0] = Q;
+    for (int i = 1; i < 4; ++i) base[i] = -g2_psi(base[i - 1]);
+    G2 t0[16], t1[16];
+    t0[0] = G2::infinity();
+    for (unsigned e = 1; e < 16; ++e) {
+        const unsigned top = e >= 8 ? 3 : e >= 4 ? 2 : e >= 2 ? 1 : 0; // public
+        const unsigned rest = e & ~(1u << top);
+        t0[e] = rest ? t0[rest] + base[top] : base[top];
+    }
+    for (unsigned e = 0; e < 16; ++e) t1[e] = g2_psi(g2_psi(g2_psi(g2_psi(t0[e]))));
+    G2 R = G2::infinity();
+    for (int bit = 51; bit >= 0; --bit) {
+        R = R.dbl();
+        unsigned i0 = 0, i1 = 0;
+        for (unsigned j = 0; j < 4; ++j) {
+            i0 |= (unsigned)((d[j] >> bit) & 1) << j;
+            i1 |= (unsigned)((d[4 + j] >> bit) & 1) << j;
+        }
+        R = R + lookup16(t0, i0);
+        R = R + lookup16(t1, i1);
+    }
+    return R;
+}
+
+} // namespace
+
 // ---- traits ---------------------------------------------------------------------
 
 Fp G1Traits::b() { return Fp::one(); }
@@ -178,7 +303,7 @@ Fp4 G2Traits::mul_b3(const Fp4& a)
 {
     // 3b' = (3 / (1 + i)) v, so a * 3b' = 3 a1 + (3/2)(1 - i) a0 v.
     const Fp2 t{a.c0.c0 + a.c0.c1, a.c0.c1 - a.c0.c0}; // a0 (1 - i)
-    return {a.c1.dbl() + a.c1, t.mul_fp(three_halves())};
+    return {a.c1.dbl() + a.c1, t + Fp2{t.c0.half(), t.c1.half()}};
 }
 
 template <>
@@ -274,6 +399,12 @@ bool Point<T>::is_on_curve() const
 
 template <class T>
 Point<T> Point<T>::mul(const Fr& k) const
+{
+    return endo_mul_ct(*this, k);
+}
+
+template <class T>
+Point<T> Point<T>::mul_generic(const Fr& k) const
 {
     Point table[16];
     table[0] = infinity();

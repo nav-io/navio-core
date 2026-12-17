@@ -639,6 +639,84 @@ BOOST_AUTO_TEST_CASE(group_kats)
     }
 }
 
+BOOST_AUTO_TEST_CASE(lazy_reduction_edges)
+{
+    // Fp4 multiplication reduces lazily; hit its bounds with coefficients
+    // 0 and p - 1 in every combination and compare with the reduced formula.
+    const Fp m1 = -Fp::one();
+    for (unsigned ma = 0; ma < 16; ++ma) {
+        for (unsigned mb = 0; mb < 16; ++mb) {
+            auto mk = [&](unsigned m) {
+                auto c = [&](unsigned bit) { return (m >> bit) & 1 ? m1 : Fp::zero(); };
+                return Fp4{{c(0), c(1)}, {c(2), c(3)}};
+            };
+            const Fp4 a = mk(ma), b = mk(mb);
+            const Fp4 want{a.c0 * b.c0 + (a.c1 * b.c1).mul_xi(), a.c0 * b.c1 + a.c1 * b.c0};
+            BOOST_CHECK(a * b == want);
+        }
+    }
+    for (int i = 0; i < 64; ++i) {
+        const Fp x = rand_fp();
+        BOOST_CHECK(x.half().dbl() == x);
+    }
+    BOOST_CHECK(m1.half().dbl() == m1);
+    BOOST_CHECK(Fp::one().half().dbl() == Fp::one());
+}
+
+BOOST_AUTO_TEST_CASE(ct_endomorphism_mul)
+{
+    // The constant-time GLV/GLS multiplication against the generic
+    // fixed-window one, on edge scalars around r, the GLV lattice and the
+    // base-|z| digit boundaries, plus random ones.
+    const Fr zabs = Fr::from_u64(params::kZAbs);
+    const Fr z4 = zabs.sqr().sqr();
+    std::vector<Fr> ks = {Fr::zero(), Fr::one(), Fr::from_u64(2), -Fr::one(), -Fr::from_u64(2),
+                          z4, z4 - Fr::one(), z4 + Fr::one(), z4.dbl() - Fr::one(), z4.dbl(), -z4,
+                          z4.sqr(), z4.sqr() - Fr::one(), -z4.dbl() + Fr::one()};
+    Fr zi = Fr::one();
+    for (int i = 1; i <= 8; ++i) {
+        zi = zi * zabs;
+        ks.push_back(zi);
+        ks.push_back(zi - Fr::one());
+        ks.push_back(-zi);
+    }
+    for (int i = 0; i < 6; ++i) {
+        const Fr c = Fr::from_u64(rng()() >> 40);
+        ks.push_back(z4 * c);                       // lattice multiples (a = 0)
+        ks.push_back(z4 * c + z4 - Fr::one());      // a = z^4 - 1
+        ks.push_back(rand_fr());
+    }
+    const Big bz4 = Big::from_limbs(params::kZ4);
+    const Big bzabs = Big::from_u64(params::kZAbs);
+    Big two205 = Big::from_u64(1);
+    for (int i = 0; i < 205; ++i) two205 = add(two205, two205);
+    const G1 g1 = G1::generator().mul_generic(rand_fr());
+    const G2 g2 = G2::generator().mul_generic(rand_fr());
+    for (const Fr& k : ks) {
+        const Big bk = Big::from_limbs(k.to_canonical());
+        std::array<uint64_t, 4> a, b;
+        g1_glv_split(k, a, b);
+        const Big ba = Big::from_limbs(a), bb = Big::from_limbs(b);
+        BOOST_CHECK(add(ba, mul(bb, bz4)) == bk);
+        BOOST_CHECK(cmp(ba, add(bz4, bz4)) < 0);
+        BOOST_CHECK(cmp(bb, two205) < 0);
+        std::array<uint64_t, 8> d;
+        g2_gls_digits(k, d);
+        Big acc;
+        for (int i = 7; i >= 0; --i) {
+            BOOST_CHECK(d[i] < params::kZAbs);
+            acc = add(mul(acc, bzabs), Big::from_u64(d[i]));
+        }
+        BOOST_CHECK(acc == bk);
+        BOOST_CHECK(g1.mul(k) == g1.mul_generic(k));
+        BOOST_CHECK(g2.mul(k) == g2.mul_generic(k));
+        BOOST_CHECK(g1.mul(k) == g1.mul_vartime(k));
+        BOOST_CHECK(g2.mul(k) == g2.mul_vartime(k));
+    }
+    BOOST_CHECK(G1::infinity().mul(rand_fr()).is_infinity());
+    BOOST_CHECK(G2::infinity().mul(rand_fr()).is_infinity());
+}
+
 BOOST_AUTO_TEST_CASE(group_properties)
 {
     const G1 g1 = G1::generator();
