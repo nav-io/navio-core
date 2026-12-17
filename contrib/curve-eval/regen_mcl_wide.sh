@@ -33,3 +33,9 @@ grep -q "^#define MCL_FP_BIT_LLVM ${BITS}" src/llvm_proto.hpp
 # 2*MCL_BINT_MAX_BIT, so let the generic templates cover the widened range.
 sed -i.bak 's/SetOpt2<N, (N \* sizeof(Unit) \* 8 <= 512)>::set(op);/SetOpt2<N, (N * sizeof(Unit) * 8 <= MCL_BINT_MAX_BIT)>::set(op);/' src/fp.cpp
 grep -q "<= MCL_BINT_MAX_BIT)>::set(op);" src/fp.cpp
+# On x86-64 (non-Apple) mcl's CMake compiles the AVX-512 MSM kernel
+# (src/msm_avx.cpp) whatever the field width, but the kernel only has
+# parameters for 256- and 384-bit builds (msm_avx_para.h), and msm.hpp already
+# turns MSM off above that. Skip the object to match, or the wide build fails.
+sed -i.bak 's/^elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND NOT APPLE)$/elseif(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64" AND NOT APPLE AND (MCL_FP_BIT EQUAL 256 OR MCL_FP_BIT EQUAL 384))/' CMakeLists.txt
+grep -q 'AND NOT APPLE AND (MCL_FP_BIT EQUAL 256 OR MCL_FP_BIT EQUAL 384))' CMakeLists.txt
