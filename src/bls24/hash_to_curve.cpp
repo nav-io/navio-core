@@ -4,7 +4,7 @@
 
 #include <bls24/hash_to_curve.h>
 
-#include <crypto/sha256.h>
+#include <crypto/sha512.h>
 #include <util/check.h>
 
 #include <cstring>
@@ -57,25 +57,26 @@ void svdw(F& x_out, F& y_out, const F& u, const F& B, const F& Z, const F& c1, c
 
 } // namespace
 
-std::vector<uint8_t> expand_message_xmd(std::span<const uint8_t> msg, std::span<const uint8_t> dst_in, size_t len_in_bytes)
+std::optional<std::vector<uint8_t>> expand_message_xmd(std::span<const uint8_t> msg, std::span<const uint8_t> dst_in, size_t len_in_bytes)
 {
-    constexpr size_t b_in_bytes = CSHA256::OUTPUT_SIZE; // 32
-    constexpr size_t s_in_bytes = 64;
+    constexpr size_t b_in_bytes = CSHA512::OUTPUT_SIZE; // 64
+    constexpr size_t s_in_bytes = 128;                  // SHA-512 block size
+    if (dst_in.empty()) return std::nullopt;            // RFC 9380 section 3.1
+    const size_t ell = (len_in_bytes + b_in_bytes - 1) / b_in_bytes;
+    if (ell > 255 || len_in_bytes > 65535) return std::nullopt;
     std::vector<uint8_t> dst(dst_in.begin(), dst_in.end());
     if (dst.size() > 255) {
         static constexpr std::string_view kOversize = "H2C-OVERSIZE-DST-";
-        uint8_t h[32];
-        CSHA256().Write((const uint8_t*)kOversize.data(), kOversize.size()).Write(dst.data(), dst.size()).Finalize(h);
-        dst.assign(h, h + 32);
+        uint8_t h[b_in_bytes];
+        CSHA512().Write((const uint8_t*)kOversize.data(), kOversize.size()).Write(dst.data(), dst.size()).Finalize(h);
+        dst.assign(h, h + b_in_bytes);
     }
-    const size_t ell = (len_in_bytes + b_in_bytes - 1) / b_in_bytes;
-    Assert(ell <= 255 && len_in_bytes <= 65535);
     const uint8_t dst_len = (uint8_t)dst.size();
     const uint8_t z_pad[s_in_bytes] = {};
     const uint8_t l_i_b[2] = {(uint8_t)(len_in_bytes >> 8), (uint8_t)len_in_bytes};
-    uint8_t b0[32];
+    uint8_t b0[b_in_bytes];
     const uint8_t zero = 0;
-    CSHA256()
+    CSHA512()
         .Write(z_pad, s_in_bytes)
         .Write(msg.data(), msg.size())
         .Write(l_i_b, 2)
@@ -84,37 +85,39 @@ std::vector<uint8_t> expand_message_xmd(std::span<const uint8_t> msg, std::span<
         .Write(&dst_len, 1)
         .Finalize(b0);
     std::vector<uint8_t> out;
-    out.reserve(ell * 32);
-    uint8_t bi[32];
+    out.reserve(ell * b_in_bytes);
+    uint8_t bi[b_in_bytes];
     const uint8_t one = 1;
-    CSHA256().Write(b0, 32).Write(&one, 1).Write(dst.data(), dst.size()).Write(&dst_len, 1).Finalize(bi);
-    out.insert(out.end(), bi, bi + 32);
+    CSHA512().Write(b0, b_in_bytes).Write(&one, 1).Write(dst.data(), dst.size()).Write(&dst_len, 1).Finalize(bi);
+    out.insert(out.end(), bi, bi + b_in_bytes);
     for (size_t i = 2; i <= ell; ++i) {
-        uint8_t x[32];
-        for (int j = 0; j < 32; ++j) x[j] = b0[j] ^ bi[j];
+        uint8_t x[b_in_bytes];
+        for (size_t j = 0; j < b_in_bytes; ++j) x[j] = b0[j] ^ bi[j];
         const uint8_t idx = (uint8_t)i;
-        CSHA256().Write(x, 32).Write(&idx, 1).Write(dst.data(), dst.size()).Write(&dst_len, 1).Finalize(bi);
-        out.insert(out.end(), bi, bi + 32);
+        CSHA512().Write(x, b_in_bytes).Write(&idx, 1).Write(dst.data(), dst.size()).Write(&dst_len, 1).Finalize(bi);
+        out.insert(out.end(), bi, bi + b_in_bytes);
     }
     out.resize(len_in_bytes);
     return out;
 }
 
-std::vector<Fp> hash_to_field_fp(std::span<const uint8_t> msg, std::span<const uint8_t> dst, size_t count)
+std::optional<std::vector<Fp>> hash_to_field_fp(std::span<const uint8_t> msg, std::span<const uint8_t> dst, size_t count)
 {
     const auto bytes = expand_message_xmd(msg, dst, count * kHashToFieldL);
+    if (!bytes) return std::nullopt;
     std::vector<Fp> out(count);
-    for (size_t i = 0; i < count; ++i) out[i] = Fp::from_bytes_wide(bytes.data() + i * kHashToFieldL, kHashToFieldL);
+    for (size_t i = 0; i < count; ++i) out[i] = Fp::from_bytes_wide(bytes->data() + i * kHashToFieldL, kHashToFieldL);
     return out;
 }
 
-std::vector<Fp4> hash_to_field_fp4(std::span<const uint8_t> msg, std::span<const uint8_t> dst, size_t count)
+std::optional<std::vector<Fp4>> hash_to_field_fp4(std::span<const uint8_t> msg, std::span<const uint8_t> dst, size_t count)
 {
     const auto bytes = expand_message_xmd(msg, dst, count * 4 * kHashToFieldL);
+    if (!bytes) return std::nullopt;
     std::vector<Fp4> out(count);
     for (size_t i = 0; i < count; ++i) {
         for (unsigned j = 0; j < 4; ++j) {
-            out[i].coeff(j) = Fp::from_bytes_wide(bytes.data() + (4 * i + j) * kHashToFieldL, kHashToFieldL);
+            out[i].coeff(j) = Fp::from_bytes_wide(bytes->data() + (4 * i + j) * kHashToFieldL, kHashToFieldL);
         }
     }
     return out;
@@ -136,26 +139,36 @@ G2 map_to_curve_g2(const Fp4& u)
     return G2::from_affine(x, y);
 }
 
-G1 hash_to_g1(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
+std::optional<G1> hash_to_g1(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
 {
     const auto u = hash_to_field_fp(msg, dst, 2);
-    return g1_clear_cofactor(map_to_curve_g1(u[0]) + map_to_curve_g1(u[1]));
+    if (!u) return std::nullopt;
+    // Q0 and Q1 may have a 2-torsion component (map_to_curve_g1(0) is the
+    // order-2 point (-1, 0)), and the complete formulas fail on sums whose
+    // difference has order 2. Doubling first moves both into the odd-order
+    // part, where they don't; the scalar is unchanged: (1 - z) = 2 (1 - z)/2.
+    return g1_mul_heff_half_vartime(map_to_curve_g1((*u)[0]).dbl() + map_to_curve_g1((*u)[1]).dbl());
 }
 
-G2 hash_to_g2(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
+std::optional<G2> hash_to_g2(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
 {
     const auto u = hash_to_field_fp4(msg, dst, 2);
-    return g2_clear_cofactor(map_to_curve_g2(u[0]) + map_to_curve_g2(u[1]));
+    if (!u) return std::nullopt;
+    return g2_clear_cofactor(map_to_curve_g2((*u)[0]) + map_to_curve_g2((*u)[1]));
 }
 
-G1 encode_to_g1(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
+std::optional<G1> encode_to_g1(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
 {
-    return g1_clear_cofactor(map_to_curve_g1(hash_to_field_fp(msg, dst, 1)[0]));
+    const auto u = hash_to_field_fp(msg, dst, 1);
+    if (!u) return std::nullopt;
+    return g1_clear_cofactor(map_to_curve_g1((*u)[0]));
 }
 
-G2 encode_to_g2(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
+std::optional<G2> encode_to_g2(std::span<const uint8_t> msg, std::span<const uint8_t> dst)
 {
-    return g2_clear_cofactor(map_to_curve_g2(hash_to_field_fp4(msg, dst, 1)[0]));
+    const auto u = hash_to_field_fp4(msg, dst, 1);
+    if (!u) return std::nullopt;
+    return g2_clear_cofactor(map_to_curve_g2((*u)[0]));
 }
 
 BLS24_NS_END

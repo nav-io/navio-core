@@ -12,6 +12,7 @@
 #include <test/data/bls24_kat_relic.json.h>
 
 #include <bls24/bls24.h>
+#include <crypto/sha256.h>
 #include <util/strencodings.h>
 
 #include <univalue.h>
@@ -786,8 +787,8 @@ BOOST_AUTO_TEST_CASE(group_properties)
             want1 += ps.back().mul_vartime(ks.back());
             want2 += qs.back().mul_vartime(ks.back());
         }
-        BOOST_CHECK(g1_msm_vartime(ps, ks) == want1);
-        if (n <= 33) BOOST_CHECK(g2_msm_vartime(qs, ks) == want2);
+        BOOST_CHECK(*g1_msm_vartime(ps, ks) == want1);
+        if (n <= 33) BOOST_CHECK(*g2_msm_vartime(qs, ks) == want2);
     }
 }
 
@@ -843,6 +844,30 @@ BOOST_AUTO_TEST_CASE(pairing_properties)
 
 // ---- hash to curve -------------------------------------------------------------------
 
+namespace {
+//! expand_message_xmd with SHA-256, only to reproduce RELIC's ep_map_dst.
+std::vector<uint8_t> expand_message_xmd_sha256(std::span<const uint8_t> msg, std::span<const uint8_t> dst, size_t len)
+{
+    const size_t ell = (len + 31) / 32;
+    const uint8_t dl = (uint8_t)dst.size(), zero = 0, one = 1;
+    const uint8_t zpad[64] = {}, lib[2] = {(uint8_t)(len >> 8), (uint8_t)len};
+    uint8_t b0[32], bi[32];
+    CSHA256().Write(zpad, 64).Write(msg.data(), msg.size()).Write(lib, 2).Write(&zero, 1).Write(dst.data(), dst.size()).Write(&dl, 1).Finalize(b0);
+    CSHA256().Write(b0, 32).Write(&one, 1).Write(dst.data(), dst.size()).Write(&dl, 1).Finalize(bi);
+    std::vector<uint8_t> out(bi, bi + 32);
+    for (size_t i = 2; i <= ell; ++i) {
+        uint8_t x[32];
+        for (int j = 0; j < 32; ++j) x[j] = b0[j] ^ bi[j];
+        const uint8_t idx = (uint8_t)i;
+        CSHA256().Write(x, 32).Write(&idx, 1).Write(dst.data(), dst.size()).Write(&dl, 1).Finalize(bi);
+        out.insert(out.end(), bi, bi + 32);
+    }
+    out.resize(len);
+    return out;
+}
+} // namespace
+
+
 BOOST_AUTO_TEST_CASE(hash_to_curve_kats)
 {
     const UniValue& h = h2c_kat();
@@ -852,15 +877,15 @@ BOOST_AUTO_TEST_CASE(hash_to_curve_kats)
         const std::string dst = grp["dst"].get_str();
         for (const UniValue& v : grp["vectors"].getValues()) {
             const std::string msg = v["msg"].get_str();
-            const auto u = hash_to_field_fp(str_bytes(msg), str_bytes(dst), 2);
+            const auto u = *hash_to_field_fp(str_bytes(msg), str_bytes(dst), 2);
             BOOST_CHECK(u[0] == fp_hex(v["u"][0].get_str()));
             BOOST_CHECK(u[1] == fp_hex(v["u"][1].get_str()));
             BOOST_CHECK(map_to_curve_g1(u[0]) == g1_uv(v["Q0"]));
             BOOST_CHECK(map_to_curve_g1(u[1]) == g1_uv(v["Q1"]));
-            const G1 P = hash_to_g1(str_bytes(msg), str_bytes(dst));
+            const G1 P = *hash_to_g1(str_bytes(msg), str_bytes(dst));
             BOOST_CHECK(P == g1_uv(v["P"]));
             uint8_t enc[64];
-            g1_compress(enc, P);
+            BOOST_REQUIRE(g1_compress(enc, P));
             BOOST_CHECK_EQUAL(HexStr(enc), v["P_compressed"].get_str());
             ++n;
         }
@@ -869,32 +894,147 @@ BOOST_AUTO_TEST_CASE(hash_to_curve_kats)
         const std::string dst = grp["dst"].get_str();
         for (const UniValue& v : grp["vectors"].getValues()) {
             const std::string msg = v["msg"].get_str();
-            const auto u = hash_to_field_fp4(str_bytes(msg), str_bytes(dst), 2);
+            const auto u = *hash_to_field_fp4(str_bytes(msg), str_bytes(dst), 2);
             BOOST_CHECK(u[0] == fp4_uv(v["u"][0]));
             BOOST_CHECK(u[1] == fp4_uv(v["u"][1]));
             BOOST_CHECK(map_to_curve_g2(u[0]) == g2_uv(v["Q0"]));
             BOOST_CHECK(map_to_curve_g2(u[1]) == g2_uv(v["Q1"]));
-            const G2 P = hash_to_g2(str_bytes(msg), str_bytes(dst));
+            const G2 P = *hash_to_g2(str_bytes(msg), str_bytes(dst));
             BOOST_CHECK(P == g2_uv(v["P"]));
             uint8_t enc[256];
-            g2_compress(enc, P);
+            BOOST_REQUIRE(g2_compress(enc, P));
             BOOST_CHECK_EQUAL(HexStr(enc), v["P_compressed"].get_str());
             ++n;
         }
     }
     BOOST_CHECK(n >= 20);
-    // RELIC's ep_map_dst is the same hash to G1
+    // RELIC's ep_map_dst is the same hash to G1 except for the expander:
+    // RELIC uses SHA-256, the suites here SHA-512. With a SHA-256
+    // expand_message_xmd (test-only, below) the vectors must match.
     const UniValue& rm = relic_kat()["relic_map"];
     const std::string dst = rm["ep_map_dst_dst"].get_str();
     for (const UniValue& v : rm["ep_map_dst"].getValues()) {
-        BOOST_CHECK(hash_to_g1(str_bytes(v["msg"].get_str()), str_bytes(dst)) == g1_uv(v["P"]));
+        const auto bytes = expand_message_xmd_sha256(str_bytes(v["msg"].get_str()), str_bytes(dst), 2 * kHashToFieldL);
+        const Fp u0 = Fp::from_bytes_wide(bytes.data(), kHashToFieldL);
+        const Fp u1 = Fp::from_bytes_wide(bytes.data() + kHashToFieldL, kHashToFieldL);
+        const G1 P = g1_mul_heff_half_vartime(map_to_curve_g1(u0).dbl() + map_to_curve_g1(u1).dbl());
+        BOOST_CHECK(P == g1_uv(v["P"]));
     }
+    // expand_message_xmd(SHA-512): RFC 9380 appendix K.2 (msg "", 32 bytes)
+    // and two more lengths against contrib/curve-eval/bls24_ref.py.
+    const std::string xdst = "QUUX-V01-CS02-with-expander-SHA512-256";
+    BOOST_CHECK_EQUAL(HexStr(*expand_message_xmd(str_bytes(""), str_bytes(xdst), 0x20)),
+                      "6b9a7312411d92f921c6f68ca0b6380730a1a4d982c507211a90964c394179ba");
+    BOOST_CHECK_EQUAL(HexStr(*expand_message_xmd(str_bytes("abc"), str_bytes(xdst), 0x20)),
+                      "0da749f12fbe5483eb066a5f595055679b976e93abe9be6f0f6318bce7aca8dc");
+    BOOST_CHECK_EQUAL(HexStr(*expand_message_xmd(str_bytes(""), str_bytes(xdst), 0x80)),
+                      "41b037d1734a5f8df225dd8c7de38f851efdb45c372887be655212d07251b921b052b62eaed99b46f72f2ef4cc96bfaf2"
+                      "54ebbbec091e1a3b9e4fb5e5b619d2e0c5414800a1d882b62bb5cd1778f098b8eb6cb399d5d9d18f5d5842cf5d13d7eb0"
+                      "0a7cff859b605da678b318bd0e65ebff70bec88c753b159a805d2c89c55961");
     // outputs are in the subgroups; oversize DST path runs
     const std::string big_dst(300, 'D');
-    const G2 Q = hash_to_g2(str_bytes("x"), str_bytes(big_dst));
+    const G2 Q = *hash_to_g2(str_bytes("x"), str_bytes(big_dst));
     BOOST_CHECK(g2_in_subgroup_reference_vartime(Q) && !Q.is_infinity());
-    BOOST_CHECK(g1_in_subgroup_reference_vartime(encode_to_g1(str_bytes("x"), str_bytes(dst))));
-    BOOST_CHECK_EQUAL(expand_message_xmd(str_bytes("abc"), str_bytes(dst), 100).size(), 100U);
+    BOOST_CHECK(g1_in_subgroup_reference_vartime(*encode_to_g1(str_bytes("x"), str_bytes(dst))));
+    BOOST_CHECK_EQUAL(expand_message_xmd(str_bytes("abc"), str_bytes(dst), 100)->size(), 100U);
+    // failure cases return nullopt instead of aborting (regression)
+    BOOST_CHECK(!expand_message_xmd(str_bytes("abc"), str_bytes(""), 32));          // empty DST (RFC 9380 3.1)
+    BOOST_CHECK(!expand_message_xmd(str_bytes("abc"), str_bytes(dst), 255 * 64 + 1)); // ell > 255
+    BOOST_CHECK(expand_message_xmd(str_bytes("abc"), str_bytes(dst), 255 * 64));
+    BOOST_CHECK(!hash_to_g1(str_bytes("abc"), str_bytes("")));
+    BOOST_CHECK(!hash_to_g2(str_bytes("abc"), str_bytes("")));
+    BOOST_CHECK(!encode_to_g1(str_bytes("abc"), str_bytes("")));
+    BOOST_CHECK(!encode_to_g2(str_bytes("abc"), str_bytes("")));
+    BOOST_CHECK(!hash_to_field_fp(str_bytes("abc"), str_bytes(dst), 200)); // 200 * 88 > 255 * 64
+}
+
+BOOST_AUTO_TEST_CASE(two_torsion_regressions)
+{
+    // map_to_curve_g1(0) is the order-2 point (-1, 0) (SvdW exceptional
+    // input). Before the fix, clearing its cofactor started from O and hit
+    // O + T, which the complete formulas turn into (0 : 0 : 0), and
+    // compressing that aborted.
+    const G1 T = map_to_curve_g1(Fp::zero());
+    BOOST_CHECK(T == G1::from_affine(-Fp::one(), Fp::zero()));
+    BOOST_CHECK(T.dbl().is_infinity()); // doubling an order-2 point is fine
+    BOOST_CHECK(g1_clear_cofactor(T).is_infinity());
+    BOOST_CHECK(!g1_clear_cofactor(T).is_degenerate());
+    const Fp beta = Fp::from_mont(params::kBeta);
+    const G1 g = G1::generator().mul(Fr::from_u64(12345));
+    for (const Fp& x : {-Fp::one(), -beta, -beta.sqr()}) {
+        const G1 T2 = G1::from_affine(x, Fp::zero());
+        // [1 - z](g + T2) = [1 - z] g, since 1 - z is even
+        const G1 C = g1_clear_cofactor(g + T2);
+        BOOST_CHECK(!C.is_degenerate() && C == g.mul_u64_vartime(params::kG1HEff));
+        BOOST_CHECK(g1_in_subgroup_vartime(C));
+        // the generic paths are documented as odd-order only; they still fail
+        // closed (degenerate, unequal to everything) rather than lie
+        const G1 D = T2.mul_u64_vartime(3);
+        BOOST_CHECK(D.is_degenerate() && !(D == T2));
+        uint8_t enc[64];
+        BOOST_CHECK(!g1_compress(enc, D)); // error, not abort
+        // y = 0 has one encoding: S set is rejected even without subgroup check
+        BOOST_REQUIRE(g1_compress(enc, T2));
+        BOOST_CHECK_EQUAL(enc[0] & 0x20, 0);
+        G1 out;
+        BOOST_CHECK(g1_decode(out, enc, false) == DecodeError::OK && out == T2);
+        enc[0] |= 0x20;
+        BOOST_CHECK(g1_decode(out, enc, false) == DecodeError::NON_CANONICAL_SIGN);
+        BOOST_CHECK(g1_decode(out, enc, true) == DecodeError::NON_CANONICAL_SIGN);
+    }
+    // hash_to_g1 doubles before adding: identical u values (Q0 == Q1) and
+    // 2-torsion map outputs give valid results
+    const auto ok = hash_to_g1(str_bytes("abc"), str_bytes("D"));
+    BOOST_CHECK(ok && g1_in_subgroup_vartime(*ok));
+    // E'(Fp4) has odd order (h2 odd), so G2 has no analogous issue
+    const Big h2 = Big::from_hex(relic_kat()["constants"]["h2"].get_str());
+    BOOST_CHECK(!h2.d.empty() && (h2.d[0] & 1) == 1);
+}
+
+BOOST_AUTO_TEST_CASE(pairing_fails_closed)
+{
+    const G1 g1 = G1::generator();
+    const G2 g2 = G2::generator();
+    // degenerate (0 : 0 : 0) inputs must not be skipped like infinity
+    const G1 D = G1::from_affine(-Fp::one(), Fp::zero()) + G1::infinity();
+    BOOST_REQUIRE(D.is_degenerate());
+    BOOST_CHECK(pairing(D, g2).is_zero());
+    BOOST_CHECK(!pairing(D, g2).is_one());
+    {
+        const G1 Ps[2] = {D, -g1};
+        const G2 Qs[2] = {g2, G2::infinity()};
+        BOOST_CHECK(!pairing_check(Ps, Qs));
+        const G1 Ps2[2] = {g1, -g1};
+        const G2 Qs2[2] = {g2, g2};
+        BOOST_CHECK(pairing_check(Ps2, Qs2));
+    }
+    const G2 D2{Fp4::zero(), Fp4::zero(), Fp4::zero()};
+    BOOST_CHECK(!pairing(g1, D2).is_one());
+    // off-curve inputs
+    const G1 off = G1::from_affine(Fp::one(), Fp::one());
+    BOOST_CHECK(!off.is_on_curve() && pairing(off, g2).is_zero());
+    const G2 off2 = G2::from_affine(Fp4::one(), Fp4::one());
+    BOOST_CHECK(!off2.is_on_curve() && pairing(g1, off2).is_zero());
+    // infinity still contributes 1
+    BOOST_CHECK(pairing(G1::infinity(), g2).is_one());
+    BOOST_CHECK(pairing(g1, G2::infinity()).is_one());
+    // mismatched lengths fail instead of truncating
+    {
+        const G1 Ps[2] = {g1, -g1};
+        const G2 Qs[1] = {g2};
+        BOOST_CHECK(!pairing_check(Ps, Qs));
+        BOOST_CHECK(multi_pairing(Ps, Qs).is_zero());
+        const G1 Ps0[1] = {G1::infinity()};
+        const G2 Qs2[2] = {G2::infinity(), G2::infinity()};
+        BOOST_CHECK(!pairing_check(Ps0, Qs2));
+    }
+    // MSM likewise rejects mismatched lengths
+    const G1 pts[2] = {g1, g1};
+    const Fr ks[1] = {Fr::one()};
+    BOOST_CHECK(!g1_msm_vartime(pts, ks));
+    const G2 qpts[1] = {g2};
+    const Fr ks2[2] = {Fr::one(), Fr::one()};
+    BOOST_CHECK(!g2_msm_vartime(qpts, ks2));
 }
 
 // ---- serialization -------------------------------------------------------------------
@@ -908,7 +1048,7 @@ BOOST_AUTO_TEST_CASE(serialization_kats)
         BOOST_CHECK_MESSAGE(g1_decode(P, enc) == DecodeError::OK, v["name"].get_str());
         BOOST_CHECK(P == g1_uv(v["point"]));
         uint8_t out[64];
-        g1_compress(out, P);
+        BOOST_REQUIRE(g1_compress(out, P));
         BOOST_CHECK(std::equal(out, out + 64, enc.begin()));
     }
     for (const UniValue& v : pts["G1"]["invalid"].getValues()) {
@@ -922,7 +1062,7 @@ BOOST_AUTO_TEST_CASE(serialization_kats)
         BOOST_CHECK_MESSAGE(g2_decode(Q, enc) == DecodeError::OK, v["name"].get_str());
         BOOST_CHECK(Q == g2_uv(v["point"]));
         uint8_t out[256];
-        g2_compress(out, Q);
+        BOOST_REQUIRE(g2_compress(out, Q));
         BOOST_CHECK(std::equal(out, out + 256, enc.begin()));
     }
     for (const UniValue& v : pts["G2"]["invalid"].getValues()) {
@@ -938,16 +1078,16 @@ BOOST_AUTO_TEST_CASE(serialization_roundtrip)
         const G1 P = G1::generator().mul(rand_fr());
         const G2 Q = G2::generator().mul(rand_fr());
         uint8_t b1[64], b2[256];
-        g1_compress(b1, P);
-        g2_compress(b2, Q);
+        BOOST_REQUIRE(g1_compress(b1, P));
+        BOOST_REQUIRE(g2_compress(b2, Q));
         G1 P2;
         G2 Q2;
         BOOST_CHECK(g1_decompress(P2, b1) && P2 == P);
         BOOST_CHECK(g2_decompress(Q2, b2) && Q2 == Q);
         // the negation differs only in the sign bit
         uint8_t n1[64], n2[256];
-        g1_compress(n1, -P);
-        g2_compress(n2, -Q);
+        BOOST_REQUIRE(g1_compress(n1, -P));
+        BOOST_REQUIRE(g2_compress(n2, -Q));
         BOOST_CHECK_EQUAL(n1[0] ^ b1[0], 0x20);
         BOOST_CHECK_EQUAL(n2[0] ^ b2[0], 0x20);
         BOOST_CHECK(std::equal(n1 + 1, n1 + 64, b1 + 1));
@@ -957,16 +1097,16 @@ BOOST_AUTO_TEST_CASE(serialization_roundtrip)
         if (g1_decompress(P3, b1)) BOOST_CHECK(P3 != P);
         // twist points not in G2 are rejected by the subgroup check
         const G2 S = rand_twist_point();
-        g2_compress(b2, S);
+        BOOST_REQUIRE(g2_compress(b2, S));
         BOOST_CHECK(g2_decode(Q2, b2) == DecodeError::NOT_IN_SUBGROUP);
         BOOST_CHECK(g2_decode(Q2, b2, /*check_subgroup=*/false) == DecodeError::OK && Q2 == S);
     }
     uint8_t inf[64];
-    g1_compress(inf, G1::infinity());
+    BOOST_REQUIRE(g1_compress(inf, G1::infinity()));
     G1 I;
     BOOST_CHECK(inf[0] == 0xc0 && g1_decompress(I, inf) && I.is_infinity());
     uint8_t inf2[256];
-    g2_compress(inf2, G2::infinity());
+    BOOST_REQUIRE(g2_compress(inf2, G2::infinity()));
     G2 I2;
     BOOST_CHECK(inf2[0] == 0xc0 && g2_decompress(I2, inf2) && I2.is_infinity());
     inf2[255] = 1;
@@ -1005,7 +1145,7 @@ BOOST_AUTO_TEST_CASE(bls_signatures)
     {
         G2 S;
         BOOST_CHECK(g2_decompress(S, s1.data()));
-        const G2 H = hash_to_g2(str_bytes(m1), str_bytes(std::string(sig::kDstSign)));
+        const G2 H = *hash_to_g2(str_bytes(m1), str_bytes(std::string(sig::kDstSign)));
         BOOST_CHECK(S == H.mul(*sk1));
     }
 

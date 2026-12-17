@@ -499,7 +499,20 @@ bool g2_in_subgroup_reference_vartime(const G2& Q)
     return Q.mul_limbs_vartime(params::kR.data(), params::kR.size()).is_infinity();
 }
 
-G1 g1_clear_cofactor(const G1& P) { return P.mul_u64_vartime(params::kG1HEff); }
+G1 g1_mul_heff_half_vartime(const G1& P)
+{
+    static_assert(params::kG1HEff % 2 == 0);
+    return P.mul_u64_vartime(params::kG1HEff / 2);
+}
+
+G1 g1_clear_cofactor(const G1& P)
+{
+    // [(1 - z) / 2](2P): the 2-primary part of E(Fp) is exactly E[2], so 2P
+    // has odd order and the complete formulas inside the multiplication
+    // never meet a pair whose difference has order 2 (which they would for
+    // P with a 2-torsion component, starting from the identity).
+    return g1_mul_heff_half_vartime(P.dbl());
+}
 
 G2 g2_clear_cofactor(const G2& Q)
 {
@@ -519,10 +532,11 @@ G2 g2_clear_cofactor(const G2& Q)
 
 namespace {
 template <class T>
-Point<T> msm_impl(std::span<const Point<T>> pts, std::span<const Fr> sc)
+std::optional<Point<T>> msm_impl(std::span<const Point<T>> pts, std::span<const Fr> sc)
 {
     using P = Point<T>;
-    const size_t n = std::min(pts.size(), sc.size());
+    if (pts.size() != sc.size()) return std::nullopt;
+    const size_t n = pts.size();
     if (n == 0) return P::infinity();
     if (n < 8) {
         P acc = P::infinity();
@@ -563,23 +577,24 @@ Point<T> msm_impl(std::span<const Point<T>> pts, std::span<const Fr> sc)
 }
 } // namespace
 
-G1 g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars) { return msm_impl<G1Traits>(points, scalars); }
-G2 g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars) { return msm_impl<G2Traits>(points, scalars); }
+std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars) { return msm_impl<G1Traits>(points, scalars); }
+std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars) { return msm_impl<G2Traits>(points, scalars); }
 
 // ---- serialization ---------------------------------------------------------------------
 
-void g1_compress(uint8_t out[64], const G1& P)
+bool g1_compress(uint8_t out[64], const G1& P)
 {
-    Assert(!P.is_degenerate());
+    if (P.is_degenerate()) return false;
     Fp x, y;
     if (!P.to_affine(x, y)) {
         std::memset(out, 0, 64);
         out[0] = 0xc0;
-        return;
+        return true;
     }
     x.to_bytes(out);
     out[0] |= 0x80;
     if (fp_lex_largest(y)) out[0] |= 0x20;
+    return true;
 }
 
 DecodeError g1_decode(G1& out, std::span<const uint8_t> in, bool check_subgroup)
@@ -601,6 +616,8 @@ DecodeError g1_decode(G1& out, std::span<const uint8_t> in, bool check_subgroup)
     if (!x.from_bytes(buf)) return DecodeError::NON_CANONICAL_COORDINATE;
     Fp y;
     if (!fp_sqrt(y, x.sqr() * x + Fp::one())) return DecodeError::NOT_ON_CURVE;
+    // y = 0 has a single encoding (S clear): -0 = 0 is not "larger"
+    if (y.is_zero() && (flags & 0x20)) return DecodeError::NON_CANONICAL_SIGN;
     if (fp_lex_largest(y) != bool(flags & 0x20)) y = -y;
     const G1 P = G1::from_affine(x, y);
     if (check_subgroup && !g1_in_subgroup_vartime(P)) return DecodeError::NOT_IN_SUBGROUP;
@@ -613,18 +630,19 @@ bool g1_decompress(G1& out, const uint8_t in[64])
     return g1_decode(out, std::span<const uint8_t>(in, 64)) == DecodeError::OK;
 }
 
-void g2_compress(uint8_t out[256], const G2& Q)
+bool g2_compress(uint8_t out[256], const G2& Q)
 {
-    Assert(!Q.is_degenerate());
+    if (Q.is_degenerate()) return false;
     Fp4 x, y;
     if (!Q.to_affine(x, y)) {
         std::memset(out, 0, 256);
         out[0] = 0xc0;
-        return;
+        return true;
     }
     for (int k = 0; k < 4; ++k) x.coeff((unsigned)(3 - k)).to_bytes(out + 64 * k);
     out[0] |= 0x80;
     if (fp4_lex_largest(y)) out[0] |= 0x20;
+    return true;
 }
 
 DecodeError g2_decode(G2& out, std::span<const uint8_t> in, bool check_subgroup)
@@ -648,6 +666,8 @@ DecodeError g2_decode(G2& out, std::span<const uint8_t> in, bool check_subgroup)
     }
     Fp4 y;
     if (!fp4_sqrt(y, x.sqr() * x + G2Traits::b())) return DecodeError::NOT_ON_CURVE;
+    // y = 0 has a single encoding (S clear): -0 = 0 is not "larger"
+    if (y.is_zero() && (flags & 0x20)) return DecodeError::NON_CANONICAL_SIGN;
     if (fp4_lex_largest(y) != bool(flags & 0x20)) y = -y;
     const G2 Q = G2::from_affine(x, y);
     if (check_subgroup && !g2_in_subgroup_vartime(Q)) return DecodeError::NOT_IN_SUBGROUP;
@@ -670,6 +690,7 @@ const char* decode_error_string(DecodeError e)
     case DecodeError::NON_CANONICAL_COORDINATE: return "coordinate not canonical (>= p)";
     case DecodeError::NOT_ON_CURVE: return "not on curve";
     case DecodeError::NOT_IN_SUBGROUP: return "not in subgroup";
+    case DecodeError::NON_CANONICAL_SIGN: return "sign flag set for y = 0";
     }
     return "unknown";
 }

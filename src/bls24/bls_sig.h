@@ -7,8 +7,8 @@
 // uses on BLS12-381): public keys in G1 (64 bytes), signatures in G2
 // (256 bytes), proof-of-possession ciphersuite.
 //
-//   signatures: BLS_SIG_BLS24509G2_XMD:SHA-256_SVDW_RO_POP_
-//   PoP proofs: BLS_POP_BLS24509G2_XMD:SHA-256_SVDW_RO_POP_
+//   signatures: BLS_SIG_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_
+//   PoP proofs: BLS_POP_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_
 //
 // KeyGen follows the draft (HKDF-SHA256, salt "BLS-SIG-KEYGEN-SALT-",
 // L = ceil(3 * ceil(log2 r) / 16) = 77 bytes reduced mod r).
@@ -29,8 +29,8 @@
 BLS24_NS_BEGIN
 namespace sig {
 
-inline constexpr std::string_view kDstSign = "BLS_SIG_BLS24509G2_XMD:SHA-256_SVDW_RO_POP_";
-inline constexpr std::string_view kDstPop = "BLS_POP_BLS24509G2_XMD:SHA-256_SVDW_RO_POP_";
+inline constexpr std::string_view kDstSign = "BLS_SIG_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_";
+inline constexpr std::string_view kDstPop = "BLS_POP_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_";
 
 using SecretKey = Fr;
 using PublicKey = std::array<uint8_t, 64>;
@@ -50,7 +50,9 @@ std::optional<Signature> Aggregate(std::span<const Signature> sigs);
 //! prod e(pk_i, H(m_i)) == e(g1, sig). With the PoP scheme messages need not
 //! be distinct, provided every pk had its PoP verified.
 bool AggregateVerify(std::span<const PublicKey> pks, std::span<const std::vector<uint8_t>> msgs, const Signature& sig);
-//! All signers signed the same message.
+//! All signers signed the same message. Sums the public keys, so it is only
+//! secure if every pk's proof of possession has been verified (PopVerify);
+//! otherwise rogue-key attacks forge aggregates.
 bool FastAggregateVerify(std::span<const PublicKey> pks, std::span<const uint8_t> msg, const Signature& sig);
 
 Signature PopProve(const SecretKey& sk);

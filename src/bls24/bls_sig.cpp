@@ -8,6 +8,7 @@
 #include <bls24/pairing.h>
 
 #include <crypto/hmac_sha256.h>
+#include <util/check.h>
 #include <crypto/sha256.h>
 
 #include <cstring>
@@ -19,7 +20,11 @@ namespace {
 
 std::span<const uint8_t> as_bytes(std::string_view s) { return {(const uint8_t*)s.data(), s.size()}; }
 
-G2 hash_msg(std::span<const uint8_t> msg, std::string_view dst) { return hash_to_g2(msg, as_bytes(dst)); }
+G2 hash_msg(std::span<const uint8_t> msg, std::string_view dst)
+{
+    // the ciphersuite DSTs are fixed and non-empty, so hashing cannot fail
+    return *Assert(hash_to_g2(msg, as_bytes(dst)));
+}
 
 bool decode_pk(G1& P, const PublicKey& pk)
 {
@@ -92,7 +97,7 @@ PublicKey SkToPk(const SecretKey& sk)
 {
     PublicKey pk;
     const G1 P = public_affine(G1::generator().mul(sk)); // the public key is public
-    g1_compress(pk.data(), P);
+    Assert(g1_compress(pk.data(), P)); // affine, never degenerate
     return pk;
 }
 
@@ -106,7 +111,7 @@ Signature Sign(const SecretKey& sk, std::span<const uint8_t> msg)
 {
     Signature s;
     const G2 S = public_affine(hash_msg(msg, kDstSign).mul(sk)); // the signature is public
-    g2_compress(s.data(), S);
+    Assert(g2_compress(s.data(), S)); // affine, never degenerate
     return s;
 }
 
@@ -129,7 +134,7 @@ std::optional<Signature> Aggregate(std::span<const Signature> sigs)
         acc += S;
     }
     Signature out;
-    g2_compress(out.data(), acc);
+    if (!g2_compress(out.data(), acc)) return std::nullopt;
     return out;
 }
 
@@ -167,7 +172,7 @@ Signature PopProve(const SecretKey& sk)
     const PublicKey pk = SkToPk(sk);
     Signature s;
     const G2 S = public_affine(hash_msg(pk, kDstPop).mul(sk)); // the proof is public
-    g2_compress(s.data(), S);
+    Assert(g2_compress(s.data(), S)); // affine, never degenerate
     return s;
 }
 

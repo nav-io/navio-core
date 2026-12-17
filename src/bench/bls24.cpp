@@ -6,6 +6,7 @@
 
 #include <bench/bench.h>
 #include <bls24/bls24.h>
+#include <util/check.h>
 
 #include <cstdint>
 #include <string>
@@ -85,14 +86,14 @@ static void BLS24HashToG2(benchmark::Bench& bench)
     const std::string dst(sig::kDstSign);
     bench.run([&] {
         ++msg.back();
-        ankerl::nanobench::doNotOptimizeAway(hash_to_g2({(const uint8_t*)msg.data(), msg.size()}, {(const uint8_t*)dst.data(), dst.size()}));
+        ankerl::nanobench::doNotOptimizeAway(*hash_to_g2({(const uint8_t*)msg.data(), msg.size()}, {(const uint8_t*)dst.data(), dst.size()}));
     });
 }
 
 static void BLS24G1Decompress(benchmark::Bench& bench)
 {
     uint8_t enc[64];
-    g1_compress(enc, G1::generator().mul(bench_scalar(5)));
+    Assert(g1_compress(enc, G1::generator().mul(bench_scalar(5))));
     bench.run([&] {
         G1 P;
         ankerl::nanobench::doNotOptimizeAway(g1_decompress(P, enc));
@@ -102,7 +103,7 @@ static void BLS24G1Decompress(benchmark::Bench& bench)
 static void BLS24G2Decompress(benchmark::Bench& bench)
 {
     uint8_t enc[256];
-    g2_compress(enc, G2::generator().mul(bench_scalar(6)));
+    Assert(g2_compress(enc, G2::generator().mul(bench_scalar(6))));
     bench.run([&] {
         G2 Q;
         ankerl::nanobench::doNotOptimizeAway(g2_decompress(Q, enc));
@@ -117,7 +118,7 @@ static void BLS24G1Msm64(benchmark::Bench& bench)
         ps.push_back(G1::generator().mul(bench_scalar((uint8_t)i)));
         ks.push_back(bench_scalar((uint8_t)(i + 100)));
     }
-    bench.batch(64).unit("point").run([&] { ankerl::nanobench::doNotOptimizeAway(g1_msm_vartime(ps, ks)); });
+    bench.batch(64).unit("point").run([&] { ankerl::nanobench::doNotOptimizeAway(*g1_msm_vartime(ps, ks)); });
 }
 
 static void BLS24Verify(benchmark::Bench& bench)
