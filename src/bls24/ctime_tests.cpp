@@ -146,15 +146,18 @@ void signatures(std::mt19937_64& rng)
     for (auto& x : ikm) x = (uint8_t)rng();
     secret(ikm);
     auto sk = sig::KeyGen(ikm);
-    declassify(sk); // the optional's flag; KeyGen's retry loop is on a public 2^-409 event
+    declassify(sk); // the optional's flag (KeyGen declassifies its own retry test)
     check(sk.has_value(), "keygen");
     if (!sk) return;
     const uint8_t msg[3] = {'a', 'b', 'c'};
     sig::PublicKey pk = sig::SkToPk(*sk);
     sig::Signature s = sig::Sign(*sk, msg);
+    sig::Signature pop = sig::PopProve(*sk);
     declassify(pk);
     declassify(s);
+    declassify(pop);
     check(sig::Verify(pk, msg, s), "sign/verify");
+    check(sig::PopVerify(pk, pop), "pop");
 }
 
 int run_memcheck()
