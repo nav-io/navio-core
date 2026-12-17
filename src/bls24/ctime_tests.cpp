@@ -21,6 +21,7 @@
 // anywhere but is statistical and noisy on a loaded machine.
 
 #include <bls24/bls24.h>
+#include <util/translation.h>
 
 #include <algorithm>
 #include <array>
@@ -59,7 +60,9 @@
 #endif
 
 // navio_util references the translation hook that executables define; this
-// binary has nothing to translate (needed to link on Linux).
+// binary has nothing to translate (needed to link on Linux). The extern
+// declaration from util/translation.h gives this const object external
+// linkage; without it the definition is internal and the link fails.
 const std::function<std::string(const char*)> G_TRANSLATION_FUN{nullptr};
 
 using namespace bls24;
