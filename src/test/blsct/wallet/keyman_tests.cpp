@@ -446,6 +446,117 @@ BOOST_FIXTURE_TEST_CASE(memoized_ownership_checks_match, TestingSetup)
     BOOST_CHECK(!km->MarkUnusedSubAddress(foreign).has_value());
 }
 
+// The derivation cache behind GetExpectedNonce/GetHashId/GetDestination/
+// GetSubAddress must return exactly what the uncached derivations give, on
+// first use and on a hit, and must not serve values derived from a view or
+// spend key the wallet no longer has.
+BOOST_FIXTURE_TEST_CASE(derivation_cache_matches_and_tracks_keys, TestingSetup)
+{
+    auto wallet = MakeBLSCTWallet(m_node.chain.get());
+    LOCK(wallet->cs_wallet);
+    auto km = wallet->GetOrCreateBLSCTKeyMan();
+
+    const auto dest = std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value());
+    const CTxOut owned = blsct::CreateOutput(dest, 7 * COIN, "").out;
+    const blsct::PrivateKey view_key = km->viewKey;
+    const blsct::PublicKey spend_key = km->spendPublicKey;
+
+    const BlstG1Point expected_nonce = blsct::CalculateNonce(owned.blsctData.blindingKey, view_key.GetScalar());
+    const CKeyID expected_id = blsct::CalculateHashId(owned.blsctData.blindingKey, owned.blsctData.spendingKey, view_key.GetScalar());
+    const blsct::SubAddress expected_sub = blsct::DeriveSubAddress(view_key, spend_key, {0, 0});
+
+    for (int round = 0; round < 2; ++round) { // miss, then hit
+        BOOST_CHECK(km->GetExpectedNonce(owned) == expected_nonce);
+        BOOST_CHECK(km->GetHashId(owned) == expected_id);
+        BOOST_CHECK(km->GetHashId(owned, expected_nonce) == expected_id);
+        BOOST_CHECK(km->GetSubAddress({0, 0}).GetKeys() == expected_sub.GetKeys());
+        BOOST_CHECK(km->IsMineMode(owned) != wallet::ISMINE_NO);
+        BOOST_CHECK(km->GetDestination(owned) == CTxDestination(dest));
+    }
+    // The answers above came from the cache the second time round.
+    const auto sizes = km->GetDerivationCacheSizes();
+    BOOST_CHECK_EQUAL(sizes.nonces, 1U);
+    BOOST_CHECK_EQUAL(sizes.hash_ids, 1U);
+    BOOST_CHECK_GE(sizes.sub_addresses, 1U);
+
+    // The same blinding key with another spending key shares the cached
+    // nonce, but not the hash id.
+    CTxOut respent = owned;
+    respent.blsctData.spendingKey = blsct::PrivateKey(BlstScalar::Rand(true)).GetPoint();
+    const CKeyID respent_id = blsct::CalculateHashId(owned.blsctData.blindingKey, respent.blsctData.spendingKey, view_key.GetScalar());
+    BOOST_CHECK(respent_id != expected_id);
+    for (int round = 0; round < 2; ++round) {
+        BOOST_CHECK(km->GetHashId(respent) == respent_id);
+        BOOST_CHECK(km->GetHashId(owned) == expected_id);
+    }
+
+    // A different view key: the cached nonce and subaddress belong to the old
+    // key and must not be served.
+    const blsct::PrivateKey other_view{BlstScalar::Rand(true)};
+    BOOST_REQUIRE(km->LoadViewKey(other_view, other_view.GetPublicKey()));
+    BOOST_CHECK(km->GetExpectedNonce(owned) == blsct::CalculateNonce(owned.blsctData.blindingKey, other_view.GetScalar()));
+    BOOST_CHECK(km->GetSubAddress({0, 0}).GetKeys() == blsct::DeriveSubAddress(other_view, spend_key, {0, 0}).GetKeys());
+    BOOST_CHECK(km->IsMineMode(owned) == wallet::ISMINE_NO);
+
+    // Back to the wallet's key: ownership comes back.
+    BOOST_REQUIRE(km->LoadViewKey(view_key, view_key.GetPublicKey()));
+    BOOST_CHECK(km->GetExpectedNonce(owned) == expected_nonce);
+    BOOST_CHECK(km->IsMineMode(owned) != wallet::ISMINE_NO);
+    BOOST_CHECK(km->GetDestination(owned) == CTxDestination(dest));
+
+    // A different spend key: the cached subaddress was derived from the old
+    // one and must not be served.
+    BOOST_CHECK(km->GetSubAddress({0, 0}).GetKeys() == expected_sub.GetKeys());
+    const blsct::PublicKey other_spend{blsct::PrivateKey(BlstScalar::Rand(true)).GetPoint()};
+    BOOST_REQUIRE(km->LoadSpendKey(other_spend));
+    BOOST_CHECK(km->GetSubAddress({0, 0}).GetKeys() == blsct::DeriveSubAddress(view_key, other_spend, {0, 0}).GetKeys());
+    BOOST_REQUIRE(km->LoadSpendKey(spend_key));
+    BOOST_CHECK(km->GetSubAddress({0, 0}).GetKeys() == expected_sub.GetKeys());
+}
+
+// A sync or rescan derives the nonce of every output it sees, nearly all of
+// them other people's. Only an output whose view tag matches can be ours, so
+// only those may enter the cache; otherwise it would grow with the chain.
+BOOST_FIXTURE_TEST_CASE(derivation_cache_skips_foreign_outputs, TestingSetup)
+{
+    blsct::DoublePublicKey foreign_dest;
+    {
+        auto other = MakeBLSCTWallet(m_node.chain.get());
+        LOCK(other->cs_wallet);
+        foreign_dest = std::get<blsct::DoublePublicKey>(other->GetOrCreateBLSCTKeyMan()->GetNewDestination(0).value());
+    }
+    auto wallet = MakeBLSCTWallet(m_node.chain.get());
+    LOCK(wallet->cs_wallet);
+    auto km = wallet->GetOrCreateBLSCTKeyMan();
+    const BlstScalar view = km->viewKey.GetScalar();
+
+    const auto before = km->GetDerivationCacheSizes();
+    size_t tag_matches{0};
+    for (int i = 0; i < 64; ++i) {
+        const CTxOut out = blsct::CreateOutput(foreign_dest, COIN, "").out;
+        // What AddToWalletIfInvolvingMe asks about each scanned output.
+        const auto nonce = km->GetExpectedNonce(out);
+        BOOST_REQUIRE(nonce);
+        BOOST_CHECK(*nonce == blsct::CalculateNonce(out.blsctData.blindingKey, view));
+        BOOST_CHECK(!km->MarkUnusedSubAddress(out, *nonce));
+        BOOST_CHECK_EQUAL(km->IsMineMode(out, nonce), wallet::ISMINE_NO);
+        BOOST_CHECK(km->GetHashId(out) == blsct::CalculateHashId(out.blsctData.blindingKey, out.blsctData.spendingKey, view));
+        // One in 2^16 foreign outputs shares our tag by chance; those are cached.
+        if (out.blsctData.viewTag == static_cast<uint16_t>(blsct::ViewTagFromNonce(*nonce))) ++tag_matches;
+    }
+    auto after = km->GetDerivationCacheSizes();
+    BOOST_CHECK_EQUAL(after.nonces, before.nonces + tag_matches);
+    BOOST_CHECK_EQUAL(after.hash_ids, before.hash_ids + tag_matches);
+
+    // Our own output is cached.
+    const auto dest = std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value());
+    const CTxOut owned = blsct::CreateOutput(dest, COIN, "").out;
+    BOOST_CHECK(km->IsMineMode(owned) != wallet::ISMINE_NO);
+    after = km->GetDerivationCacheSizes();
+    BOOST_CHECK_EQUAL(after.nonces, before.nonces + tag_matches + 1);
+    BOOST_CHECK_EQUAL(after.hash_ids, before.hash_ids + tag_matches + 1);
+}
+
 // Locks down the one-time key derivation the deriveblsctonetimekey RPC exposes
 // for externally constructed destinations (e.g. adaptor-swap outputs locked to
 // a combined key that no wallet owns). An output paid to destination (V, S)

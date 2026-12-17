@@ -467,8 +467,82 @@ void KeyMan::UpdateTimeFirstKey(int64_t nCreateTime)
 
 SubAddress KeyMan::GetSubAddress(const SubAddressIdentifier& id) const
 {
-    return DeriveSubAddress(viewKey, spendPublicKey, id);
-};
+    const std::pair<int64_t, uint64_t> key{id.account, id.address};
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.sub_addresses.find(key); it != cache.sub_addresses.end()) return it->second;
+    }
+    const uint64_t epoch = GetKeyEpoch();
+    SubAddress ret = DeriveSubAddress(viewKey, spendPublicKey, id);
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    // Keys changed while deriving: the result may be from either set, so do
+    // not keep it.
+    if (cache.key_epoch != epoch) return ret;
+    if (cache.sub_addresses.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.sub_addresses.emplace(key, ret);
+    return ret;
+}
+
+KeyMan::DerivationCache& KeyMan::FreshDerivationCache() const
+{
+    AssertLockHeld(m_derivation_mutex);
+    const uint64_t epoch = GetKeyEpoch();
+    if (m_derivation_cache.key_epoch != epoch) {
+        m_derivation_cache = DerivationCache{};
+        m_derivation_cache.key_epoch = epoch;
+    }
+    return m_derivation_cache;
+}
+
+BlstG1Point KeyMan::CachedNonce(const BlstG1Point& blindingKey, std::optional<uint16_t> view_tag) const
+{
+    std::vector<unsigned char> key = blindingKey.GetVch();
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.nonces.find(key); it != cache.nonces.end()) return it->second;
+    }
+    const uint64_t epoch = GetKeyEpoch();
+    BlstG1Point nonce = CalculateNonce(blindingKey, viewKey.GetScalar());
+    // Affine form: later compressions (view tag, hash id key) skip the
+    // field inversion.
+    BlstG1Point::BatchNormalize(std::span<BlstG1Point>{&nonce, 1});
+    if (!view_tag || *view_tag != static_cast<uint16_t>(ViewTagFromNonce(nonce))) return nonce;
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.key_epoch != epoch) return nonce;
+    if (cache.nonces.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.nonces.emplace(std::move(key), nonce);
+    return nonce;
+}
+
+CKeyID KeyMan::CachedHashId(const BlstG1Point& nonce, const BlstG1Point& spendingKey, std::optional<uint16_t> view_tag) const
+{
+    // The hash id depends only on the nonce and the spending key, not on the
+    // wallet's keys, so an entry stays valid across a key change; it is
+    // still dropped with the rest of the cache for simplicity.
+    std::vector<unsigned char> key = nonce.GetVch();
+    const std::vector<unsigned char> spending = spendingKey.GetVch();
+    key.insert(key.end(), spending.begin(), spending.end());
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.hash_ids.find(key); it != cache.hash_ids.end()) return it->second;
+    }
+    const CKeyID id = CalculateHashId(nonce, spendingKey);
+    if (!view_tag || *view_tag != static_cast<uint16_t>(ViewTagFromNonce(nonce))) return id;
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.hash_ids.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.hash_ids.emplace(std::move(key), id);
+    return id;
+}
+
+KeyMan::DerivationCacheSizes KeyMan::GetDerivationCacheSizes() const
+{
+    LOCK(m_derivation_mutex);
+    const auto& cache = FreshDerivationCache();
+    return {cache.nonces.size(), cache.hash_ids.size(), cache.sub_addresses.size()};
+}
 
 bool KeyMan::HaveKey(const CKeyID& id) const
 {
@@ -577,8 +651,35 @@ std::optional<CKeyID> KeyMan::GetHashId(const blsct::PublicKey& blindingKey, con
 {
     if (!HaveViewKey()) return std::nullopt;
 
-    return CalculateHashId(blindingKey.GetG1Point(), spendingKey.GetG1Point(), viewKey.GetScalar());
-};
+    // No output, so no view tag to tell whether it may be ours: read the
+    // cache but do not fill it.
+    return CachedHashId(CachedNonce(blindingKey.GetG1Point(), std::nullopt), spendingKey.GetG1Point(), std::nullopt);
+}
+
+std::optional<BlstG1Point> KeyMan::HashIdSpendingKey(const CTxOut& txout) const
+{
+    if (!txout.scriptPubKey.IsSpendable() && !txout.IsStakedCommitment()) return std::nullopt;
+    if (!txout.blsctData.spendingKey.IsZero()) return txout.blsctData.spendingKey;
+    blsct::PublicKey extracted;
+    if (ExtractSpendingKeyFromScript(txout.scriptPubKey, extracted)) return extracted.GetG1Point();
+    return std::nullopt;
+}
+
+std::optional<CKeyID> KeyMan::GetHashId(const CTxOut& txout) const
+{
+    if (!HaveViewKey()) return std::nullopt;
+    const auto spending = HashIdSpendingKey(txout);
+    if (!spending) return CKeyID();
+    const auto nonce = CachedNonce(txout.blsctData.blindingKey, txout.blsctData.viewTag);
+    return CachedHashId(nonce, *spending, txout.blsctData.viewTag);
+}
+
+CKeyID KeyMan::GetHashId(const CTxOut& txout, const BlstG1Point& expectedNonce) const
+{
+    const auto spending = HashIdSpendingKey(txout);
+    if (!spending) return CKeyID();
+    return CachedHashId(expectedNonce, *spending, txout.blsctData.viewTag);
+}
 
 blsct::PrivateKey KeyMan::GetMasterSeedKey() const
 {
@@ -860,7 +961,7 @@ bulletproofs_plus::AmountRecoveryResult<Arith> KeyMan::RecoverOutputs(const std:
         const CTxOut& out = outs[i];
         if (out.blsctData.viewTag != tags[k])
             continue;
-        candidates.emplace_back(i, CalculateNonce(out.blsctData.blindingKey, viewKey.GetScalar()));
+        candidates.emplace_back(i, CachedNonce(out.blsctData.blindingKey, out.blsctData.viewTag));
     }
 
     return RecoverWithTranscriptFallback(rp, outs, candidates, threads);
@@ -963,9 +1064,10 @@ bool KeyMan::IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag
     if (!expectedNonce) return false;
     if (viewTag != static_cast<uint16_t>(ViewTagFromNonce(*expectedNonce))) return false;
 
-    // The hash id comes from the cached nonce: no view key access and no
-    // second scalar multiplication.
-    const CKeyID hashId = CalculateHashId(*expectedNonce, spendingKey.GetG1Point());
+    // The hash id comes from the cached nonce: no view key access, no second
+    // scalar multiplication, and no GetHashId throw path for callers without
+    // a view key.
+    const CKeyID hashId = CachedHashId(*expectedNonce, spendingKey.GetG1Point(), viewTag);
 
     {
         LOCK(cs_KeyStore);
@@ -1316,7 +1418,7 @@ std::optional<BlstG1Point> KeyMan::GetExpectedNonce(const CTxOut& txout) const
         if (!HaveViewKey()) return std::nullopt;
         if (!txout.HasBLSCTKeys()) return std::nullopt;
         if (txout.blsctData.blindingKey.IsZero()) return std::nullopt;
-        return CalculateNonce(txout.blsctData.blindingKey, viewKey.GetScalar());
+        return CachedNonce(txout.blsctData.blindingKey, txout.blsctData.viewTag);
     } catch (const std::exception& e) {
         // Callers run outside any handler (e.g. AddToWalletIfInvolvingMe);
         // treat a malformed output as not-ours instead of letting the
