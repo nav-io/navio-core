@@ -209,9 +209,11 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(test_curve_signature_scheme, T, ArithBackends)
     // Aggregation over distinct signers and messages.
     const auto sig2 = Sig::Sign(sk2, other);
     const std::vector<typename Sig::Signature> sigs{sig1, sig2};
-    const auto agg = Sig::Aggregate(sigs);
+    // Spans built explicitly: libc++ 14 has no std::span range constructor.
+    const auto agg = Sig::Aggregate(std::span<const typename Sig::Signature>{sigs.data(), sigs.size()});
     BOOST_REQUIRE(agg.has_value());
-    const std::vector<typename Sig::PublicKey> pks{pk1, pk2};
+    const std::vector<typename Sig::PublicKey> pk_vec{pk1, pk2};
+    const std::span<const typename Sig::PublicKey> pks{pk_vec.data(), pk_vec.size()};
     BOOST_CHECK(Sig::AggregateVerify(pks, {msg, other}, *agg));
     BOOST_CHECK(!Sig::AggregateVerify(pks, {other, msg}, *agg));
     BOOST_CHECK(!Sig::AggregateVerify(pks, {msg, other}, sig1));
