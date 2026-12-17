@@ -767,6 +767,13 @@ bool LoadBLSCTHDChain(CWallet* pwallet, DataStream& ssValue, std::string& strErr
     try {
         blsct::HDChain chain;
         ssValue >> chain;
+        if (!blsct::IsCurveSupported(chain.curve)) {
+            // A chain for a reserved curve (written by a future build after
+            // a curve fork): refuse it rather than use its keys as BLS12-381.
+            strErr = strprintf("%s: BLSCT HD chain is for the %s curve, which this version does not support",
+                               blsct::REJECT_BAD_CURVE_VERSION, std::string{blsct::CurveName(chain.curve)});
+            return false;
+        }
         pwallet->GetOrCreateBLSCTKeyMan()->LoadHDChain(chain);
     } catch (const std::exception& e) {
         if (strErr.empty()) {
@@ -990,7 +997,10 @@ static DBErrors LoadLegacyWalletRecords(CWallet* pwallet, DatabaseBatch& batch, 
 
     LoadResult blsct_hd_chain_res = LoadRecords(pwallet, batch, DBKeys::BLSCTHDCHAIN,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
-        return LoadBLSCTHDChain(pwallet, value, err) ? DBErrors:: LOAD_OK : DBErrors::CORRUPT;
+        if (LoadBLSCTHDChain(pwallet, value, err)) return DBErrors::LOAD_OK;
+        // A curve tag this build does not support means the wallet was
+        // written by a newer version, not that it is corrupt.
+        return err.find(blsct::REJECT_BAD_CURVE_VERSION) != std::string::npos ? DBErrors::TOO_NEW : DBErrors::CORRUPT;
     });
     result = std::max(result, blsct_hd_chain_res.m_result);
 

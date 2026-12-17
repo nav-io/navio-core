@@ -14,6 +14,7 @@
 #ifndef NAVIO_BLSCT_BECH32_MOD_H
 #define NAVIO_BLSCT_BECH32_MOD_H
 
+#include <blsct/curve.h>
 #include <chainparams.h>
 #include <optional>
 #include <stdint.h>
@@ -47,8 +48,12 @@ struct DecodeResult
 /** Decode a Bech32 or Bech32m string. */
 DecodeResult Decode(const std::string& str);
 
-// 96 bytes / 5 bits = 153.6 -> 154 bytes
-constexpr size_t DOUBLE_PUBKEY_DATA_ENC_SIZE = 154;
+// Data part of an encoded double public key, in 5-bit groups:
+// 2 * 48 bytes * 8 / 5 = 153.6 -> 154 on BLS12-381.
+constexpr size_t DOUBLE_PUBKEY_DATA_ENC_SIZE = blsct::DefaultCurveTraits::DOUBLE_PUBKEY_DATA_ENC_SIZE;
+
+//! Data-part length of a double public key on `curve`.
+constexpr size_t DoublePubKeyDataEncSize(blsct::CurveId curve) { return blsct::GetCurveInfo(curve).double_pubkey_data_enc_size; }
 
 } // namespace bech32_mod
 

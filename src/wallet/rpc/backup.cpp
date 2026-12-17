@@ -842,12 +842,14 @@ RPCHelpMan getblsctauditkey()
             auto strViewKey = blsct_km.GetPrivateViewKey().GetScalar().GetString();
             auto strSpendingKey = HexStr(blsct_km.GetPublicSpendingKey().GetVch());
 
-            if (strViewKey.length() < 64) {
-                strViewKey.insert(0, 64 - strViewKey.length(), '0');
+            constexpr size_t view_key_hex_len{2 * blsct::PrivateKey::SIZE};
+            constexpr size_t spend_key_hex_len{2 * blsct::PublicKey::SIZE};
+            if (strViewKey.length() < view_key_hex_len) {
+                strViewKey.insert(0, view_key_hex_len - strViewKey.length(), '0');
             }
 
-            if (strSpendingKey.length() < 96) {
-                strSpendingKey.insert(0, 96 - strSpendingKey.length(), '0');
+            if (strSpendingKey.length() < spend_key_hex_len) {
+                strSpendingKey.insert(0, spend_key_hex_len - strSpendingKey.length(), '0');
             }
 
             return strprintf("%s%s", strViewKey, strSpendingKey);

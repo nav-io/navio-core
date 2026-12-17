@@ -535,7 +535,11 @@ bool RangeProofLogic<T>::VerifyProofs(
         // only when the proof's aggregated length fits the tabled generator prefix.
         bool used_fixed_base = false;
         Point fixed_base_sum; // identity
-        if constexpr (std::is_same_v<T, Blst>) {
+        // FixedBaseCache holds blst wbits tables, so only the BLS12-381
+        // backend has the fast path; other backends (Bls24) take the
+        // generic T::Util MSM below. Keyed on the point type rather than on
+        // T: the Bls24 instantiation TU redefines the token Blst as Bls24.
+        if constexpr (std::is_same_v<typename T::Point, BlstG1Point>) {
             auto& fbc = FixedBaseCache::Get();
             fbc.MaybeInit(gens);
             if (fbc.Enabled() && pt.mn <= fbc.Prefix()) {

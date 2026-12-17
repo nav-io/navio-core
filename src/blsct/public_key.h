@@ -21,7 +21,8 @@ private:
     Point point;
 
 public:
-    static constexpr size_t SIZE = 48;
+    //! Compressed G1 point.
+    static constexpr size_t SIZE = Point::SERIALIZATION_SIZE;
 
     int8_t fValid = -1;
 

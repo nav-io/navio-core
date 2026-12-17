@@ -59,7 +59,7 @@ CalculateKernelHashWithChainWork(const uint32_t& prevTime, const uint64_t& stake
        << stakeModifier
        << ArithToUint256(prevChainWork)
        << BucketTime(time)
-       << phi; // BlstG1Point::Serialize writes the 48-byte compressed point
+       << phi; // BlstG1Point::Serialize writes the SERIALIZATION_SIZE-byte compressed point
 
     return ss.GetHash();
 }

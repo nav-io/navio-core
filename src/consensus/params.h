@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <blsct/curve.h>
 #include <consensus/amount.h>
 #include <uint256.h>
 
@@ -157,6 +158,25 @@ struct Params {
      * dormant until an activation height is chosen.
      */
     int nBLSCTProofV2Height;
+    /**
+     * Activation height of BLSCT on BLS24-509 (doc/research/bls-curve-size-2026.md,
+     * doc/design/blsct-curve-agility.md). PLACEHOLDER: no backend exists, so
+     * it is std::numeric_limits<int>::max() (never active) on every chain and
+     * there is no way to set it -- -testactivationheight=bls24@<h> is refused.
+     * It is plumbed to the places that would pick the curve (BLSCTCurveAtHeight)
+     * so that arming a fork is a parameter change plus the new backend.
+     * Like nBLSCTProofV2Height it is a plain height, not a BIP9 deployment:
+     * a curve switch is a hard fork that must not depend on miner signalling,
+     * and keeping it out of the versionbits table leaves getdeploymentinfo,
+     * getblocktemplate and the version-bit warning logic untouched.
+     */
+    int nBLS24_509Height{std::numeric_limits<int>::max()};
+
+    /** Curve BLSCT data must use in a block at `height`. */
+    blsct::CurveId BLSCTCurveAtHeight(int height) const
+    {
+        return height >= nBLS24_509Height ? blsct::CurveId::BLS24_509 : blsct::CurveId::BLS12_381;
+    }
     /**
      * If true, only the first block (height 1) receives a PoW block
      * reward; every subsequent block in the PoW phase

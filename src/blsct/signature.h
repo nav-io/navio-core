@@ -7,6 +7,7 @@
 
 #include <blst.h>
 #include <blsct/arith/blst/blst_scalar.h>
+#include <blsct/curve.h>
 #include <serialize.h>
 
 #include <vector>
@@ -16,8 +17,8 @@ namespace blsct {
 // BLS signature scheme parameters (min-pk: public keys in G1, signatures in
 // G2, hash-to-curve per RFC 9380 with the "POP" ciphersuite tag).
 // Consensus-critical: every signature on chain hashes messages under this DST.
-inline constexpr const char* BLS_SIG_G2_DST = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
-inline constexpr size_t BLS_SIG_G2_DST_LEN = 43;
+inline constexpr const char* BLS_SIG_G2_DST = DefaultCurveTraits::SIG_G2_DST.data();
+inline constexpr size_t BLS_SIG_G2_DST_LEN = DefaultCurveTraits::SIG_G2_DST.size();
 
 class Signature
 {
@@ -62,7 +63,8 @@ public:
     // poisoned memory.
     blst_p2 m_data{};
 
-    static constexpr int SERIALIZATION_SIZE = 96;
+    //! Compressed G2 point.
+    static constexpr int SERIALIZATION_SIZE = DefaultCurveTraits::G2_SIZE;
 };
 
 } // namespace blsct

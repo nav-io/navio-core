@@ -22,6 +22,9 @@ OrderedElements<T>::OrderedElements(const std::set<T>& set)
 };
 template OrderedElements<BlstG1Point>::OrderedElements(const std::set<BlstG1Point>& set);
 
+// Internal linkage: src/blsct/arith/bls24/instantiate/ compiles this file a
+// second time to instantiate the templates for the Bls24 backend.
+namespace {
 struct XorShift32 {
     uint32_t state;
 
@@ -75,6 +78,7 @@ uint32_t compress_seed(const uint64_t seed_data[4])
          seed_data[3] ^ (seed_data[3] >> 32)) &
         0xFFFFFFFF);
 }
+} // namespace
 
 template <typename T>
 Elements<T> OrderedElements<T>::GetElements() const
