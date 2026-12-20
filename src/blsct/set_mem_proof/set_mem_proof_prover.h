@@ -14,14 +14,6 @@
 #include <blsct/common.h>
 #include <hash.h>
 
-//! Smallest set a set membership proof can be verified against. A set of fewer
-//! commitments is not a ring: it hides nothing, and a single element would run
-//! the inner product argument for zero rounds, which SetMemProofProver::Verify
-//! does not support, so it rejects such a set and the proof-of-stake layer
-//! refuses to prove over one. Every check of this limit must use this constant
-//! so they all agree.
-inline constexpr size_t SET_MEM_PROOF_MIN_SET_SIZE = 2;
-
 template <typename T>
 class SetMemProofProver {
 public:

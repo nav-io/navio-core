@@ -9,7 +9,7 @@
 #include <blsct/arith/blst/blst_init.h>
 #include <blsct/pos/helpers.h>
 #include <blsct/range_proof/generators.h>
-#include <blsct/set_mem_proof/set_mem_proof_prover.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <blsct/tokens/predicate_parser.h>
 #include <blsct/wallet/delegation.h>
 #include <chainparamsbase.h>
@@ -488,7 +488,7 @@ static int64_t operatorFeeBps = 0;
 // Whether the last getblocktemplate (for this process's single wallet) held too
 // few staked commitments to prove over; GetBlockProposal runs on the one
 // staking thread, so no lock is needed.
-static bool fTooFewStakedCommitments = false;
+static bool g_too_few_staked_commitments = false;
 
 util::Result<void> SetLoggingCategories(const ArgsManager& args)
 {
@@ -1133,8 +1133,8 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         // building a proof that cannot verify. This is retried every cycle, so
         // log only when the state changes.
         const bool too_few_commitments = staked_elements.size() < SET_MEM_PROOF_MIN_SET_SIZE;
-        if (too_few_commitments != fTooFewStakedCommitments) {
-            fTooFewStakedCommitments = too_few_commitments;
+        if (too_few_commitments != g_too_few_staked_commitments) {
+            g_too_few_staked_commitments = too_few_commitments;
             if (too_few_commitments) {
                 LogPrintf("%s: [%s] getblocktemplate returned fewer than %d staked commitments; cannot construct a PoS proof.\n", __func__, walletName, SET_MEM_PROOF_MIN_SET_SIZE);
             } else {

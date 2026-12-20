@@ -18,6 +18,7 @@
 #include <blsct/pos/helpers.h>
 #include <blsct/pos/pos.h>
 #include <blsct/pos/proof.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <chain.h>
 #include <consensus/params.h>
 #include <primitives/block.h>
