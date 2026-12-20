@@ -152,10 +152,12 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         # adds the count fee, and every coin w2 has is already in it.
         unspent = w2.listblsctunspent()
         assert_equal(len(unspent), OWN_INPUTS)
-        # Check the shape rather than assume it. The boundary send's input
-        # count is already asserted above (assert_merged_across_boundary).
-        # w2's OWN_INPUTS coins match it when they are all one reward, and
-        # the outputs match when w2's send leaves change as that one did.
+        # The boundary send's input count is already asserted above
+        # (assert_merged_across_boundary). w2's OWN_INPUTS coins match it
+        # when they are all one reward, which is checked here. w2's send
+        # fails, so its outputs can never be seen and its output shape is
+        # assumed. What is checked is that boundary_fee_sat, which
+        # short_amount is sized from, was paid by a 4-output tx.
         assert_equal({Decimal(str(u["amount"])) for u in unspent}, {reward})
         assert_equal(boundary_vout, 4)
         balance = sum(int(Decimal(str(u["amount"])) * COIN) for u in unspent)
