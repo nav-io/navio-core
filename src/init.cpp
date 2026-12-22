@@ -268,7 +268,9 @@ void Interrupt(NodeContext& node)
     InterruptHTTPRPC();
     InterruptRPC();
     InterruptREST();
-    InterruptTorControl();
+    if (node.tor_controller) {
+        node.tor_controller->Interrupt();
+    }
     InterruptMapPort();
     if (node.connman)
         node.connman->Interrupt();
@@ -310,7 +312,10 @@ void Shutdown(NodeContext& node)
     if (node.peerman) UnregisterValidationInterface(node.peerman.get());
     if (node.connman) node.connman->Stop();
 
-    StopTorControl();
+    if (node.tor_controller) {
+        node.tor_controller->Join();
+        node.tor_controller.reset();
+    }
 
     if (node.chainman && node.chainman->m_thread_load.joinable()) node.chainman->m_thread_load.join();
     // After everything has been shut down, but before things get flushed, stop the
@@ -2726,7 +2731,9 @@ bool AppInitMain(NodeContext& node)
                                     "for the automatically created Tor onion service."),
                                   onion_service_target.ToStringAddrPort()));
         }
-        StartTorControl(onion_service_target);
+        const bool tor_control_configured{args.IsArgSet("-listenonion") || args.IsArgSet("-torcontrol") || args.IsArgSet("-torpassword")};
+        node.tor_controller = std::make_unique<TorController>(args.GetArg("-torcontrol", DEFAULT_TOR_CONTROL), onion_service_target,
+                                                              tor_control_configured);
     }
 
     if (connOptions.bind_on_any) {
@@ -2793,13 +2800,21 @@ bool AppInitMain(NodeContext& node)
     // hash=0x0. This will lead to erroroneous responses for things like
     // waitforblockheight.
     RPCNotifyBlockChange(WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip()));
-    SetRPCWarmupFinished();
 
-    uiInterface.InitMessage(_("Done loading").translated);
-
+    // Deliberately differs from upstream, which starts the clients after
+    // SetRPCWarmupFinished(). WalletLoaderImpl::start() stores the scheduler
+    // in the wallet context; started after warmup, that write would race with
+    // RPC threads reading it and leave a window in which walletpassphrase
+    // would fail and mockscheduler's Assert would abort the node. Start the
+    // clients while RPC is still in warmup so the context is fully set before
+    // any RPC can run.
     for (const auto& client : node.chain_clients) {
         client->start(*node.scheduler);
     }
+
+    SetRPCWarmupFinished();
+
+    uiInterface.InitMessage(_("Done loading").translated);
 
     BanMan* banman = node.banman.get();
     node.scheduler->scheduleEvery([banman]{

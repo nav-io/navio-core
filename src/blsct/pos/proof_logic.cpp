@@ -4,6 +4,7 @@
 
 #include <blsct/pos/pos.h>
 #include <blsct/pos/proof_logic.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <logging.h>
 #include <util/strencodings.h>
 
@@ -79,7 +80,7 @@ ProofOfStakeLogic::Outcome ProofOfStakeLogic::Check(const CCoinsViewCache& cache
     const uint256 ring_seed = blsct::CalculateStakeRingSeed(pindexPrev, block.GetBlockHeader().GetHash(), block.nTime, params);
     auto staked_commitments = cache.GetStakedCommitments().GetElements(ring_seed, params.nStakedCommitmentLimit);
 
-    if (staked_commitments.Size() < 2) {
+    if (staked_commitments.Size() < SET_MEM_PROOF_MIN_SET_SIZE) {
         LogPrint(BCLog::POPS, "PoPS rejected. Staked commitments size is %d\n", staked_commitments.Size());
         return Outcome::BAD_BLOCK;
     }

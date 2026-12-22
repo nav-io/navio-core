@@ -9,6 +9,7 @@
 #include <blsct/arith/blst/blst_init.h>
 #include <blsct/pos/helpers.h>
 #include <blsct/range_proof/generators.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <blsct/tokens/predicate_parser.h>
 #include <blsct/wallet/delegation.h>
 #include <chainparamsbase.h>
@@ -484,6 +485,10 @@ static BlstScalar delegationPrivKey;
 static std::optional<FlatSigningProvider> signetBlockKeys;
 static std::string operatorAddress;
 static int64_t operatorFeeBps = 0;
+// Whether the last getblocktemplate (for this process's single wallet) held too
+// few staked commitments to prove over; GetBlockProposal runs on the one
+// staking thread, so no lock is needed.
+static bool g_too_few_staked_commitments = false;
 
 util::Result<void> SetLoggingCategories(const ArgsManager& args)
 {
@@ -1121,15 +1126,22 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         if (!fFound)
             return std::nullopt;
 
-        // The set-mem proof is undefined for an empty membership set and
-        // the consensus-side verifier outright rejects size < 2. Bailing
-        // here avoids feeding a degenerate `Points` into
-        // `SetMemProofProver::Prove`, which has previously aborted with
-        // an Elements out-of-range exception when the set is empty.
-        if (staked_elements.empty()) {
-            LogPrintf("%s: [%s] getblocktemplate returned an empty staked_commitments set; cannot construct a PoS proof.\n", __func__, walletName);
-            return std::nullopt;
+        // The consensus-side verifier rejects fewer than
+        // SET_MEM_PROOF_MIN_SET_SIZE commitments (an empty set has already
+        // returned above). Bailing here keeps a degenerate `Points` away from
+        // `blsct::ProofOfStake`, which refuses to prove over it, rather than
+        // building a proof that cannot verify. This is retried every cycle, so
+        // log only when the state changes.
+        const bool too_few_commitments = staked_elements.size() < SET_MEM_PROOF_MIN_SET_SIZE;
+        if (too_few_commitments != g_too_few_staked_commitments) {
+            g_too_few_staked_commitments = too_few_commitments;
+            if (too_few_commitments) {
+                LogPrintf("%s: [%s] getblocktemplate returned fewer than %d staked commitments; cannot construct a PoS proof.\n", __func__, walletName, SET_MEM_PROOF_MIN_SET_SIZE);
+            } else {
+                LogPrintf("%s: [%s] getblocktemplate returned at least %d staked commitments again; can construct a PoS proof.\n", __func__, walletName, SET_MEM_PROOF_MIN_SET_SIZE);
+            }
         }
+        if (too_few_commitments) return std::nullopt;
 
         auto eta_fiat_shamir = ParseHex(result.find_value("eta_fiat_shamir").get_str());
         auto eta_phi = ParseHex(result.find_value("eta_phi").get_str());

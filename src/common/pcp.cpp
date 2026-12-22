@@ -5,7 +5,6 @@
 #include <common/pcp.h>
 
 #include <algorithm>
-#include <atomic>
 #include <common/netif.h>
 #include <crypto/common.h>
 #include <logging.h>
@@ -383,12 +382,7 @@ std::variant<MappingResult, MappingError> NATPMPRequestPortMap(const CNetAddr &g
         uint16_t result_code = ReadBE16(response.data() + NATPMP_RESPONSE_HDR_RESULT_OFS);
         if (result_code != NATPMP_RESULT_SUCCESS) {
             if (result_code == NATPMP_RESULT_NOT_AUTHORIZED) {
-                static std::atomic<bool> warned{false};
-                if (!warned.exchange(true)) {
-                    LogWarning("natpmp: Port mapping failed with result %s\n", NATPMPResultString(result_code));
-                } else {
-                    LogDebug(BCLog::NET, "natpmp: Port mapping failed with result %s\n", NATPMPResultString(result_code));
-                }
+                LogWarnThenDebug(BCLog::NET, "natpmp: Port mapping failed with result %s\n", NATPMPResultString(result_code));
             } else {
                 LogWarning("natpmp: Port mapping failed with result %s\n", NATPMPResultString(result_code));
             }
@@ -481,7 +475,8 @@ std::variant<MappingResult, MappingError> PCPRequestPortMap(const PCPMappingNonc
     auto recv_res = PCPSendRecv(*sock, "pcp", std::span<const uint8_t>(request.data(), request.size()), num_tries, timeout_per_try,
         [&](const std::span<const uint8_t> response) -> bool {
             // Unsupported version according to RFC6887 appendix A and RFC6886 section 3.5, can fall back to NAT-PMP.
-            if (response.size() == NATPMP_RESPONSE_HDR_SIZE && response[PCP_HDR_VERSION_OFS] == NATPMP_VERSION && response[PCP_RESPONSE_HDR_RESULT_OFS] == NATPMP_RESULT_UNSUPP_VERSION) {
+            if (response.size() == NATPMP_RESPONSE_HDR_SIZE && response[NATPMP_HDR_VERSION_OFS] == NATPMP_VERSION &&
+                ReadBE16(response.data() + NATPMP_RESPONSE_HDR_RESULT_OFS) == NATPMP_RESULT_UNSUPP_VERSION) {
                 is_natpmp = true;
                 return true; // Let it through to caller.
             }
@@ -527,12 +522,7 @@ std::variant<MappingResult, MappingError> PCPRequestPortMap(const PCPMappingNonc
     CNetAddr external_addr{PCPUnwrapAddress(response.subspan(PCP_HDR_SIZE + PCP_MAP_EXTERNAL_IP_OFS, ADDR_IPV6_SIZE))};
     if (result_code != PCP_RESULT_SUCCESS) {
         if (result_code == PCP_RESULT_NOT_AUTHORIZED) {
-            static std::atomic<bool> warned{false};
-            if (!warned.exchange(true)) {
-                LogWarning("pcp: Mapping failed with result %s\n", PCPResultString(result_code));
-            } else {
-                LogDebug(BCLog::NET, "pcp: Mapping failed with result %s\n", PCPResultString(result_code));
-            }
+            LogWarnThenDebug(BCLog::NET, "pcp: Mapping failed with result %s\n", PCPResultString(result_code));
         } else {
             LogWarning("pcp: Mapping failed with result %s\n", PCPResultString(result_code));
         }

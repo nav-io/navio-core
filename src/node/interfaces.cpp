@@ -469,6 +469,14 @@ public:
             notifications.transactionAddedToMempool(entry.GetSharedTx());
         }
     }
+    void requestMempoolTransactions(Notifications& notifications, const std::set<uint256>& txids) override
+    {
+        if (!m_node.mempool) return;
+        LOCK2(::cs_main, m_node.mempool->cs);
+        for (const uint256& txid : txids) {
+            if (const CTransactionRef tx{m_node.mempool->get(txid)}) notifications.transactionAddedToMempool(tx);
+        }
+    }
     bool hasAssumedValidChain() override
     {
         return chainman().IsSnapshotActive();

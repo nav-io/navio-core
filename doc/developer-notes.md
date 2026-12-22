@@ -644,7 +644,7 @@ various components is a goal, with any necessary locking done by the components
 - [ThreadHTTP (`b-http`)](https://doxygen.bitcoincore.org/httpserver_8cpp.html#abb9f6ea8819672bd9a62d3695070709c)
   : Libevent thread to listen for RPC and REST connections.
 
-- [HTTP worker threads(`b-httpworker.x`)](https://doxygen.bitcoincore.org/httpserver_8cpp.html#aa6a7bc27265043bc0193220c5ae3a55f)
+- [HTTP worker threads (`b-http_pool_N`)](https://doxygen.bitcoincore.org/httpserver_8cpp.html#aa6a7bc27265043bc0193220c5ae3a55f)
   : Threads to service RPC and REST requests.
 
 - [Indexer threads (`b-txindex`, etc)](https://doxygen.bitcoincore.org/class_base_index.html#a96a7407421fbf877509248bbe64f8d87)
@@ -754,6 +754,11 @@ available for logging messages. They should be used as follows:
   problems that the node admin should address, but are not severe enough to
   warrant shutting down the node (e.g., system time appears to be wrong, unknown
   soft fork appears to have activated).
+
+- `LogWarnThenDebug(BCLog::CATEGORY, fmt, params...)` should be used for errors
+  that indicate a systematic problem that should be addressed (and thus warrant
+  a warning) but are likely to occur frequently if they occur at all, so later
+  occurrences are demoted to debug level.
 
 - `LogTrace(BCLog::CATEGORY, fmt, params...)` should be used in place of
   `LogDebug` for log messages that would be unusable on a production system,

@@ -1,23 +1,39 @@
 ## Updated RPCs
 
-- `listtransactions`, `listsinceblock` and `listpendingtransactions` no longer
-  report a `txid` for entries of an output-storage wallet
-  (`storage_output=true`) that the wallet holds as a bare output, without the
-  transaction that created it (`"output_storage": true`: payments received from
-  others, staking rewards). Those entries used to carry the output id under
-  `txid`, a copy of their `outid` that is not a transaction id. The field is now
-  absent instead. `outid` still names the output; `gettxfromoutputhash` (or
-  `getoutputinfo` with `-outindex`) finds the transaction holding it, and
-  `gettransaction` still accepts the `outid` of such an entry. Entries for
-  transactions the wallet built itself are unchanged and keep their `txid`.
-  Rows in `listsinceblock`'s `removed` array are the exception: they come from
-  reading the detached block, so they carry the `txid` of the transaction that
-  held the output.
+- In an output-storage wallet (`storage_output=true`), some entries are
+  received outputs that the wallet holds without the transaction that created
+  them (`"output_storage": true`): payments from others and staking rewards.
+  These entries used to carry the output id under `txid`, a copy of their
+  `outid` and not a transaction id. They now report the transaction that
+  carries the output:
+  - while unconfirmed, the mempool transaction;
+  - once confirmed, the block transaction.
 
-- `gettransaction` called with the `outid` of such an entry still returns that
-  `outid` in its top-level `txid` field, because the field is required there.
-  The value is an output id, not a transaction id; use `gettxfromoutputhash`
-  to find the transaction.
+  The two can differ when the staker merges the send into a block transaction,
+  so the `txid` of an unconfirmed entry can change when it confirms. `outid`
+  still names the output. This applies to `listtransactions`, `listsinceblock`
+  and `listpendingtransactions`.
+
+  Rows written by older versions get their `txid` from their block on the
+  first load. An entry still omits `txid` when its row records none, for
+  example a confirmed row whose block is pruned. `gettxfromoutputhash` (or
+  `getoutputinfo` with `-outindex`) finds the transaction from the `outid`.
+
+- `listreceivedbyaddress` lists only transaction ids under `txids`. It used to
+  mix in the output ids of such outputs. A new `outputs` array lists the output
+  ids received with the address. The two arrays may repeat entries and are not
+  aligned with each other.
+
+- `gettransaction` accepts the `txid` of such an entry as well as its `outid`.
+  Looked up by `txid`, it reports what that transaction paid to this wallet:
+  - It leaves out outputs the listings do not show as received, such as the
+    change of a send of ours that the staker merged into a block transaction.
+  - A transaction that only carries such outputs is "Invalid or non-wallet
+    transaction id", as before.
+
+  Its top-level `txid` is the transaction the matched outputs share, also when
+  looked up by `outid`. It falls back to the hash it was given only when their
+  rows record none.
 
 - `listunspent` on an output-storage wallet lists the change of the wallet's
   own sends once. It used to list it twice, once without an `address`, so the

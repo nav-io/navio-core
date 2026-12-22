@@ -936,6 +936,10 @@ BOOST_FIXTURE_TEST_CASE(session_combined_count_fee, BasicTestingSetup)
              Case{237, 2, 16, 2}, // a full cover set crossing the boundary
              Case{2, 252, 1, 2}, // the output count crosses on its own
              Case{252, 252, 1, 4}, // both counts cross
+             Case{2, 251, 1, 0}, // 252 merged outputs: still one byte
+             Case{2, 237, 16, 2}, // covers alone carry the output count over
+             Case{2, 253, 1, 0}, // already three bytes in the own half
+             Case{237, 237, 16, 4}, // a full cover set crossing both counts
          }) {
         BOOST_TEST_CONTEXT("own " << c.own_inputs << " in / " << c.own_outputs << " out, " << c.covers << " covers")
         {

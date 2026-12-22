@@ -59,7 +59,7 @@ class BlsctOutputStorageConflictTest(BitcoinTestFramework):
         return added.pop()
 
     def receives(self, wallet, txid, pending=False):
-        """The wallet's receive entries for txid (an outid for output-storage entries, which carry no txid)."""
+        """The wallet's receive entries for txid, matched by txid or by outid."""
         rows = wallet.listpendingtransactions("*", 1000) if pending else wallet.listtransactions("*", 1000)
         return [r for r in rows if txid in (r.get("txid"), r.get("outid")) and r["category"] == "receive"]
 

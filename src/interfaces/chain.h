@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
@@ -364,6 +365,10 @@ public:
     //! to be prepared to handle this by ignoring notifications about unknown
     //! removed transactions and already added new transactions.
     virtual void requestMempoolTransactions(Notifications& notifications) = 0;
+
+    //! Same as above, but only for the current mempool transactions among
+    //! `txids`.
+    virtual void requestMempoolTransactions(Notifications& notifications, const std::set<uint256>& txids) = 0;
 
     //! Return true if an assumed-valid chain is in use.
     virtual bool hasAssumedValidChain() = 0;

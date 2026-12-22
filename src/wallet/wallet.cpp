@@ -1312,7 +1312,7 @@ bool CWallet::IsSpentKey(const CScript& scriptPubKey) const
     return false;
 }
 
-CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, const TxState& state, const UpdateWalletOutputFn& update_wout, bool fFlushOnClose, bool rescanning_old_block, const SyncTxState& state_spent, bool fCoinbase, const uint256& spent_by)
+CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, const TxState& state, const UpdateWalletOutputFn& update_wout, bool fFlushOnClose, bool rescanning_old_block, const SyncTxState& state_spent, bool fCoinbase, const uint256& spent_by, const uint256& txid)
 {
     LOCK(cs_wallet);
 
@@ -1326,6 +1326,24 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     CWalletOutput& wout = (*ret.first).second;
     bool fInsertedNew = ret.second;
     bool fUpdated = update_wout && update_wout(wout, fInsertedNew);
+    // Record which transaction carries the output (see m_txid). A confirmed
+    // holder always wins: it is the one on chain, and a send the staker merged
+    // into a block transaction confirms under that transaction's hash. An
+    // unconfirmed holder replaces any holder that is not confirmed, so the
+    // latest mempool transaction carrying the output is named -- after a block
+    // disconnect, typically the block transaction back in the mempool, which
+    // the merged send conflicts with; if the block transaction does not get
+    // back and the send is rebroadcast, the send is named again. The spend-only
+    // path (out == nullptr) is about another transaction and changes nothing.
+    if (out != nullptr && !txid.IsNull() && wout.m_txid != txid) {
+        const bool confirmed_holder{std::holds_alternative<TxStateConfirmed>(state)};
+        const bool mempool_holder{std::holds_alternative<TxStateInMempool>(state)};
+        if (fInsertedNew || wout.m_txid.IsNull() || confirmed_holder ||
+            (mempool_holder && !wout.state<TxStateConfirmed>())) {
+            wout.m_txid = txid;
+            fUpdated = true;
+        }
+    }
     if (fInsertedNew) {
         wout.nTimeReceived = GetTime();
         // When (re)scanning historical blocks — e.g. a wallet imported from a
@@ -1843,7 +1861,8 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
                     outpoint,
                     MakeOutputRef<CTxOut>(std::move(txout)),
                     tx_state, /*update_wout=*/nullptr,
-                    /*fFlushOnClose=*/false, rescanning_old_block, TxStateInactive{}, tx.IsCoinBase());
+                    /*fFlushOnClose=*/false, rescanning_old_block, TxStateInactive{}, tx.IsCoinBase(),
+                    /*spent_by=*/uint256(), /*txid=*/tx.GetHash());
 
                 if (!wout) {
                     throw std::runtime_error("DB error adding output to wallet, write failed");
@@ -3582,7 +3601,9 @@ void CWallet::MirrorBlsctBroadcast(const CTransaction& tx)
             /*fFlushOnClose=*/true,
             /*rescanning_old_block=*/false,
             /*state_spent=*/TxStateInactive{},
-            /*fCoinbase=*/tx.IsCoinBase());
+            /*fCoinbase=*/tx.IsCoinBase(),
+            /*spent_by=*/uint256(),
+            /*txid=*/tx.GetHash());
         if (!wout) output_write_failed = true;
     }
     if (write_failed) {
@@ -3591,6 +3612,61 @@ void CWallet::MirrorBlsctBroadcast(const CTransaction& tx)
     if (output_write_failed) {
         throw std::runtime_error(std::string(__func__) + ": failed to mirror locally-created BLSCT output");
     }
+}
+
+void CWallet::BackfillOutputTxids()
+{
+    AssertLockHeld(cs_wallet);
+    if (!HaveChain()) return;
+
+    // Rows written before m_txid existed name no transaction. A confirmed row
+    // still records its block and its transaction's position in it, so read
+    // each such block once and take the hash from there. An unconfirmed
+    // legacy row gets its hash when the transaction is next delivered. A row
+    // whose block is pruned, or that its block does not place, stays
+    // unresolved and is retried on the next load; the pruned check needs no
+    // disk access, so a pruned wallet only pays for blocks it can read.
+    std::map<uint256, std::pair<int, std::vector<std::pair<COutPoint, int>>>> rows_by_block;
+    for (const auto& [outpoint, wout] : mapOutputs) {
+        if (!wout.m_txid.IsNull()) continue;
+        if (const auto* conf = wout.state<TxStateConfirmed>()) {
+            auto& [height, rows] = rows_by_block[conf->confirmed_block_hash];
+            height = conf->confirmed_block_height;
+            rows.emplace_back(outpoint, conf->position_in_block);
+        }
+    }
+    if (rows_by_block.empty()) return;
+
+    WalletBatch batch(GetDatabase());
+    size_t resolved{0}, unresolved{0}, write_failed{0};
+    for (const auto& [block_hash, height_rows] : rows_by_block) {
+        const auto& [height, rows] = height_rows;
+        CBlock block;
+        if (!chain().haveBlockOnDisk(height) || !chain().findBlock(block_hash, FoundBlock().data(block))) {
+            unresolved += rows.size();
+            continue;
+        }
+        for (const auto& [outpoint, pos] : rows) {
+            // Check the position against the block rather than trusting it:
+            // the row must be one of that transaction's outputs.
+            if (pos < 0 || static_cast<size_t>(pos) >= block.vtx.size()) {
+                ++unresolved;
+                continue;
+            }
+            const CTransaction& tx{*block.vtx[pos]};
+            const auto& ids{tx.GetOutputIds()};
+            if (std::find(ids.begin(), ids.end(), outpoint.hash) == ids.end()) {
+                ++unresolved;
+                continue;
+            }
+            CWalletOutput& wout{mapOutputs.at(outpoint)};
+            wout.m_txid = tx.GetHash();
+            // Memory has it either way; a failed write retries on next load.
+            if (!batch.WriteOutput(outpoint, wout)) ++write_failed;
+            ++resolved;
+        }
+    }
+    WalletLogPrintf("Recorded the transaction of %u output(s) from their blocks (%u not saved); %u could not be resolved\n", resolved, write_failed, unresolved);
 }
 
 DBErrors CWallet::LoadWallet()
@@ -3633,8 +3709,12 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // and its inputs stay spent with no transaction left to account for them.
     std::vector<COutPoint> zapped_outputs;
     std::vector<std::pair<COutPoint, uint256>> zapped_spends;
-    // Set when an unconfirmed output of a merged send goes; see below.
-    bool resync_mempool{false};
+    // The transactions an unconfirmed output of a merged send may be restored
+    // from; see below.
+    std::set<uint256> merging_txids;
+    // The wallet transactions that spend an output erased with the send; see
+    // below.
+    std::set<uint256> child_txids;
     for (const uint256& hash : vHashOut) {
         const auto& it = mapWallet.find(hash);
         wtxOrdered.erase(it->second.m_it_wtxOrdered);
@@ -3643,12 +3723,12 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         // transaction and confirmed its outputs, which are on chain and so
         // stay. Unconfirmed outputs of a send whose inputs another
         // transaction spent were conflicted, not merged, and go.
-        bool merged_elsewhere{false};
+        std::set<uint256> merged_into;
         for (const auto& txin : it->second.tx->vin) {
             zapped_spends.emplace_back(txin.prevout, hash);
             const auto spent = mapOutputs.find(txin.prevout);
             if (spent != mapOutputs.end() && !spent->second.m_spent_by.IsNull() && spent->second.m_spent_by != hash) {
-                merged_elsewhere = true;
+                merged_into.insert(spent->second.m_spent_by);
             }
             auto range = mapTxSpends.equal_range(txin.prevout);
             for (auto iter = range.first; iter != range.second; ++iter) {
@@ -3660,9 +3740,9 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         }
         for (const Outid& out_id : it->second.tx->GetOutputIds()) {
             const auto row = mapOutputs.find(COutPoint(out_id));
-            if (!merged_elsewhere || row == mapOutputs.end() || !row->second.state<TxStateConfirmed>()) {
+            if (merged_into.empty() || row == mapOutputs.end() || !row->second.state<TxStateConfirmed>()) {
                 zapped_outputs.emplace_back(out_id);
-                if (merged_elsewhere && row != mapOutputs.end()) resync_mempool = true;
+                if (row != mapOutputs.end()) merging_txids.insert(merged_into.begin(), merged_into.end());
             }
             const auto idx = mapOutpointHashToWalletTx.find(out_id.ToUint256());
             if (idx != mapOutpointHashToWalletTx.end() && idx->second == &it->second) {
@@ -3709,6 +3789,12 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
         if (mapOutputs.erase(outpoint) && !output_batch.EraseOutput(outpoint)) {
             output_db_error = true;
         }
+        // The erased row lost its record of being spent, although
+        // mapTxSpends still names the spender.
+        const auto spends = mapTxSpends.equal_range(outpoint);
+        for (auto iter = spends.first; iter != spends.second; ++iter) {
+            child_txids.insert(iter->second);
+        }
     }
     // Notify only once the index is consistent again, since a handler may
     // look outputs up.
@@ -3718,10 +3804,21 @@ DBErrors CWallet::ZapSelectTx(std::vector<uint256>& vHashIn, std::vector<uint256
     // An unconfirmed output of a merged send also belongs to the transaction
     // it was merged into, which may be in the mempool (typically a block
     // transaction back there after its block was disconnected). The zap erased
-    // the row, so sync the mempool again to restore it from that transaction,
-    // as the block scan does once it confirms. A transaction that only
-    // conflicted with the send does not carry its outputs, so restores nothing.
-    if (resync_mempool && HaveChain()) chain().requestMempoolTransactions(*this);
+    // the row, so deliver those transactions again to restore it from them, as
+    // the block scan does once it confirms. Only they are delivered: the rest
+    // of the mempool includes transactions the user removed on purpose, and
+    // the send itself is never among them (its own hash is not a merger). A
+    // transaction that only conflicted with the send does not carry its
+    // outputs, so restores nothing. A restored row is unspent, so the wallet
+    // transactions that spent it are delivered too, once the merging ones
+    // have recreated it, to mark it spent by them again. A spender's own
+    // rows keep their spends, so a longer chain needs nothing more, unless that
+    // spender was zapped too: its rows are then erased rows themselves, and
+    // their spenders are collected the same way.
+    if (!merging_txids.empty() && HaveChain()) {
+        chain().requestMempoolTransactions(*this, merging_txids);
+        if (!child_txids.empty()) chain().requestMempoolTransactions(*this, child_txids);
+    }
 
     if (nZapSelectTxRet == DBErrors::NEED_REWRITE) {
         if (GetDatabase().Rewrite("\x04pool")) {
@@ -4677,6 +4774,8 @@ bool CWallet::AttachChain(const std::shared_ptr<CWallet>& walletInstance, interf
         walletInstance->GetDatabase().IncrementUpdateCounter();
     }
     walletInstance->m_attaching_chain = false;
+
+    walletInstance->BackfillOutputTxids();
 
     return true;
 }
