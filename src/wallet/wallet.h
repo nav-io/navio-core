@@ -591,8 +591,10 @@ public:
      * mempool sync (a merged form, or a block tx back in the mempool after a
      * disconnect) only lowers it. A coin first seen in a block (a rescan of
      * a fresh wallet, or a tx that never reached our mempool) has no relayed
-     * form to score: it scores from our own inputs alone, as if nothing were
-     * mixed in, so a score never overstates the ambiguity.
+     * form to score: our change and a cover coming back score from our own
+     * inputs alone, as if nothing were mixed in, and any other coin of ours
+     * (a payment merged in from a send we never saw) scores 0, so a score
+     * never overstates the ambiguity.
      *
      * A coin's descendants are not rescored when its score changes; they are
      * when their own transaction is synced again.
@@ -601,7 +603,7 @@ public:
     std::optional<PrivacyMilliBits> GetCoinPrivacyMilliBits(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! The score of the coins of ours that `tx` creates, from what it spends.
     //! Without `count_foreign`, only our own inputs count (see above).
-    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign = true) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Our coins' known scores among `tx`'s outputs, by outid: taken before a
     //! block tx replaces the sends it merged, to carry their scores over.
     std::map<uint256, PrivacyMilliBits> GetKnownOutputPrivacyScores(const CTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);

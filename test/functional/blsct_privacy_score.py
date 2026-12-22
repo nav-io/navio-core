@@ -19,7 +19,10 @@ Checked, for an output-storage producer and a full-transaction one:
 - an own send's change takes the lowest score of the coins it spends: the
   mixed coin alone keeps its score, together with a fresh receive it drops
   to 0;
-- the scores survive a restart and rescanblockchain rebuilds the same ones.
+- a block merging our send with an unrelated one keeps the score as relayed;
+- the scores survive a restart, for both storage modes. A wallet restored
+  from the seed rebuilds them on rescanblockchain from the blocks alone, with
+  only its own inputs counting: the sender's change, mixed live, scores 0.
 """
 
 import math
@@ -189,16 +192,29 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         assert_equal(list(self.scores(producer).values()), [Decimal(0)] * len(self.scores(producer)))
         self.wait_until(lambda: len(self.scores(sender)) == 2, timeout=60)
 
-        self.log.info("Scores survive a restart; rescanblockchain rebuilds the same ones")
-        before = self.scores(sender)
+        self.log.info("Scores survive a restart, for both storage modes")
+        sender_before = self.scores(sender)
+        assert sender_score in sender_before.values(), sender_before
         n0.unloadwallet(f"sender_{suffix}")
         n0.loadwallet(f"sender_{suffix}")
-        assert_equal(self.scores(sender), before)
-        sender.rescanblockchain()
-        assert_equal(self.scores(sender), before)
-        before = self.scores(producer)
-        producer.rescanblockchain()
-        assert_equal(self.scores(producer), before)
+        assert_equal(self.scores(sender), sender_before)
+        producer_before = self.scores(producer)
+        n1.unloadwallet(f"producer_{suffix}")
+        n1.loadwallet(f"producer_{suffix}")
+        assert_equal(self.scores(producer), producer_before)
+
+        self.log.info("A wallet restored from the seed rebuilds the scores from blocks, own inputs only")
+        # The restored wallet sees every tx in a block first, so the sender's
+        # change from the aggregate counts only the sender's own inputs: 0,
+        # below the score it had live. A rescan that recorded nothing would
+        # leave them null.
+        for node, wallet, name, storage_output in ((n0, sender, f"sender_{suffix}", True),
+                                                   (n1, producer, f"producer_{suffix}", storage)):
+            node.createwallet(wallet_name=f"{name}_restored", blsct=True, storage_output=storage_output,
+                              mnemonic=wallet.dumpmnemonic())
+            restored = node.get_wallet_rpc(f"{name}_restored")
+            restored.rescanblockchain()
+            assert_equal(self.scores(restored), {outid: Decimal(0) for outid in self.scores(wallet)})
 
 
 if __name__ == "__main__":

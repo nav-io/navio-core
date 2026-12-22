@@ -21,8 +21,11 @@
   the staker merged our send into keeps the score the send gave (mempool
   watchers had already seen the send alone), and another relayed form can
   only lower it. A coin whose transaction this wallet first sees in a block
-  (a rescan of a new wallet, or a transaction that never reached the node's
-  mempool) counts only its own inputs, so the score never overstates the
+  (a rescan of a new wallet, a node that was offline or runs `-blocksonly`,
+  or a transaction that never reached the node's mempool) counts only its
+  own inputs, and only for change and a served cover coming back; any other
+  coin of ours in it, such as a payment from a send the staker merged into
+  the same block transaction, scores 0. So the score never overstates the
   ambiguity. It is stored with the coin, for both output-storage and
   full-transaction wallets; the storage format is backward compatible.
 - The score measures ambiguity towards an outside observer only. The
@@ -32,4 +35,7 @@
 - `listblsctunspent` and `listunspent` (for BLSCT coins) report it as
   `privacy_bits`, a number with three decimals, or `null` when it is unknown.
   Coins synced before this version, and coins whose transaction spends such
-  a coin, are unknown until `rescanblockchain` is run.
+  a coin, are unknown until `rescanblockchain` is run. A rescan sees every
+  transaction in a block, so it fills them in from our own inputs only: a
+  coin that was mixed with other wallets' inputs while it was relayed gets a
+  lower score than it would have got live, often 0.
