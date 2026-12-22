@@ -9,7 +9,7 @@
 #include <blsct/pos/pos.h>
 #include <blsct/pos/pos_async_verifier.h>
 #include <blsct/pos/proof_logic.h>
-#include <blsct/set_mem_proof/set_mem_proof_prover.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <blsct/tokens/predicate_exec.h>
 #include <blsct/wallet/txfactory_global.h>
 #include <chain.h>

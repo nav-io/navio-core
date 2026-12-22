@@ -5,6 +5,7 @@
 #include <blsct/common.h>
 #include <blsct/pos/proof.h>
 #include <blsct/range_proof/generators.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <util/string.h>
 
 #include <chrono>

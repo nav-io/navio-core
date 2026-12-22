@@ -4,6 +4,7 @@
 
 #include <blsct/pos/pos.h>
 #include <blsct/pos/proof_logic.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <logging.h>
 #include <util/strencodings.h>
 

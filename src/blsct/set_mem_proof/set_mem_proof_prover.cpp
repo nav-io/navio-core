@@ -8,6 +8,7 @@
 #include <blsct/building_block/imp_inner_prod_arg.h>
 #include <blsct/building_block/lazy_points.h>
 #include <blsct/common.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <blsct/set_mem_proof/set_mem_proof_prover.h>
 #include <blsct/set_mem_proof/set_mem_proof_setup.h>
 
