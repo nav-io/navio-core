@@ -782,6 +782,46 @@ BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
         std::vector<Fr> ks{Fr::one(), Fr::one()};
         BOOST_CHECK(g1_msm_vartime(ps, ks)->is_degenerate());
     }
+    // Repeated scalars, as for the range-proof Gi terms (all times -z): the
+    // MSM merges the terms sharing a scalar, here with equal and opposite
+    // points among them, plus one group that sums to the identity, in
+    // between terms with scalars of their own.
+    {
+        const Fr k = rand_fr(), k2 = rand_fr();
+        std::vector<G1> ps;
+        std::vector<G2> qs;
+        std::vector<Fr> ks;
+        ps.reserve(203);
+        qs.reserve(83);
+        ks.reserve(203);
+        G1 want1 = G1::infinity();
+        G2 want2 = G2::infinity();
+        for (size_t i = 0; i < 200; ++i) {
+            G1 p = i % 4 == 0 ? g1 : g1.mul(rand_fr());
+            if (i % 9 == 5) p = -ps[i - 1];
+            const Fr ki = i % 10 == 7 ? rand_fr() : k;
+            ps.push_back(p);
+            ks.push_back(ki);
+            want1 += p.mul_generic(ki);
+            if (i < 80) {
+                G2 q = i % 4 == 0 ? g2 : g2.mul(rand_fr());
+                if (i % 9 == 5) q = -qs[i - 1];
+                qs.push_back(q);
+                want2 += q.mul_generic(ki);
+            }
+        }
+        const G1 p = g1.mul(rand_fr());
+        const G2 q = g2.mul(rand_fr());
+        for (const G1& t : {p, -p, p.dbl() - p.dbl()}) {
+            ps.push_back(t);
+            ks.push_back(k2);
+        }
+        for (const G2& t : {q, -q, q - q}) qs.push_back(t);
+        std::vector<Fr> ks_q(ks.begin(), ks.begin() + 80);
+        ks_q.insert(ks_q.end(), 3, k2);
+        BOOST_CHECK(*g1_msm_vartime(ps, ks) == want1);
+        BOOST_CHECK(*g2_msm_vartime(qs, ks_q) == want2);
+    }
 
     // Subgroup checks against [r]P == 0 on cofactor-torsion points [r]R,
     // and cofactor clearing against the complete-formula versions.

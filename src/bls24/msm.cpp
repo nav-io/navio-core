@@ -20,7 +20,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 BLS24_NS_BEGIN
@@ -105,6 +107,9 @@ unsigned pippenger_window(size_t n, unsigned bits)
 //! (Montgomery's trick), so an addition costs about 5M + 1S + 1/kBatch of an
 //! inversion instead of a Jacobian mixed addition's 7M + 4S. A bucket can
 //! appear once per batch; a second addition to it waits in a queue.
+//! (Repeated scalars would make that queue as deep as the number of points
+//! sharing a scalar, a batch and a re-copy of the queue per point; g1_msm
+//! and g2_msm merge those terms first, see merge_equal_scalars.)
 template <class F>
 class AffineBuckets
 {
@@ -123,7 +128,7 @@ public:
     void add(uint32_t b, const Affine<F>& P)
     {
         if (m_busy[b]) {
-            m_wait.push_back({b, P});
+            m_wait.push_back({P, b});
             return;
         }
         if (!m_has[b]) {
@@ -142,9 +147,9 @@ public:
     {
         while (!m_idx.empty() || !m_wait.empty()) {
             flush();
-            std::vector<std::pair<uint32_t, Affine<F>>> w;
+            std::vector<Pending> w;
             w.swap(m_wait);
-            for (const auto& [b, P] : w) add(b, P);
+            for (const Pending& e : w) add((uint32_t)e.b, e.P);
         }
     }
 
@@ -210,7 +215,14 @@ private:
     std::vector<Affine<F>> m_pt;
     std::vector<F> m_num, m_den, m_pre;
     std::vector<uint8_t> m_cancel;
-    std::vector<std::pair<uint32_t, Affine<F>>> m_wait;
+    //! A queued addition. The bucket index is 64 bits so the struct has no
+    //! padding: copying uninitialised padding costs MemorySanitizer an
+    //! origin stack trace per copy (track-origins=2).
+    struct Pending {
+        Affine<F> P;
+        uint64_t b;
+    };
+    std::vector<Pending> m_wait;
 };
 
 //! sum_{b < nb} (b + 1) B_{first + b} by running sums.
@@ -398,6 +410,54 @@ bool to_affine_all(std::span<const Point<T>> pts, std::vector<Affine<typename T:
 template <class T>
 Point<T> degenerate() { return {T::F::zero(), T::F::zero(), T::F::zero()}; }
 
+//! The terms [ks[j]] A[j] with zero scalars dropped and the terms sharing a
+//! scalar merged: [k]P_1 + ... + [k]P_m = [k](P_1 + ... + P_m), m - 1 mixed
+//! additions in place of m multiplications. Repeated scalars are common (the
+//! range-proof Gi terms all carry -z), and unmerged they would also put all
+//! their points in the same bucket of every Pippenger window.
+template <class F>
+void merge_equal_scalars(const std::vector<Affine<F>>& A, std::span<const Fr> ks,
+                         std::vector<Affine<F>>& out_pts, std::vector<Fr>& out_ks)
+{
+    using Canon = std::array<uint64_t, Fr::N>;
+    std::vector<Canon> can(A.size());
+    std::vector<size_t> ord;
+    ord.reserve(A.size());
+    for (size_t j = 0; j < A.size(); ++j) {
+        if (ks[j].is_zero()) continue;
+        can[j] = ks[j].to_canonical();
+        ord.push_back(j);
+    }
+    std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return can[a] < can[b]; });
+    std::vector<Jac<F>> sums;
+    std::vector<Fr> sum_ks;
+    out_pts.reserve(ord.size());
+    out_ks.reserve(ord.size());
+    for (size_t s = 0; s < ord.size();) {
+        size_t e = s + 1;
+        while (e < ord.size() && can[ord[e]] == can[ord[s]]) ++e;
+        if (e - s == 1) {
+            out_pts.push_back(A[ord[s]]);
+            out_ks.push_back(ks[ord[s]]);
+        } else {
+            Jac<F> acc = Jac<F>::infinity();
+            for (size_t t = s; t < e; ++t) acc = add_mixed(acc, A[ord[t]]);
+            sums.push_back(acc);
+            sum_ks.push_back(ks[ord[s]]);
+        }
+        s = e;
+    }
+    if (sums.empty()) return;
+    std::vector<Affine<F>> aff(sums.size());
+    const auto ok = std::make_unique<bool[]>(sums.size());
+    batch_to_affine(sums.data(), sums.size(), aff.data(), ok.get());
+    for (size_t i = 0; i < sums.size(); ++i) {
+        if (!ok[i]) continue; // the merged points summed to the identity
+        out_pts.push_back(aff[i]);
+        out_ks.push_back(sum_ks[i]);
+    }
+}
+
 } // namespace
 
 G1 g1_mul_vartime(const G1& P, const Fr& k)
@@ -428,13 +488,16 @@ std::optional<G1> g1_msm(std::span<const G1> pts, std::span<const Fr> sc)
     std::vector<Affine<Fp>> A;
     std::vector<size_t> idx;
     if (!to_affine_all<G1Traits>(pts, A, idx)) return degenerate<G1Traits>();
+    std::vector<Fr> ks(idx.size());
+    for (size_t j = 0; j < idx.size(); ++j) ks[j] = sc[idx[j]];
+    std::vector<Affine<Fp>> M;
+    std::vector<Fr> MK;
+    merge_equal_scalars(A, ks, M, MK);
     std::vector<Affine<Fp>> B;
     std::vector<Limbs4> K;
-    B.reserve(2 * A.size());
-    K.reserve(2 * A.size());
-    for (size_t j = 0; j < A.size(); ++j) {
-        if (!sc[idx[j]].is_zero()) g1_split(A[j], sc[idx[j]], B, K);
-    }
+    B.reserve(2 * M.size());
+    K.reserve(2 * M.size());
+    for (size_t j = 0; j < M.size(); ++j) g1_split(M[j], MK[j], B, K);
     return to_point<G1Traits>(msm_terms(B, K, 206));
 }
 
@@ -444,13 +507,16 @@ std::optional<G2> g2_msm(std::span<const G2> pts, std::span<const Fr> sc)
     std::vector<Affine<Fp4>> A;
     std::vector<size_t> idx;
     if (!to_affine_all<G2Traits>(pts, A, idx)) return degenerate<G2Traits>();
+    std::vector<Fr> ks(idx.size());
+    for (size_t j = 0; j < idx.size(); ++j) ks[j] = sc[idx[j]];
+    std::vector<Affine<Fp4>> M;
+    std::vector<Fr> MK;
+    merge_equal_scalars(A, ks, M, MK);
     std::vector<Affine<Fp4>> B;
     std::vector<Limbs4> K;
-    B.reserve(8 * A.size());
-    K.reserve(8 * A.size());
-    for (size_t j = 0; j < A.size(); ++j) {
-        if (!sc[idx[j]].is_zero()) g2_split(A[j], sc[idx[j]], B, K);
-    }
+    B.reserve(8 * M.size());
+    K.reserve(8 * M.size());
+    for (size_t j = 0; j < M.size(); ++j) g2_split(M[j], MK[j], B, K);
     return to_point<G2Traits>(msm_terms(B, K, 52));
 }
 
