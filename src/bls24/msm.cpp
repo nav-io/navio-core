@@ -73,6 +73,8 @@ void wnaf_digits(const Limbs4& k, unsigned w, std::vector<int8_t>& out)
 // Rough costs in base-field-multiplication units for algorithm selection.
 // Only ratios matter; the same numbers serve both curves.
 constexpr double kMadd = 10, kAdd = 15, kDbl = 6, kInv = 200;
+//! Fewest terms for which batched affine buckets beat Jacobian ones.
+constexpr size_t kAffineMin = 64;
 
 unsigned straus_width(unsigned bits) { return bits > 128 ? 5 : 4; }
 
@@ -306,12 +308,42 @@ Jac<F> pippenger(const std::vector<Affine<F>>& B, const std::vector<Limbs4>& K, 
     return acc;
 }
 
+//! Pippenger with the buckets of all windows filled in one pass of batched
+//! affine additions (enough distinct buckets to keep the batches full).
+template <class F>
+Jac<F> pippenger_affine(const std::vector<Affine<F>>& B, const std::vector<Limbs4>& K, unsigned bits, unsigned c)
+{
+    const size_t n = B.size();
+    const unsigned windows = (bits + c - 1) / c + 1;
+    const size_t nb = size_t{1} << (c - 1);
+    AffineBuckets<F> bk(nb * windows);
+    std::vector<int32_t> dig(windows);
+    for (size_t i = 0; i < n; ++i) {
+        signed_digits(K[i], c, windows, dig.data());
+        for (unsigned j = 0; j < windows; ++j) {
+            const int32_t d = dig[j];
+            if (d > 0) bk.add((uint32_t)(j * nb + d - 1), B[i]);
+            if (d < 0) bk.add((uint32_t)(j * nb - d - 1), {B[i].x, -B[i].y});
+        }
+    }
+    bk.finish();
+    Jac<F> acc = Jac<F>::infinity();
+    for (unsigned j = windows; j-- > 0;) {
+        if (!acc.is_inf()) {
+            for (unsigned t = 0; t < c; ++t) acc = dbl(acc);
+        }
+        acc = add(acc, bucket_sum(bk, j * nb, nb));
+    }
+    return acc;
+}
+
 template <class F>
 Jac<F> msm_terms(const std::vector<Affine<F>>& B, const std::vector<Limbs4>& K, unsigned bits)
 {
     if (B.empty()) return Jac<F>::infinity();
     const unsigned c = pippenger_window(B.size(), bits);
     if (straus_cost(B.size(), bits) <= pippenger_cost(B.size(), bits, c)) return straus(B, K, bits);
+    if (B.size() >= kAffineMin) return pippenger_affine(B, K, bits, c);
     return pippenger(B, K, bits, c);
 }
 
