@@ -8,7 +8,10 @@
 #include <blsct/arith/bls24/bls24_g1point.h>
 #include <blsct/arith/bls24/bls24_scalar.h>
 
+#include <blsct/arith/elements.h>
+
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 template <typename T>
@@ -22,6 +25,29 @@ struct LazyPoint;
  */
 struct Bls24Util {
     static Bls24G1Point MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n, size_t threads = 0);
+
+    //! Generators covered by the fixed-base tables: Gi[0..prefix) and
+    //! Hi[0..prefix), the same prefix FixedBaseCache uses for Blst.
+    static constexpr size_t FIXED_BASE_PREFIX{128};
+
+    /**
+     * sum_{i < mn} gs[i] Gi[i] + hs[i] Hi[i] from process-wide precomputed
+     * tables (bls24::G1FixedBases over the range-proof generators, built on
+     * first use). The BP+ verifier calls this for its Gi/Hi terms in place
+     * of the generic MSM (range_proof_logic.cpp); the sum is the same.
+     * std::nullopt if mn exceeds the prefix, the generators are not the ones
+     * the tables were built from, or building them failed: the caller then
+     * takes the generic MSM.
+     */
+    template <typename Gens>
+    static std::optional<Bls24G1Point> FixedBaseGiHi(const Gens& gens, const Elements<Bls24Scalar>& gs,
+                                                     const Elements<Bls24Scalar>& hs, size_t mn)
+    {
+        return FixedBaseGiHiImpl(*gens.Gi, *gens.Hi, gs, hs, mn);
+    }
+    static std::optional<Bls24G1Point> FixedBaseGiHiImpl(const Elements<Bls24G1Point>& gi, const Elements<Bls24G1Point>& hi,
+                                                         const Elements<Bls24Scalar>& gs, const Elements<Bls24Scalar>& hs,
+                                                         size_t mn);
 
     static void SetDefaultThreads(size_t threads);
     static size_t DefaultThreads();

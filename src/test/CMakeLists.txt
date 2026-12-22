@@ -46,6 +46,7 @@ add_executable(test_navio
   bloom_tests.cpp
   blsct_signature_checker_tests.cpp
   blsct/arith/elements_tests.cpp
+  blsct/bls24_fixed_base_tests.cpp
   blsct/arith/blst/blst_g1point_tests.cpp
   blsct/arith/blst/blst_integration_tests.cpp
   blsct/arith/blst/blst_scalar_tests.cpp

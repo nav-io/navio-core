@@ -98,6 +98,147 @@ unsigned pippenger_window(size_t n, unsigned bits)
     return best;
 }
 
+//! Buckets in affine coordinates, filled with batched affine additions:
+//! the slopes of up to kBatch pending additions share one inversion
+//! (Montgomery's trick), so an addition costs about 5M + 1S + 1/kBatch of an
+//! inversion instead of a Jacobian mixed addition's 7M + 4S. A bucket can
+//! appear once per batch; a second addition to it waits in a queue.
+template <class F>
+class AffineBuckets
+{
+public:
+    explicit AffineBuckets(size_t nb) : m_b(nb), m_has(nb, 0), m_busy(nb, 0)
+    {
+        m_batch = std::max<size_t>(16, std::min<size_t>(256, nb / 2));
+        m_idx.reserve(m_batch);
+        m_pt.reserve(m_batch);
+        m_num.resize(m_batch);
+        m_den.resize(m_batch);
+        m_pre.resize(m_batch);
+        m_cancel.resize(m_batch);
+    }
+
+    void add(uint32_t b, const Affine<F>& P)
+    {
+        if (m_busy[b]) {
+            m_wait.push_back({b, P});
+            return;
+        }
+        if (!m_has[b]) {
+            m_b[b] = P;
+            m_has[b] = 1;
+            return;
+        }
+        m_busy[b] = 1;
+        m_idx.push_back(b);
+        m_pt.push_back(P);
+        if (m_idx.size() == m_batch) flush();
+    }
+
+    //! Completes every queued addition.
+    void finish()
+    {
+        while (!m_idx.empty() || !m_wait.empty()) {
+            flush();
+            std::vector<std::pair<uint32_t, Affine<F>>> w;
+            w.swap(m_wait);
+            for (const auto& [b, P] : w) add(b, P);
+        }
+    }
+
+    bool has(size_t b) const { return m_has[b]; }
+    const Affine<F>& get(size_t b) const { return m_b[b]; }
+    size_t size() const { return m_b.size(); }
+
+private:
+    void flush()
+    {
+        const size_t n = m_idx.size();
+        if (n == 0) return;
+        // slope numerators and denominators
+        for (size_t k = 0; k < n; ++k) {
+            const Affine<F>& A = m_b[m_idx[k]];
+            const Affine<F>& P = m_pt[k];
+            m_cancel[k] = 0;
+            if (A.x == P.x) {
+                if (A.y == P.y && !A.y.is_zero()) { // doubling
+                    const F xx = A.x.sqr();
+                    m_num[k] = xx.dbl() + xx;
+                    m_den[k] = A.y.dbl();
+                } else { // P + (-P) = O
+                    m_cancel[k] = 1;
+                    m_num[k] = F::zero();
+                    m_den[k] = F::one();
+                }
+            } else {
+                m_num[k] = P.y - A.y;
+                m_den[k] = P.x - A.x;
+            }
+        }
+        F acc = F::one();
+        for (size_t k = 0; k < n; ++k) {
+            m_pre[k] = acc;
+            acc = acc * m_den[k];
+        }
+        F inv = acc.inv_vartime();
+        for (size_t k = n; k-- > 0;) {
+            const F dk = inv * m_pre[k];
+            inv = inv * m_den[k];
+            const uint32_t b = m_idx[k];
+            Affine<F>& A = m_b[b];
+            const Affine<F>& P = m_pt[k];
+            if (m_cancel[k]) {
+                m_has[b] = 0;
+            } else {
+                const F lambda = m_num[k] * dk;
+                const F x3 = lambda.sqr() - A.x - P.x;
+                A.y = lambda * (A.x - x3) - A.y;
+                A.x = x3;
+            }
+            m_busy[b] = 0;
+        }
+        m_idx.clear();
+        m_pt.clear();
+    }
+
+    std::vector<Affine<F>> m_b;
+    std::vector<uint8_t> m_has, m_busy;
+    size_t m_batch;
+    std::vector<uint32_t> m_idx;
+    std::vector<Affine<F>> m_pt;
+    std::vector<F> m_num, m_den, m_pre;
+    std::vector<uint8_t> m_cancel;
+    std::vector<std::pair<uint32_t, Affine<F>>> m_wait;
+};
+
+//! sum_{b < nb} (b + 1) B_{first + b} by running sums.
+template <class F>
+Jac<F> bucket_sum(const AffineBuckets<F>& bk, size_t first, size_t nb)
+{
+    Jac<F> running = Jac<F>::infinity(), sum = Jac<F>::infinity();
+    for (size_t b = nb; b-- > 0;) {
+        if (bk.has(first + b)) running = add_mixed(running, bk.get(first + b));
+        sum = add(sum, running);
+    }
+    return sum;
+}
+template <class F>
+Jac<F> bucket_sum(const AffineBuckets<F>& bk) { return bucket_sum(bk, 0, bk.size()); }
+
+//! Signed base-2^c digits of k (windows digits, the last absorbs the carry),
+//! each in (-2^(c-1), 2^(c-1)].
+inline void signed_digits(const Limbs4& k, unsigned c, unsigned windows, int32_t* out)
+{
+    const int64_t full = int64_t{1} << c, half = full >> 1;
+    int64_t carry = 0;
+    for (unsigned j = 0; j < windows; ++j) {
+        int64_t d = (int64_t)window_bits(k, j * c, c) + carry;
+        carry = d > half;
+        if (carry) d -= full;
+        out[j] = (int32_t)d;
+    }
+}
+
 template <class F>
 Jac<F> straus(const std::vector<Affine<F>>& B, const std::vector<Limbs4>& K, unsigned bits)
 {
@@ -140,18 +281,9 @@ Jac<F> pippenger(const std::vector<Affine<F>>& B, const std::vector<Limbs4>& K, 
 {
     const size_t n = B.size();
     const unsigned windows = (bits + c - 1) / c + 1; // + 1 absorbs the last carry
-    const int64_t full = int64_t{1} << c, half = full >> 1;
     std::vector<int32_t> dig(n * windows);
-    for (size_t i = 0; i < n; ++i) {
-        int64_t carry = 0;
-        for (unsigned j = 0; j < windows; ++j) {
-            int64_t d = (int64_t)window_bits(K[i], j * c, c) + carry;
-            carry = d > half;
-            if (carry) d -= full;
-            dig[i * windows + j] = (int32_t)d; // in (-2^(c-1), 2^(c-1)]
-        }
-    }
-    const size_t nb = (size_t)half;
+    for (size_t i = 0; i < n; ++i) signed_digits(K[i], c, windows, &dig[i * windows]);
+    const size_t nb = size_t{1} << (c - 1);
     std::vector<Jac<F>> bucket(nb);
     Jac<F> acc = Jac<F>::infinity();
     for (unsigned j = windows; j-- > 0;) {
@@ -289,6 +421,79 @@ std::optional<G2> g2_msm(std::span<const G2> pts, std::span<const Fr> sc)
     }
     return to_point<G2Traits>(msm_terms(B, K, 52));
 }
+
+} // namespace vt
+
+G1FixedBases::G1FixedBases(std::span<const G1> bases, unsigned window)
+{
+    using namespace vt;
+    const unsigned c = std::clamp(window, 2u, 16u);
+    const unsigned windows = (206 + c - 1) / c + 1;
+    std::vector<Affine<Fp>> A;
+    std::vector<size_t> idx;
+    if (!to_affine_all<G1Traits>(bases, A, idx)) return;
+    const size_t n = bases.size();
+    std::vector<Jac<Fp>> J(n * windows, Jac<Fp>::infinity());
+    std::vector<uint8_t> inf(n, 1);
+    for (size_t j = 0; j < A.size(); ++j) {
+        const size_t i = idx[j];
+        inf[i] = 0;
+        Jac<Fp> cur = Jac<Fp>::from_affine(A[j]);
+        for (unsigned w = 0; w < windows; ++w) {
+            J[i * windows + w] = cur;
+            if (w + 1 < windows) {
+                for (unsigned t = 0; t < c; ++t) cur = dbl(cur);
+            }
+        }
+    }
+    std::vector<Affine<Fp>> T(J.size());
+    std::unique_ptr<bool[]> ok(new bool[J.size()]);
+    batch_to_affine(J.data(), J.size(), T.data(), ok.get());
+    m_x.resize(T.size());
+    m_y.resize(T.size());
+    for (size_t e = 0; e < T.size(); ++e) {
+        if (!ok[e]) continue; // only the identity's rows (small multiples of subgroup points never vanish)
+        m_x[e] = T[e].x;
+        m_y[e] = T[e].y;
+    }
+    m_inf = std::move(inf);
+    m_n = n;
+    m_c = c;
+    m_windows = windows;
+}
+
+std::optional<G1> G1FixedBases::msm_vartime(std::span<const size_t> idx, std::span<const Fr> scalars) const
+{
+    using namespace vt;
+    if (idx.size() != scalars.size()) return std::nullopt;
+    for (size_t i : idx) {
+        if (i >= m_n) return std::nullopt;
+    }
+    static const Fp beta = fpc(params::kBeta);
+    AffineBuckets<Fp> bk(size_t{1} << (m_c - 1));
+    std::vector<int32_t> da(m_windows), db(m_windows);
+    for (size_t t = 0; t < idx.size(); ++t) {
+        const size_t i = idx[t];
+        if (m_inf[i] || scalars[t].is_zero()) continue;
+        Limbs4 a, b;
+        g1_glv_split(scalars[t], a, b);
+        signed_digits(a, m_c, m_windows, da.data());
+        signed_digits(b, m_c, m_windows, db.data());
+        for (unsigned w = 0; w < m_windows; ++w) {
+            const size_t e = i * m_windows + w;
+            if (const int32_t d = da[w]) {
+                bk.add((uint32_t)((d > 0 ? d : -d) - 1), {m_x[e], d > 0 ? m_y[e] : -m_y[e]});
+            }
+            if (const int32_t d = db[w]) { // -phi(Q) = (beta x, -y)
+                bk.add((uint32_t)((d > 0 ? d : -d) - 1), {m_x[e] * beta, d > 0 ? -m_y[e] : m_y[e]});
+            }
+        }
+    }
+    bk.finish();
+    return to_point<G1Traits>(bucket_sum(bk));
+}
+
+namespace vt {
 
 template <class F>
 Jac<F> mul_u64(const Jac<F>& P, uint64_t k)

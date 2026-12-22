@@ -6,7 +6,11 @@
 
 #include <util/check.h>
 
+#include <algorithm>
 #include <atomic>
+#include <exception>
+#include <memory>
+#include <mutex>
 #include <span>
 
 namespace {
@@ -29,6 +33,60 @@ Bls24G1Point Bls24Util::MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars,
                                                    std::span<const bls24::Fr>{exps.data(), exps.size()})));
     for (auto& e : exps) memory_cleanse(&e, sizeof(e));
     return ret;
+}
+
+namespace {
+struct GiHiTables {
+    bls24::G1FixedBases tab;
+    size_t prefix{0};
+    bls24::G1 gi0, hi0; //!< first generators, to recognise the set
+};
+} // namespace
+
+std::optional<Bls24G1Point> Bls24Util::FixedBaseGiHiImpl(const Elements<Bls24G1Point>& gi, const Elements<Bls24G1Point>& hi,
+                                                         const Elements<Bls24Scalar>& gs, const Elements<Bls24Scalar>& hs,
+                                                         size_t mn)
+{
+    static std::once_flag once;
+    static std::unique_ptr<GiHiTables> tables;
+    std::call_once(once, [&] {
+        // A failed build (bad_alloc) leaves the tables absent for good: the
+        // generic MSM keeps working, and verification never retries the
+        // allocation.
+        try {
+            auto t = std::make_unique<GiHiTables>();
+            t->prefix = std::min({FIXED_BASE_PREFIX, gi.Size(), hi.Size()});
+            if (t->prefix == 0) return;
+            std::vector<bls24::G1> bases;
+            bases.reserve(2 * t->prefix);
+            for (size_t i = 0; i < t->prefix; ++i) bases.push_back(gi[i].GetUnderlying());
+            for (size_t i = 0; i < t->prefix; ++i) bases.push_back(hi[i].GetUnderlying());
+            t->tab = bls24::G1FixedBases(bases);
+            if (t->tab.size() != bases.size()) return;
+            t->gi0 = bases[0];
+            t->hi0 = bases[t->prefix];
+            tables = std::move(t);
+        } catch (const std::exception&) {
+            tables.reset();
+        }
+    });
+    if (!tables || mn == 0 || mn > tables->prefix) return std::nullopt;
+    if (gs.Size() < mn || hs.Size() < mn || gi.Size() < mn || hi.Size() < mn) return std::nullopt;
+    if (!(gi[0].GetUnderlying() == tables->gi0) || !(hi[0].GetUnderlying() == tables->hi0)) return std::nullopt;
+    std::vector<size_t> idx;
+    std::vector<bls24::Fr> ks;
+    idx.reserve(2 * mn);
+    ks.reserve(2 * mn);
+    for (size_t i = 0; i < mn; ++i) {
+        idx.push_back(i);
+        ks.push_back(gs[i].GetUnderlying());
+        idx.push_back(tables->prefix + i);
+        ks.push_back(hs[i].GetUnderlying());
+    }
+    const auto r = tables->tab.msm_vartime(idx, ks);
+    for (auto& k : ks) memory_cleanse(&k, sizeof(k));
+    if (!r) return std::nullopt;
+    return Bls24G1Point(*r);
 }
 
 void Bls24Util::SetDefaultThreads(size_t threads)

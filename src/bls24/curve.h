@@ -178,6 +178,32 @@ G2 g2_mul_vartime(const G2& Q, const Fr& k);
 std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars);
 std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
 
+// ---- fixed-base multi-scalar multiplication (public data) ----------------------
+
+//! Precomputed tables for a fixed list of G1 points in the prime-order
+//! subgroup (protocol generators). For every base P the table holds
+//! [2^(c j)] P for each c-bit window j of a GLV half-scalar (affine), so
+//! sum [k_i] P_i over any subset of the bases needs no doublings: one pass
+//! of batched affine bucket additions and a single bucket reduction.
+//! Building costs about 206 doublings and 206 / c affine points per base.
+class G1FixedBases
+{
+public:
+    G1FixedBases() = default;
+    //! Empty (size() == 0) if a base is the degenerate triple.
+    explicit G1FixedBases(std::span<const G1> bases, unsigned window = 9);
+    size_t size() const { return m_n; }
+    //! sum_j [k_j] bases[idx[j]] for public scalars; nullopt if the spans
+    //! differ in length or an index is out of range.
+    std::optional<G1> msm_vartime(std::span<const size_t> idx, std::span<const Fr> scalars) const;
+
+private:
+    size_t m_n{0};
+    unsigned m_c{0}, m_windows{0};
+    std::vector<Fp> m_x, m_y;   //!< [i * m_windows + j] = [2^(c j)] bases[i]
+    std::vector<uint8_t> m_inf; //!< bases[i] is the identity
+};
+
 // ---- serialization ------------------------------------------------------------
 //
 // Compressed encodings, ZCash/blst style. The three most significant bits of

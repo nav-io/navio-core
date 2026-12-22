@@ -535,15 +535,22 @@ bool RangeProofLogic<T>::VerifyProofs(
         // only when the proof's aggregated length fits the tabled generator prefix.
         bool used_fixed_base = false;
         Point fixed_base_sum; // identity
-        // FixedBaseCache holds blst wbits tables, so only the BLS12-381
-        // backend has the fast path; other backends (Bls24) take the
-        // generic T::Util MSM below. Keyed on the point type rather than on
-        // T: the Bls24 instantiation TU redefines the token Blst as Bls24.
+        // FixedBaseCache holds blst wbits tables for the BLS12-381 backend;
+        // another backend may provide T::Util::FixedBaseGiHi (Bls24 does).
+        // Keyed on the point type rather than on T: the Bls24 instantiation
+        // TU redefines the token Blst as Bls24.
         if constexpr (std::is_same_v<typename T::Point, BlstG1Point>) {
             auto& fbc = FixedBaseCache::Get();
             fbc.MaybeInit(gens);
             if (fbc.Enabled() && pt.mn <= fbc.Prefix()) {
                 fixed_base_sum = fbc.Gi().MSM(gs_exp, pt.mn) + fbc.Hi().MSM(hs_exp, pt.mn);
+                used_fixed_base = true;
+            }
+        } else if constexpr (requires { T::Util::FixedBaseGiHi(gens, gs_exp, hs_exp, pt.mn); }) {
+            // A backend's own fixed-base tables (Bls24); same sum, nullopt
+            // when they cannot serve this proof.
+            if (const auto s = T::Util::FixedBaseGiHi(gens, gs_exp, hs_exp, pt.mn)) {
+                fixed_base_sum = *s;
                 used_fixed_base = true;
             }
         }

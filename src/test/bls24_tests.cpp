@@ -787,6 +787,39 @@ BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
     }
 }
 
+BOOST_AUTO_TEST_CASE(fixed_base_msm)
+{
+    // G1FixedBases against the generic MSM: subsets, repeated indices, zero
+    // scalars, the identity as a base, and several window sizes.
+    const G1 g1 = G1::generator();
+    std::vector<G1> bases;
+    for (int i = 0; i < 40; ++i) bases.push_back(g1.mul(rand_fr()));
+    bases[5] = G1::infinity();
+    bases[6] = -bases[7];
+    for (unsigned c : {2u, 5u, 9u}) {
+        const G1FixedBases tab(bases, c);
+        BOOST_REQUIRE_EQUAL(tab.size(), bases.size());
+        for (size_t n : {0, 1, 3, 17, 60}) {
+            std::vector<size_t> idx;
+            std::vector<Fr> ks;
+            std::vector<G1> pts;
+            for (size_t t = 0; t < n; ++t) {
+                const size_t i = (t * 7 + c) % bases.size();
+                idx.push_back(t % 4 == 3 ? idx[t - 1] : i);
+                ks.push_back(t % 6 == 2 ? Fr::zero() : (t % 6 == 4 ? -Fr::one() : rand_fr()));
+                pts.push_back(bases[idx.back()]);
+            }
+            BOOST_CHECK(*tab.msm_vartime(idx, ks) == *g1_msm_vartime(pts, ks));
+        }
+        const std::vector<size_t> bad{bases.size()};
+        const std::vector<Fr> one{Fr::one()};
+        BOOST_CHECK(!tab.msm_vartime(bad, one));
+        BOOST_CHECK(!tab.msm_vartime(std::vector<size_t>{0, 1}, one));
+    }
+    const std::vector<G1> with_degenerate{g1, G1{Fp::zero(), Fp::zero(), Fp::zero()}};
+    BOOST_CHECK_EQUAL(G1FixedBases(with_degenerate).size(), 0U);
+}
+
 BOOST_AUTO_TEST_CASE(ct_endomorphism_mul)
 {
     // The constant-time GLV/GLS multiplication against the generic
