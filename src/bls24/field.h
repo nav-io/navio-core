@@ -18,6 +18,7 @@
 #ifndef NAVIO_BLS24_FIELD_H
 #define NAVIO_BLS24_FIELD_H
 
+#include <bls24/asm_arith.h>
 #include <bls24/limbs.h>
 
 #include <array>
@@ -116,16 +117,33 @@ public:
     MontField operator*(const MontField& b) const
     {
         MontField r;
-        mont_mul<detail::WideDefault>(r.v.data(), v.data(), b.v.data());
+        mul_dispatch(r.v.data(), v.data(), b.v.data());
         return r;
     }
     MontField sqr() const
     {
+        MontField r;
+        if (asm_enabled()) {
+            mul_dispatch(r.v.data(), v.data(), v.data());
+            return r;
+        }
         Wide t;
         sqr_wide<detail::WideDefault>(t, v.data());
-        MontField r;
         redc<detail::WideDefault>(r.v.data(), t);
         return r;
+    }
+
+    //! True if the inline-assembly routines serve this field on this CPU
+    //! (8-limb modulus, supported architecture, BMI2 + ADX on x86-64).
+    static bool asm_enabled()
+    {
+#if defined(BLS24_ASM_AARCH64)
+        return N == 8;
+#elif defined(BLS24_ASM_X86_64)
+        return N == 8 && detail::g_use_adx;
+#else
+        return false;
+#endif
     }
 
     // ---- lazy reduction (used by the tower) --------------------------------
@@ -148,13 +166,57 @@ public:
     static Wide mul_wide(const MontField& a, const MontField& b)
     {
         Wide t;
+#if defined(BLS24_ASM_AARCH64)
+        if constexpr (N == 8) {
+            asm_a64::mul_wide(t.data(), a.v.data(), b.v.data());
+            return t;
+        }
+#elif defined(BLS24_ASM_X86_64)
+        if constexpr (N == 8) {
+            if (detail::g_use_adx) {
+                std::memcpy(t.data() + 8, b.v.data(), 64);
+                asm_x64::mul_wide(t.data(), a.v.data());
+                return t;
+            }
+        }
+#endif
         mul_wide<detail::WideDefault>(t, a.v.data(), b.v.data());
         return t;
     }
-    static MontField reduce(const Wide& t)
+    static MontField reduce(Wide t)
     {
         MontField r;
+#if defined(BLS24_ASM_AARCH64)
+        if constexpr (N == 8) {
+            asm_a64::redc(r.v.data(), t.data(), kModInv.data());
+            return r;
+        }
+#elif defined(BLS24_ASM_X86_64)
+        if constexpr (N == 8) {
+            if (detail::g_use_adx) {
+                asm_x64::redc(t.data(), kModInv.data());
+                std::memcpy(r.v.data(), t.data(), 64);
+                return r;
+            }
+        }
+#endif
         redc<detail::WideDefault>(r.v.data(), t);
+        return r;
+    }
+    //! The portable C++ versions of mul_wide / reduce (tests compare them
+    //! with the assembly).
+    template <class W>
+    static Wide mul_wide_with(const MontField& a, const MontField& b)
+    {
+        Wide t;
+        mul_wide<W>(t, a.v.data(), b.v.data());
+        return t;
+    }
+    template <class W>
+    static MontField reduce_with(const Wide& t)
+    {
+        MontField r;
+        redc<W>(r.v.data(), t);
         return r;
     }
     //! a - b for wide values with a >= b.
@@ -466,6 +528,36 @@ public:
     }
 
 private:
+    //! The modulus followed by -m^-1 mod 2^64, the layout the assembly reads.
+    static constexpr std::array<uint64_t, N + 1> kModInv = [] {
+        std::array<uint64_t, N + 1> r{};
+        for (unsigned i = 0; i < N; ++i) r[i] = P::kMod[i];
+        r[N] = P::kInv;
+        return r;
+    }();
+
+    static inline void mul_dispatch(uint64_t* out, const uint64_t* a, const uint64_t* b)
+    {
+#if defined(BLS24_ASM_AARCH64)
+        if constexpr (N == 8) {
+            asm_a64::mont_mul(out, a, b, kModInv.data());
+            return;
+        }
+#elif defined(BLS24_ASM_X86_64)
+        if constexpr (N == 8) {
+            if (detail::g_use_adx) {
+                alignas(32) uint64_t ctx[16];
+                std::memcpy(ctx, a, 64);
+                std::memcpy(ctx + 8, b, 64);
+                asm_x64::mont_mul(ctx, kModInv.data());
+                std::memcpy(out, ctx, 64);
+                return;
+            }
+        }
+#endif
+        mont_mul<detail::WideDefault>(out, a, b);
+    }
+
     //! Given a value v + carry*2^(64N) < 2m, subtract m once if >= m.
     void reduce_once(uint64_t carry)
     {

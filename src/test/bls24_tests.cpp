@@ -664,6 +664,39 @@ BOOST_AUTO_TEST_CASE(lazy_reduction_edges)
     BOOST_CHECK(Fp::one().half().dbl() == Fp::one());
 }
 
+BOOST_AUTO_TEST_CASE(asm_matches_portable)
+{
+    // The assembly base-field routines (when this build and CPU use them)
+    // against the C++ ones: random values, 0, 1, p - 1 and wide values at
+    // the top of the redc domain [0, p R).
+    BOOST_TEST_MESSAGE("Fp assembly enabled: " << Fp::asm_enabled());
+    using W = detail::WideDefault;
+    const Fp m1 = -Fp::one();
+    std::vector<Fp> vals{Fp::zero(), Fp::one(), m1, m1 - Fp::one(), Fp::from_u64(2)};
+    for (int i = 0; i < 64; ++i) vals.push_back(rand_fp());
+    for (const Fp& a : vals) {
+        for (const Fp& b : vals) {
+            BOOST_CHECK(a * b == a.mul_with<W>(b));
+            BOOST_CHECK(Fp::mul_wide(a, b) == Fp::mul_wide_with<W>(a, b));
+            const Fp::Wide t = Fp::mul_wide_with<W>(a, b);
+            BOOST_CHECK(Fp::reduce(t) == Fp::reduce_with<W>(t));
+        }
+        BOOST_CHECK(a.sqr() == a.mul_with<W>(a));
+    }
+    // wide inputs: low half arbitrary, high half anything below p
+    for (int i = 0; i < 2000; ++i) {
+        Fp::Wide t;
+        for (auto& l : t) l = rng()();
+        Fp hi;
+        for (unsigned k = 0; k < 8; ++k) hi.v[k] = t[8 + k];
+        hi.v[7] &= (uint64_t{1} << 60) - 1; // < 2^508 < p
+        if (i % 3 == 0) hi = m1;            // p - 1
+        if (i % 5 == 0) for (unsigned k = 0; k < 8; ++k) t[k] = ~uint64_t{0};
+        for (unsigned k = 0; k < 8; ++k) t[8 + k] = hi.v[k];
+        BOOST_CHECK(Fp::reduce(t) == Fp::reduce_with<W>(t));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(ct_endomorphism_mul)
 {
     // The constant-time GLV/GLS multiplication against the generic

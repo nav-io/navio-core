@@ -27,6 +27,24 @@
 #include <valgrind/memcheck.h>
 #endif
 
+// Inline-assembly field arithmetic (src/bls24/asm_arith.h) for the 8-limb
+// base field: aarch64 always, x86-64 when the CPU has BMI2 + ADX (checked
+// once at run time). Off for the portable build, under MemorySanitizer
+// (which cannot see stores made by assembly) and with BLS24_NO_ASM.
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#define BLS24_NO_ASM 1
+#endif
+#endif
+#if !defined(BLS24_NO_ASM) && !defined(BLS24_FORCE_PORTABLE) && defined(__SIZEOF_INT128__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__aarch64__)
+#define BLS24_ASM_AARCH64 1
+#elif defined(__x86_64__)
+#define BLS24_ASM_X86_64 1
+#include <cpuid.h>
+#endif
+#endif
+
 // The whole library lives in an inline namespace named after the multiply
 // policy, so a portable build (BLS24_FORCE_PORTABLE) and the default build
 // can be linked into one binary (the unit tests do this) without clashes.
@@ -131,6 +149,26 @@ inline uint64_t sbb(uint64_t a, uint64_t b, uint64_t& borrow)
     borrow = b1 | b2;
     return r;
 }
+
+#if defined(BLS24_ASM_X86_64)
+//! BMI2 (MULX) and ADX (ADCX/ADOX), CPUID leaf 7 EBX bits 8 and 19.
+inline bool cpu_has_bmi2_adx()
+{
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return false;
+    return ((b >> 8) & 1) && ((b >> 19) & 1);
+}
+//! Read by every base-field multiplication. Zero-initialised before any
+//! dynamic initialisation, so code running earlier takes the C++ path.
+//! BLS24_ASSUME_ADX skips the CPUID check: valgrind's emulated CPU does not
+//! report ADX, so the constant-time harness defines it to check the
+//! assembly. Do not define it in builds for machines without ADX.
+#if defined(BLS24_ASSUME_ADX)
+inline const bool g_use_adx = true;
+#else
+inline const bool g_use_adx = cpu_has_bmi2_adx();
+#endif
+#endif
 
 //! All-ones if x != 0, else zero. No branches.
 inline uint64_t mask_nonzero(uint64_t x)
