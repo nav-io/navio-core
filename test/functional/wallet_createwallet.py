@@ -169,6 +169,12 @@ class CreateWalletTest(BitcoinTestFramework):
         self.nodes[0].createwallet(wallet_name='w10', disable_private_keys=True, external_signer=False)
         assert 'external_signer' not in self.nodes[0].get_wallet_rpc('w10').getwalletinfo()
 
+        self.log.info("A chain without mandatory BLSCT still creates legacy wallets")
+        result = self.nodes[0].createwallet(wallet_name='legacy', passphrase=None, descriptors=False, blsct=False)
+        assert_equal(result["warnings"], ["Wallet created successfully. The legacy wallet type is being deprecated and support for creating and opening legacy wallets will be removed in the future."])
+        info = self.nodes[0].get_wallet_rpc('legacy').getwalletinfo()
+        assert_equal(info["descriptors"], False)
+        assert_equal(info["blsct"], False)
 
 
 if __name__ == '__main__':

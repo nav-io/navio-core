@@ -38,11 +38,25 @@ This test asserts that:
    since those are gated on the wallet's own BLSCT flag, not the chain).
  - migratewallet is gone: every wallet is SQLite, which it could never
    convert, and loading a legacy wallet no longer suggests it.
+ - No new legacy wallet can be created on this chain, by createwallet or by
+   navio-wallet, while an existing one still loads, backs up, restores and is
+   recreated by createfromdump.
+ - A wallet file with neither keys nor flags is refused rather than turned into
+   a new legacy wallet, and gains no keys.
+
+Node 1 runs regtest, which creates the legacy wallets that node 0 then opens.
 """
 
+import contextlib
 import os
+import subprocess
 
-from test_framework.test_framework import BitcoinTestFramework
+try:
+    import sqlite3
+except ImportError:
+    pass
+
+from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
@@ -51,12 +65,46 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         self.add_wallet_options(parser, blsct=True)
 
     def set_test_params(self):
-        self.num_nodes = 1
+        self.num_nodes = 2
         self.chain = 'blsctregtest'
         self.setup_clean_chain = True
+        # Node 0 opens wallets a regtest node wrote, which record its genesis.
+        self.extra_args = [["-walletcrosschain"], []]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
+
+    def setup_network(self):
+        self.add_nodes(self.num_nodes, self.extra_args)
+        # Node 1 creates legacy wallets, which node 0's chain refuses to do.
+        # The two stay unconnected.
+        self.nodes[1].chain = 'regtest'
+        self.nodes[1].replace_in_config([('blsctregtest=', 'regtest='), ('[blsctregtest]', '[regtest]')])
+        self.start_nodes()
+        self.init_wallet(node=0)
+
+    def wallet_tool(self, *args):
+        return subprocess.run(
+            [self.options.naviowallet, f"-datadir={self.nodes[0].datadir_path}", f"-chain={self.chain}", *args],
+            capture_output=True, text=True)
+
+    def create_legacy_wallet(self, name, **options):
+        """Give node 0 an existing, loaded legacy wallet.
+
+        A BLSCT chain creates no new legacy wallet, but still opens one. Make
+        it on regtest and restore its backup here. The two chains share the
+        network magic, but not the genesis block, hence -walletcrosschain."""
+        source = self.nodes[1]
+        source.createwallet(wallet_name=name, descriptors=False, blsct=False, **options)
+        backup_path = os.path.join(self.options.tmpdir, f"{name}.bak")
+        source.get_wallet_rpc(name).backupwallet(backup_path)
+        source.unloadwallet(name)
+        self.nodes[0].restorewallet(name, backup_path)
+        wallet = self.nodes[0].get_wallet_rpc(name)
+        info = wallet.getwalletinfo()
+        assert_equal(info["descriptors"], False)
+        assert_equal(info["blsct"], False)
+        return wallet
 
     def run_test(self):
         node = self.nodes[0]
@@ -74,6 +122,10 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         self.test_transparent_tx_rpcs_guarded(blsct_wallet)
         self.test_transparent_spend_rpcs_guarded(blsct_wallet)
         self.test_new_blsct_wallet_keys(blsct_wallet)
+        self.test_legacy_wallet_creation_refused()
+        self.test_half_created_wallet_refused()
+        self.test_existing_keyless_legacy_wallets_load()
+        self.test_legacy_createfromdump()
         self.test_legacy_wallet_unaffected()
         self.test_migratewallet_removed()
 
@@ -150,8 +202,8 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         parses its arguments."""
         self.log.info("Transparent-key import/dump RPCs raise a clear guard error on an fBLSCT chain")
 
-        self.nodes[0].createwallet(wallet_name="transparent_addr_source", descriptors=False, blsct=False)
-        legacy_addr = self.nodes[0].get_wallet_rpc("transparent_addr_source").getnewaddress(label="", address_type="legacy")
+        source = self.create_legacy_wallet("transparent_addr_source")
+        legacy_addr = source.getnewaddress(label="", address_type="legacy")
 
         assert_raises_rpc_error(
             -4,
@@ -252,7 +304,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
 
         self.log.info("...while generatetoblsctaddress, the alternative they name, still mines")
         height = node.getblockcount()
-        self.generatetoblsctaddress(node, 1, wallet.getnewaddress(label="", address_type="blsct"))
+        self.generatetoblsctaddress(node, 1, wallet.getnewaddress(label="", address_type="blsct"), sync_fun=self.no_op)
         assert_equal(node.getblockcount(), height + 1)
         assert_raises_rpc_error(
             -1,
@@ -265,7 +317,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         )
         assert_equal(node.getblockcount(), height + 1)
         # maxtries is read as uint64_t, so a budget above INT_MAX is accepted.
-        self.generatetoblsctaddress(node, 1, wallet.getnewaddress(label="", address_type="blsct"), 2**31)
+        self.generatetoblsctaddress(node, 1, wallet.getnewaddress(label="", address_type="blsct"), 2**31, sync_fun=self.no_op)
         assert_equal(node.getblockcount(), height + 2)
 
         assert_raises_rpc_error(
@@ -395,6 +447,101 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         assert_raises_rpc_error(-4, "Error: Private keys are disabled for this wallet", view_only.keypoolrefill)
         assert_raises_rpc_error(-4, "Error: Private keys are disabled for this wallet", view_only.keypoolrefill, 5)
 
+    def test_legacy_wallet_creation_refused(self):
+        self.log.info("No new legacy wallet on a BLSCT chain, and no file is left behind")
+        node = self.nodes[0]
+        wallets_dir = os.path.join(node.datadir_path, self.chain, "wallets")
+        refusal = "Legacy wallets are not supported on this chain. Create a BLSCT wallet instead, by omitting blsct=false (createwallet) or -legacy (navio-wallet)."
+
+        for name, options in (
+            ("refused", {}),
+            ("refused_blank", {"blank": True}),
+            ("refused_no_keys", {"disable_private_keys": True}),
+            ("refused_blank_no_keys", {"blank": True, "disable_private_keys": True}),
+            ("refused_encrypted", {"passphrase": "pass"}),
+            ("refused_storage", {"storage_output": True}),
+            ("refused_nested/b/c", {}),
+        ):
+            assert_raises_rpc_error(-4, refusal, node.createwallet, wallet_name=name, descriptors=False, blsct=False, **options)
+            assert not os.path.exists(os.path.join(wallets_dir, name.split("/")[0]))
+
+        if self.is_wallet_tool_compiled():
+            for name in ("refused_tool", "refused_tool_nested/b/c"):
+                result = self.wallet_tool(f"-wallet={name}", "-legacy", "create")
+                assert_equal(result.stderr.strip(), refusal)
+                assert_equal(result.stdout, "")
+                assert_equal(result.returncode, 1)
+                assert not os.path.exists(os.path.join(wallets_dir, name.split("/")[0]))
+        else:
+            self.log.info("Skipping the navio-wallet -legacy refusal: the wallet tool is not compiled")
+
+    def test_half_created_wallet_refused(self):
+        try:
+            self.skip_if_no_py_sqlite3()
+        except SkipTest as e:
+            self.log.info(f"Skipping the half-created wallet refusal: {e.message}")
+            return
+        self.log.info("A wallet file with neither keys nor flags does not become a new legacy wallet")
+        node = self.nodes[0]
+        wallets_dir = os.path.join(node.datadir_path, self.chain, "wallets")
+        refusal = "Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"
+
+        def record_types(wallet_file):
+            with contextlib.closing(sqlite3.connect(wallet_file)) as db:
+                # A record key starts with its type, prefixed with its length.
+                return {key[1:1 + key[0]] for key, in db.execute("SELECT key FROM main")}
+
+        # An empty table, and one holding only 'version' and 'minversion', as
+        # left by a creation stopped before writing its flags.
+        for name, kept in (("half_empty", set()), ("half_minversion", {b"version", b"minversion"})):
+            node.createwallet(wallet_name=name, blsct=True)
+            node.unloadwallet(name)
+            wallet_file = os.path.join(wallets_dir, name, "wallet.dat")
+            with contextlib.closing(sqlite3.connect(wallet_file)) as db, db:
+                for key, in db.execute("SELECT key FROM main").fetchall():
+                    if key[1:1 + key[0]] not in kept:
+                        db.execute("DELETE FROM main WHERE key = ?", (key,))
+            assert_equal(record_types(wallet_file), kept)
+
+            assert_raises_rpc_error(-4, refusal, node.loadwallet, name)
+            assert name not in node.listwallets()
+            # Loading records the client version, and nothing else.
+            assert record_types(wallet_file) <= kept | {b"version"}
+
+            assert_raises_rpc_error(-4, refusal, node.restorewallet, f"{name}_restored/b", wallet_file)
+            assert not os.path.exists(os.path.join(wallets_dir, f"{name}_restored"))
+
+    def test_existing_keyless_legacy_wallets_load(self):
+        self.log.info("Existing blank, watch-only and encrypted legacy wallets still load")
+        node = self.nodes[0]
+        for name, options in (
+            ("legacy_blank", {"blank": True}),
+            ("legacy_no_keys", {"disable_private_keys": True}),
+            ("legacy_blank_no_keys", {"blank": True, "disable_private_keys": True}),
+            ("legacy_encrypted", {"passphrase": "pass"}),
+        ):
+            self.create_legacy_wallet(name, **options)
+            node.unloadwallet(name)
+            node.loadwallet(name)
+
+    def test_legacy_createfromdump(self):
+        if not self.is_wallet_tool_compiled():
+            self.log.info("Skipping the createfromdump check: the wallet tool is not compiled")
+            return
+        self.log.info("navio-wallet createfromdump still recreates a legacy wallet")
+        node = self.nodes[0]
+        address = self.create_legacy_wallet("dump_source").getnewaddress(label="", address_type="legacy")
+        node.unloadwallet("dump_source")
+        dump_path = os.path.join(self.options.tmpdir, "dump_source.dump")
+        for wallet_name, command in (("dump_source", "dump"), ("from_dump", "createfromdump")):
+            result = self.wallet_tool(f"-wallet={wallet_name}", f"-dumpfile={dump_path}", command)
+            assert_equal(result.stderr, "")
+            assert_equal(result.returncode, 0)
+        node.loadwallet("from_dump")
+        wallet = node.get_wallet_rpc("from_dump")
+        assert_equal(wallet.getwalletinfo()["blsct"], False)
+        assert_equal(wallet.getaddressinfo(address)["ismine"], True)
+
     def test_legacy_wallet_unaffected(self):
         """A plain (non-BLSCT-flagged) wallet is unaffected by the 4
         wallet-flag guards (dumpwallet/sethdseed/signmessage/importwallet),
@@ -404,8 +551,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         importpubkey/importmulti still applies -- it does not care about the
         wallet's own flags, only the chain's consensus rules."""
         self.log.info("A plain legacy (non-BLSCT) wallet is unaffected by the 4 wallet-flag guards")
-        self.nodes[0].createwallet(wallet_name="legacy_guards", descriptors=False, blsct=False)
-        legacy_wallet = self.nodes[0].get_wallet_rpc("legacy_guards")
+        legacy_wallet = self.create_legacy_wallet("legacy_guards")
 
         dump_path = os.path.join(self.options.tmpdir, 'legacy_dump.txt')
         result = legacy_wallet.dumpwallet(dump_path)
@@ -418,8 +564,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         sig = legacy_wallet.signmessage(addr, "hello legacy")
         assert sig
 
-        self.nodes[0].createwallet(wallet_name="legacy_guards_importer", descriptors=False, blsct=False)
-        importer = self.nodes[0].get_wallet_rpc("legacy_guards_importer")
+        importer = self.create_legacy_wallet("legacy_guards_importer")
         importer.importwallet(dump_path)
 
         self.log.info("...but the chain-level fBLSCT guard still applies to this plain wallet's transparent-key RPCs")
@@ -442,10 +587,20 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         assert_raises_rpc_error(-32601, "Method not found", node.migratewallet, "blsct_guards")
 
         self.log.info("Loading a legacy wallet does not point at migratewallet")
-        node.createwallet(wallet_name="legacy_unloaded", descriptors=False, blsct=False)
+        legacy_wallet = self.create_legacy_wallet("legacy_unloaded")
         node.unloadwallet("legacy_unloaded")
         warnings = node.loadwallet("legacy_unloaded")["warnings"]
         assert_equal(warnings, ["Wallet loaded successfully. The legacy wallet type is being deprecated and support for creating and opening legacy wallets will be removed in the future."])
+
+        self.log.info("An existing legacy wallet can still be backed up and restored")
+        legacy_wallet = node.get_wallet_rpc("legacy_unloaded")
+        address = legacy_wallet.getnewaddress(label="", address_type="legacy")
+        backup_path = os.path.join(self.options.tmpdir, "legacy_unloaded.bak")
+        legacy_wallet.backupwallet(backup_path)
+        node.restorewallet("legacy_restored", backup_path)
+        restored = node.get_wallet_rpc("legacy_restored")
+        assert_equal(restored.getwalletinfo()["blsct"], False)
+        assert_equal(restored.getaddressinfo(address)["ismine"], True)
 
 
 if __name__ == '__main__':
