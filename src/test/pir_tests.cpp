@@ -133,6 +133,16 @@ BOOST_AUTO_TEST_CASE(error_cdt)
         if (m < 40) BOOST_CHECK(std::abs(approx - double(cdt[m])) < 65536.0);
         if (m > 0) BOOST_CHECK(m <= 58 ? cdt[m] > cdt[m - 1] : cdt[m] == cdt[m - 1]);
     }
+    // Where double can no longer resolve the threshold itself, it still
+    // resolves the tail mass 2^64 - cdt[m] = round(2^64 * P(|e| > m)) to far
+    // better than one unit, so every entry up to saturation is pinned exactly.
+    for (int32_t m = 40; m <= 57; ++m) {
+        double tail{0};
+        for (int32_t k = ERROR_TAIL; k > m; --k) tail += weight[k];
+        const double exact{std::ldexp(tail / total, 64)};
+        const double tabulated{double(~cdt[m]) + 1.0};
+        BOOST_CHECK_MESSAGE(std::abs(tabulated - exact) <= 0.5 + 1e-3, "ERROR_CDT[" << m << "]");
+    }
     BOOST_CHECK_EQUAL(cdt[58], ~uint64_t{0});
     BOOST_CHECK(cdt[57] < ~uint64_t{0});
     // Variance of the tabulated distribution: P(|e| = m) from consecutive thresholds.

@@ -390,10 +390,13 @@ std::optional<std::vector<uint8_t>> Decode(const QueryState& state, Span<const u
 std::unique_ptr<SecretRng> MakeSecretRng()
 {
     uint256 key;
+    // Wipe the key on every exit, including a throwing allocation.
+    struct Wipe {
+        uint256& k;
+        ~Wipe() { memory_cleanse(k.data(), k.size()); }
+    } wipe{key};
     GetStrongRandBytes(key);
-    std::unique_ptr<SecretRng> rng{new SecretRng{key}};
-    memory_cleanse(key.data(), key.size());
-    return rng;
+    return std::unique_ptr<SecretRng>{new SecretRng{key}};
 }
 
 } // namespace pir
