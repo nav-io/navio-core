@@ -144,16 +144,96 @@ Fp24 miller_loop(std::span<const G1> Ps, std::span<const G2> Qs)
     return f;
 }
 
+namespace {
+
+// Karabina's compressed squaring. Over Fp4, Fp24 = Fp4[s]/(s^6 - v) with
+// s = t (t^6 = w^2 = v), and the cyclotomic subgroup G_{Phi_24(p)} is
+// G_{Phi_6(p^4)}: the same structure as BLS12's Fp12 over Fp2, so the
+// formulas of Aranha-Karabina-Longa-Gebotys-Lopez (2011) carry over with
+// xi -> v. Their g0..g5 are the coefficients of s^0, s^3, s^1, s^4, s^2,
+// s^5, i.e. c0.c0, c0.c1, c1.c0, c1.c1, c2.c0, c2.c1. g2..g5 determine g
+// and square among themselves in 6 Fp4 squarings, against 3 Fp8
+// squarings for Granger-Scott.
+struct CompressedGt {
+    Fp4 g2, g3, g4, g5;
+};
+
+CompressedGt compress(const Fp24& f) { return {f.c1.c0, f.c1.c1, f.c2.c0, f.c2.c1}; }
+
+CompressedGt compressed_sqr(const CompressedGt& g)
+{
+    const Fp4 t0 = g.g4.sqr(), t1 = g.g5.sqr();
+    const Fp4 b45 = (g.g4 + g.g5).sqr() - t0 - t1; // 2 g4 g5
+    const Fp4 t2 = g.g2.sqr(), t3 = g.g3.sqr();
+    const Fp4 b23 = (g.g2 + g.g3).sqr() - t2 - t3; // 2 g2 g3
+    const Fp4 a45 = t0 + t1.mul_v(), a23 = t2 + t3.mul_v();
+    CompressedGt h;
+    h.g2 = g.g2.dbl() + (b45.dbl() + b45).mul_v();        // 2 (g2 + 3 v g4 g5)
+    h.g3 = (a45.dbl() + a45) - g.g3.dbl();               // 3 (g4^2 + v g5^2) - 2 g3
+    h.g4 = (a23.dbl() + a23) - g.g4.dbl();               // 3 (g2^2 + v g3^2) - 2 g4
+    h.g5 = g.g5.dbl() + (b23.dbl() + b23);               // 2 (g5 + 3 g2 g3)
+    return h;
+}
+
+//! Recovers the full elements, sharing one inversion (public data).
+void decompress_all(const std::vector<CompressedGt>& in, std::vector<Fp24>& out)
+{
+    const size_t n = in.size();
+    std::vector<Fp4> num(n), den(n), pre(n);
+    for (size_t k = 0; k < n; ++k) {
+        const CompressedGt& g = in[k];
+        if (!g.g2.is_zero()) { // g1 = (v g5^2 + 3 g4^2 - 2 g3) / (4 g2)
+            const Fp4 g4s = g.g4.sqr();
+            num[k] = g.g5.sqr().mul_v() + g4s.dbl() + g4s - g.g3.dbl();
+            den[k] = g.g2.dbl().dbl();
+        } else if (!g.g3.is_zero()) { // g1 = 2 g4 g5 / g3
+            num[k] = (g.g4 * g.g5).dbl();
+            den[k] = g.g3;
+        } else { // only the identity has g2 = g3 = 0 here
+            num[k] = Fp4::zero();
+            den[k] = Fp4::one();
+        }
+    }
+    Fp4 acc = Fp4::one();
+    for (size_t k = 0; k < n; ++k) {
+        pre[k] = acc;
+        acc = acc * den[k];
+    }
+    Fp4 inv = acc.inv_vartime();
+    out.resize(n);
+    for (size_t k = n; k-- > 0;) {
+        const Fp4 g1 = num[k] * (inv * pre[k]);
+        inv = inv * den[k];
+        const CompressedGt& g = in[k];
+        // g0 = v (2 g1^2 + g2 g5 - 3 g3 g4) + 1
+        const Fp4 g34 = g.g3 * g.g4;
+        const Fp4 g0 = (g1.sqr().dbl() + g.g2 * g.g5 - g34.dbl() - g34).mul_v() + Fp4::one();
+        out[k] = {Fp8{g0, g1}, Fp8{g.g2, g.g3}, Fp8{g.g4, g.g5}};
+    }
+}
+
+} // namespace
+
 Fp24 gt_pow_z(const Fp24& f)
 {
+    // f^|z| = prod_i f^(d_i 2^i) over the NAF digits: compressed squarings
+    // up to the top digit, the powers at non-zero digits decompressed
+    // together, then one multiplication per digit.
     const auto& s = z_naf();
-    const Fp24 fc = f.conj();
-    Fp24 r = f;
-    for (size_t i = s.size() - 1; i-- > 0;) {
-        r = r.cyclotomic_sqr();
-        if (s[i] > 0) r = r * f;
-        if (s[i] < 0) r = r * fc;
+    std::vector<CompressedGt> saved;
+    std::vector<int8_t> sign;
+    CompressedGt c = compress(f);
+    for (size_t i = 1; i < s.size(); ++i) {
+        c = compressed_sqr(c);
+        if (s[i] != 0) {
+            saved.push_back(c);
+            sign.push_back(s[i]);
+        }
     }
+    std::vector<Fp24> full;
+    decompress_all(saved, full);
+    Fp24 r = s[0] > 0 ? f : s[0] < 0 ? f.conj() : Fp24::one();
+    for (size_t k = 0; k < full.size(); ++k) r = r * (sign[k] > 0 ? full[k] : full[k].conj());
     return params::kZNegative ? r.conj() : r;
 }
 

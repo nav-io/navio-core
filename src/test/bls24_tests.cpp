@@ -995,6 +995,17 @@ BOOST_AUTO_TEST_CASE(pairing_properties)
     BOOST_CHECK(!e.is_one()); // non-degenerate
     BOOST_CHECK(gt_in_subgroup_vartime(e));
     BOOST_CHECK(gt_pow_z(e) == gt_pow_vartime(e, -fr_hex("800000ffff801")));
+    // compressed squaring in gt_pow_z: identity, and elements of the
+    // cyclotomic subgroup that are not in GT (easy part of random elements)
+    BOOST_CHECK(gt_pow_z(Fp24::one()).is_one());
+    for (int i = 0; i < 4; ++i) {
+        const Fp24 m = rand_fp24();
+        Fp24 cy = m.conj() * m.inv();
+        cy = cy.frob(4) * cy;
+        const Fp24 z = gt_pow_vartime(cy, fr_hex("800000ffff801")).conj(); // cy^z, z < 0
+        BOOST_CHECK(gt_pow_z(cy) == z);
+        BOOST_CHECK(gt_pow_z(cy.conj()) == z.conj());
+    }
     for (int i = 0; i < 3; ++i) {
         const Fr a = rand_fr(), b = rand_fr();
         const Fp24 eab = pairing(g1.mul(a), g2.mul(b));
