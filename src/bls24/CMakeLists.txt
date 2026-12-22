@@ -9,6 +9,7 @@ add_library(bls24 STATIC EXCLUDE_FROM_ALL
   curve.cpp
   fields.cpp
   hash_to_curve.cpp
+  msm.cpp
   pairing.cpp
 )
 target_include_directories(bls24
@@ -33,6 +34,7 @@ add_library(bls24_portable STATIC EXCLUDE_FROM_ALL
   curve.cpp
   fields.cpp
   hash_to_curve.cpp
+  msm.cpp
   pairing.cpp
 )
 target_compile_definitions(bls24_portable PRIVATE BLS24_FORCE_PORTABLE)
@@ -63,6 +65,7 @@ if(BLS24_CTIME_TESTS)
     curve.cpp
     fields.cpp
     hash_to_curve.cpp
+    msm.cpp
     pairing.cpp
   )
   target_include_directories(bls24_ctime_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)

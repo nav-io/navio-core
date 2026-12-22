@@ -86,6 +86,12 @@ struct Fp2 {
         const Fp n = norm().inv();
         return {c0 * n, -(c1 * n)};
     }
+    //! Variable time: public data only.
+    Fp2 inv_vartime() const
+    {
+        const Fp n = norm().inv_vartime();
+        return {c0 * n, -(c1 * n)};
+    }
     bool is_zero() const { return unsigned(c0.is_zero()) & unsigned(c1.is_zero()); }
     bool operator==(const Fp2& b) const { return unsigned(c0 == b.c0) & unsigned(c1 == b.c1); }
     bool operator!=(const Fp2& b) const { return !(*this == b); }
@@ -163,6 +169,12 @@ struct Fp4 {
     Fp4 inv() const
     {
         const Fp2 n = (c0.sqr() - c1.sqr().mul_xi()).inv();
+        return {c0 * n, -(c1 * n)};
+    }
+    //! Variable time: public data only.
+    Fp4 inv_vartime() const
+    {
+        const Fp2 n = (c0.sqr() - c1.sqr().mul_xi()).inv_vartime();
         return {c0 * n, -(c1 * n)};
     }
     bool is_zero() const { return unsigned(c0.is_zero()) & unsigned(c1.is_zero()); }

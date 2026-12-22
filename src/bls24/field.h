@@ -22,6 +22,7 @@
 #include <bls24/limbs.h>
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -358,6 +359,93 @@ public:
 
     //! Multiplicative inverse by Fermat (a^(m-2)); maps 0 to 0 (inv0).
     MontField inv() const { return pow(P::kModMinus2); }
+
+    //! Multiplicative inverse, variable time: public data only. Maps 0 to 0.
+    //! Kaliski's almost-inverse on the Montgomery value x = a R gives
+    //! x^-1 2^k with kBits <= k <= 2 kBits; two multiplications then turn
+    //! that into a^-1 R.
+    MontField inv_vartime() const
+    {
+        using L = std::array<uint64_t, N>;
+        if (is_zero()) return zero();
+        L u = P::kMod, w = v, r{}, s{};
+        s[0] = 1;
+        unsigned k = 0;
+        auto nz = [](const L& a) {
+            uint64_t acc = 0;
+            for (unsigned i = 0; i < N; ++i) acc |= a[i];
+            return acc != 0;
+        };
+        auto ctz = [](const L& a) {
+            unsigned i = 0;
+            while (a[i] == 0) ++i;
+            return 64 * i + (unsigned)std::countr_zero(a[i]);
+        };
+        auto shr = [](L& a, unsigned t) { // any t < 64 N
+            const unsigned q = t / 64, b = t % 64;
+            for (unsigned i = 0; i < N; ++i) {
+                const uint64_t lo = i + q < N ? a[i + q] : 0;
+                const uint64_t hi = i + q + 1 < N ? a[i + q + 1] : 0;
+                a[i] = b ? (lo >> b) | (hi << (64 - b)) : lo;
+            }
+        };
+        auto shl = [](L& a, unsigned t) { // caller guarantees no overflow
+            const unsigned q = t / 64, b = t % 64;
+            for (unsigned i = N; i-- > 0;) {
+                const uint64_t hi = i >= q ? a[i - q] : 0;
+                const uint64_t lo = i >= q + 1 ? a[i - q - 1] : 0;
+                a[i] = b ? (hi << b) | (lo >> (64 - b)) : hi;
+            }
+        };
+        auto gt = [](const L& a, const L& b) {
+            for (unsigned i = N; i-- > 0;) {
+                if (a[i] != b[i]) return a[i] > b[i];
+            }
+            return false;
+        };
+        auto sub = [](L& a, const L& b) {
+            uint64_t br = 0;
+            for (unsigned i = 0; i < N; ++i) a[i] = detail::sbb(a[i], b[i], br);
+        };
+        auto add = [](L& a, const L& b) {
+            uint64_t c = 0;
+            for (unsigned i = 0; i < N; ++i) a[i] = detail::adc(a[i], b[i], c);
+        };
+        // invariant m = u s + w r, so r, s <= m until the last step (r < 2m)
+        while (nz(w)) {
+            if ((u[0] & 1) == 0) {
+                const unsigned t = ctz(u);
+                shr(u, t);
+                shl(s, t);
+                k += t;
+            } else if ((w[0] & 1) == 0) {
+                const unsigned t = ctz(w);
+                shr(w, t);
+                shl(r, t);
+                k += t;
+            } else if (gt(u, w)) {
+                sub(u, w);
+                add(r, s);
+            } else {
+                sub(w, u);
+                add(s, r);
+            }
+        }
+        if (!gt(P::kMod, r)) sub(r, P::kMod);
+        L res = P::kMod;
+        sub(res, r); // x^-1 2^k mod m
+        // a^-1 R = x^-1 2^k * 2^e with e = 2 * 64N - k; multiply by the
+        // Montgomery form of 2^e (built from 2^min(e, kBits - 1) < m).
+        const unsigned e = 2 * 64 * N - k;
+        const unsigned e1 = e < kBits ? e : kBits - 1;
+        MontField pw;
+        pw.v[e1 / 64] = uint64_t{1} << (e1 % 64);
+        MontField r2;
+        r2.v = P::kR2;
+        MontField out = from_mont(res) * (pw * r2);
+        for (unsigned i = e1; i < e; ++i) out = out.dbl();
+        return out;
+    }
 
     // ---- predicates and selection (constant time) -------------------------
 

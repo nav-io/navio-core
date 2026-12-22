@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <type_traits>
 
 BLS24_NS_BEGIN
 
@@ -81,85 +82,9 @@ bool fp4_lex_largest(const Fp4& y)
 
 } // namespace
 
-// ---- endomorphism-accelerated variable-time multiplication ---------------------
-
-//! k = sum_{i<8} d[i] |z|^i with 0 <= d[i] < |z| (k < r < |z|^8). Variable
-//! time (uses hardware division): public scalars only.
-static void base_z_digits(const Fr& k, uint64_t d[8])
-{
-    uint8_t b[Fr::kBytes];
-    k.to_bytes(b);
-    std::vector<uint8_t> n(b, b + Fr::kBytes);
-    for (int i = 0; i < 8; ++i) {
-        uint64_t rem = 0; // rem < |z| < 2^52, so rem * 256 + byte fits
-        for (auto& byte : n) {
-            const uint64_t cur = rem * 256 + byte;
-            byte = (uint8_t)(cur / params::kZAbs);
-            rem = cur % params::kZAbs;
-        }
-        d[i] = rem;
-    }
-}
-
-template <class T>
-static Point<T> straus_vartime(const std::vector<Point<T>>& bases, const std::vector<std::vector<int8_t>>& nafs)
-{
-    using P = Point<T>;
-    // odd multiples B, 3B, 5B, 7B (width-4 NAF digits)
-    std::vector<std::array<P, 4>> tab(bases.size());
-    size_t len = 0;
-    for (size_t i = 0; i < bases.size(); ++i) {
-        tab[i][0] = bases[i];
-        const P b2 = bases[i].dbl();
-        for (int j = 1; j < 4; ++j) tab[i][j] = tab[i][j - 1] + b2;
-        len = std::max(len, nafs[i].size());
-    }
-    P R = P::infinity();
-    for (size_t pos = len; pos-- > 0;) {
-        R = R.dbl();
-        for (size_t i = 0; i < bases.size(); ++i) {
-            if (pos >= nafs[i].size()) continue;
-            const int dgt = nafs[i][pos];
-            if (dgt > 0) R = R + tab[i][(dgt - 1) / 2];
-            if (dgt < 0) R = R - tab[i][(-dgt - 1) / 2];
-        }
-    }
-    return R;
-}
-
-//! G1: [k]P = [k0]P + [k1]([|z|^4]P) with [|z|^4]P = -phi(P),
-//! k0 = sum_{i<4} d_i |z|^i and k1 = sum_{i<4} d_{i+4} |z|^i (each < 2^208).
-static G1 endo_mul_vartime(const G1& P, const Fr& k)
-{
-    uint64_t d[8];
-    base_z_digits(k, d);
-    auto horner = [&](int off) {
-        std::array<uint64_t, 4> acc{};
-        for (int i = 3; i >= 0; --i) {
-            uint64_t carry = d[off + i];
-            for (auto& limb : acc) limb = detail::WideDefault::mac(limb, params::kZAbs, 0, carry);
-        }
-        return acc;
-    };
-    const auto k0 = horner(0), k1 = horner(4);
-    const std::vector<G1> bases = {P, -g1_endo(P)};
-    const std::vector<std::vector<int8_t>> nafs = {wnaf(k0.data(), 4, 4), wnaf(k1.data(), 4, 4)};
-    return straus_vartime<G1Traits>(bases, nafs);
-}
-
-//! G2: psi acts as [z] = [-|z|] on G2, so [k]Q = sum_i [d_i] (-psi)^i (Q):
-//! an 8-dimensional Straus over 52-bit digits.
-static G2 endo_mul_vartime(const G2& Q, const Fr& k)
-{
-    uint64_t d[8];
-    base_z_digits(k, d);
-    std::vector<G2> bases(8);
-    std::vector<std::vector<int8_t>> nafs(8);
-    bases[0] = Q;
-    for (int i = 1; i < 8; ++i) bases[i] = -g2_psi(bases[i - 1]);
-    for (int i = 0; i < 8; ++i) nafs[i] = wnaf(&d[i], 1, 4);
-    return straus_vartime<G2Traits>(bases, nafs);
-}
+// Variable-time endomorphism-accelerated multiplication, MSM, subgroup
+// checks and cofactor clearing live in msm.cpp (Jacobian coordinates, see
+// jacobian.h).
 
 // ---- endomorphism-accelerated constant-time multiplication ---------------------
 //
@@ -385,6 +310,16 @@ bool Point<T>::to_affine(F& x, F& y) const
 }
 
 template <class T>
+bool Point<T>::to_affine_vartime(F& x, F& y) const
+{
+    if (Z.is_zero()) return false;
+    const F zi = Z.inv_vartime();
+    x = X * zi;
+    y = Y * zi;
+    return true;
+}
+
+template <class T>
 Point<T> Point<T>::normalized() const
 {
     F x, y;
@@ -452,7 +387,11 @@ Point<T> Point<T>::mul_vartime(const Fr& k) const
 {
     // Only valid on the prime-order subgroup, where the endomorphisms act as
     // the expected scalars; other points take the plain wNAF path.
-    return endo_mul_vartime(*this, k);
+    if constexpr (std::is_same_v<T, G1Traits>) {
+        return vt::g1_mul_vartime(*this, k);
+    } else {
+        return vt::g2_mul_vartime(*this, k);
+    }
 }
 
 template <class T>
@@ -476,19 +415,6 @@ G2 g2_psi(const G2& Q)
             Q.Z.frob()};
 }
 
-bool g1_in_subgroup_vartime(const G1& P)
-{
-    // phi(P) == [-z^4] P  <=>  phi(P) + [z^4] P == 0
-    G1 T = P;
-    for (int i = 0; i < 4; ++i) T = T.mul_u64_vartime(params::kZAbs);
-    return (g1_endo(P) + T).is_infinity();
-}
-
-bool g2_in_subgroup_vartime(const G2& Q)
-{
-    return g2_psi(Q) == Q.mul_by_z_vartime();
-}
-
 bool g1_in_subgroup_reference_vartime(const G1& P)
 {
     return P.mul_limbs_vartime(params::kR.data(), params::kR.size()).is_infinity();
@@ -498,87 +424,6 @@ bool g2_in_subgroup_reference_vartime(const G2& Q)
 {
     return Q.mul_limbs_vartime(params::kR.data(), params::kR.size()).is_infinity();
 }
-
-G1 g1_mul_heff_half_vartime(const G1& P)
-{
-    static_assert(params::kG1HEff % 2 == 0);
-    return P.mul_u64_vartime(params::kG1HEff / 2);
-}
-
-G1 g1_clear_cofactor(const G1& P)
-{
-    // [(1 - z) / 2](2P): the 2-primary part of E(Fp) is exactly E[2], so 2P
-    // has odd order and the complete formulas inside the multiplication
-    // never meet a pair whose difference has order 2 (which they would for
-    // P with a 2-torsion component, starting from the identity).
-    return g1_mul_heff_half_vartime(P.dbl());
-}
-
-G2 g2_clear_cofactor(const G2& Q)
-{
-    const G2 xQ = Q.mul_by_z_vartime();
-    const G2 x2Q = xQ.mul_by_z_vartime();
-    const G2 x3Q = x2Q.mul_by_z_vartime();
-    const G2 x4Q = x3Q.mul_by_z_vartime();
-    G2 R = x4Q - x3Q - Q;
-    R += g2_psi(x3Q - x2Q);
-    R += g2_psi(g2_psi(x2Q - xQ));
-    R += g2_psi(g2_psi(g2_psi(xQ - Q)));
-    R += g2_psi(g2_psi(g2_psi(g2_psi(Q.dbl()))));
-    return R;
-}
-
-// ---- MSM --------------------------------------------------------------------------------
-
-namespace {
-template <class T>
-std::optional<Point<T>> msm_impl(std::span<const Point<T>> pts, std::span<const Fr> sc)
-{
-    using P = Point<T>;
-    if (pts.size() != sc.size()) return std::nullopt;
-    const size_t n = pts.size();
-    if (n == 0) return P::infinity();
-    if (n < 8) {
-        P acc = P::infinity();
-        for (size_t i = 0; i < n; ++i) acc += pts[i].mul_vartime(sc[i]);
-        return acc;
-    }
-    unsigned c = 2;
-    while (((size_t)1 << (c + 2)) < n && c < 16) ++c; // c ~ log2(n) - 2
-    std::vector<std::array<uint64_t, Fr::N>> ks(n);
-    for (size_t i = 0; i < n; ++i) ks[i] = sc[i].to_canonical();
-    const unsigned windows = (Fr::kBits + c - 1) / c;
-    std::vector<P> buckets((size_t)1 << c);
-    P acc = P::infinity();
-    for (int w = (int)windows - 1; w >= 0; --w) {
-        for (unsigned j = 0; j < c; ++j) acc = acc.dbl();
-        std::fill(buckets.begin(), buckets.end(), P::infinity());
-        std::vector<bool> used(buckets.size(), false);
-        const unsigned bit = (unsigned)w * c;
-        for (size_t i = 0; i < n; ++i) {
-            uint64_t d = 0;
-            for (unsigned j = 0; j < c; ++j) {
-                const unsigned b = bit + j;
-                if (b < Fr::N * 64) d |= ((ks[i][b / 64] >> (b % 64)) & 1) << j;
-            }
-            if (d) {
-                buckets[d] = used[d] ? buckets[d] + pts[i] : pts[i];
-                used[d] = true;
-            }
-        }
-        P running = P::infinity(), sum = P::infinity();
-        for (size_t d = buckets.size() - 1; d >= 1; --d) {
-            if (used[d]) running += buckets[d];
-            sum += running;
-        }
-        acc += sum;
-    }
-    return acc;
-}
-} // namespace
-
-std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars) { return msm_impl<G1Traits>(points, scalars); }
-std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars) { return msm_impl<G2Traits>(points, scalars); }
 
 // ---- serialization ---------------------------------------------------------------------
 

@@ -90,6 +90,8 @@ struct Point {
     //! Affine coordinates; returns false for the point at infinity (and for
     //! a degenerate triple).
     bool to_affine(F& x, F& y) const;
+    //! to_affine with a variable-time inversion: public points only.
+    bool to_affine_vartime(F& x, F& y) const;
     Point normalized() const;
     //! y^2 Z = X^3 + b Z^3 (true for infinity).
     bool is_on_curve() const;
@@ -166,6 +168,13 @@ void g2_gls_digits(const Fr& k, std::array<uint64_t, 8>& d);
 //! std::nullopt if the spans differ in length. Points must be in the
 //! prime-order subgroup: for n < 8 each term uses mul_vartime (GLV/GLS),
 //! which is only correct there.
+namespace vt {
+//! [k]P for P in G1 (GLV + Straus), defined in msm.cpp; behind mul_vartime.
+//! The identity for k = 0 or P = O.
+G1 g1_mul_vartime(const G1& P, const Fr& k);
+//! [k]Q for Q in G2 (8-dimensional GLS + Straus).
+G2 g2_mul_vartime(const G2& Q, const Fr& k);
+} // namespace vt
 std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars);
 std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
 

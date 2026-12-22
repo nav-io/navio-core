@@ -697,6 +697,96 @@ BOOST_AUTO_TEST_CASE(asm_matches_portable)
     }
 }
 
+BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
+{
+    // Variable-time inversion against Fermat.
+    const Fp m1 = -Fp::one();
+    for (const Fp& a : {Fp::zero(), Fp::one(), m1, Fp::from_u64(2), rand_fp(), rand_fp()}) {
+        BOOST_CHECK(a.inv_vartime() == a.inv());
+    }
+    for (int i = 0; i < 32; ++i) {
+        const Fp a = rand_fp();
+        BOOST_CHECK(a.inv_vartime() == a.inv());
+        const Fr x = rand_fr();
+        BOOST_CHECK(x.inv_vartime() == x.inv());
+        const Fp4 y = rand_fp4();
+        BOOST_CHECK(y.inv_vartime() * y == Fp4::one());
+    }
+    BOOST_CHECK((-Fr::one()).inv_vartime() == -Fr::one());
+
+    // mul_vartime / MSM against the generic complete-formula ladder, on
+    // both the Straus and the Pippenger sizes, with identity inputs, equal
+    // and opposite points (the Jacobian exceptional cases) and zero scalars.
+    const G1 g1 = G1::generator();
+    const G2 g2 = G2::generator();
+    for (const Fr& k : {Fr::zero(), Fr::one(), -Fr::one(), Fr::from_u64(2), rand_fr()}) {
+        BOOST_CHECK(g1.mul_vartime(k) == g1.mul_generic(k));
+        BOOST_CHECK(g2.mul_vartime(k) == g2.mul_generic(k));
+    }
+    BOOST_CHECK(G1::infinity().mul_vartime(rand_fr()).is_infinity());
+    for (size_t n : {0, 1, 2, 5, 20, 64, 150, 300}) {
+        std::vector<G1> ps;
+        std::vector<G2> qs;
+        std::vector<Fr> ks;
+        G1 want1 = G1::infinity();
+        G2 want2 = G2::infinity();
+        for (size_t i = 0; i < n; ++i) {
+            G1 p = g1.mul(rand_fr());
+            G2 q = g2.mul(rand_fr());
+            if (i % 5 == 1) p = ps[i - 1];               // repeat
+            if (i % 5 == 2) p = -ps[i - 1];              // negation
+            if (i % 11 == 4) p = G1::infinity();
+            if (i % 5 == 1) q = qs[i - 1];
+            if (i % 13 == 6) q = G2::infinity();
+            if (i % 9 == 7) p = G1{p.X * Fp::from_u64(5), p.Y * Fp::from_u64(5), p.Z * Fp::from_u64(5)};
+            Fr k = rand_fr();
+            if (i % 7 == 3) k = Fr::zero();
+            if (i % 5 == 1) k = ks[i - 1];               // same scalar: equal digits
+            if (i % 17 == 9) k = -Fr::one();
+            ps.push_back(p);
+            qs.push_back(q);
+            ks.push_back(k);
+            want1 += p.mul_generic(k);
+            want2 += q.mul_generic(k);
+        }
+        BOOST_CHECK(*g1_msm_vartime(ps, ks) == want1);
+        if (n <= 64) BOOST_CHECK(*g2_msm_vartime(qs, ks) == want2);
+    }
+    // a degenerate input propagates (fails closed)
+    {
+        std::vector<G1> ps{g1, G1{Fp::zero(), Fp::zero(), Fp::zero()}};
+        std::vector<Fr> ks{Fr::one(), Fr::one()};
+        BOOST_CHECK(g1_msm_vartime(ps, ks)->is_degenerate());
+    }
+
+    // Subgroup checks against [r]P == 0 on cofactor-torsion points [r]R,
+    // and cofactor clearing against the complete-formula versions.
+    for (int i = 0; i < 6; ++i) {
+        const G1 R = rand_curve_point();
+        const G2 S = rand_twist_point();
+        const G1 T1 = R.mul_limbs_vartime(params::kR.data(), params::kR.size());
+        const G2 T2 = S.mul_limbs_vartime(params::kR.data(), params::kR.size());
+        const G1 P = g1.mul(rand_fr());
+        const G2 Q = g2.mul(rand_fr());
+        for (const G1& X : {R, T1, P, P + T1, R.dbl(), P.dbl() + R.dbl()}) {
+            if (X.is_degenerate()) continue;
+            BOOST_CHECK_EQUAL(g1_in_subgroup_vartime(X), g1_in_subgroup_reference_vartime(X));
+        }
+        for (const G2& X : {S, T2, Q, Q + T2}) {
+            BOOST_CHECK_EQUAL(g2_in_subgroup_vartime(X), g2_in_subgroup_reference_vartime(X));
+        }
+        BOOST_CHECK(g1_clear_cofactor(R) == R.dbl().mul_u64_vartime(params::kG1HEff / 2));
+        const G2 xS = S.mul_by_z_vartime(), x2S = xS.mul_by_z_vartime();
+        const G2 x3S = x2S.mul_by_z_vartime(), x4S = x3S.mul_by_z_vartime();
+        G2 want = x4S - x3S - S;
+        want += g2_psi(x3S - x2S);
+        want += g2_psi(g2_psi(x2S - xS));
+        want += g2_psi(g2_psi(g2_psi(xS - S)));
+        want += g2_psi(g2_psi(g2_psi(g2_psi(S.dbl()))));
+        BOOST_CHECK(g2_clear_cofactor(S) == want);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(ct_endomorphism_mul)
 {
     // The constant-time GLV/GLS multiplication against the generic
