@@ -24,7 +24,10 @@ target_link_libraries(bls24
 )
 
 # Same sources with the portable (no __int128) multiply forced, so the
-# 32-bit fallback path is built and tested on 64-bit hosts too.
+# 32-bit fallback path is built and tested on 64-bit hosts too. The define
+# is PRIVATE: a consumer that wants the portable namespace (only
+# bls24_portable_tests.cpp) defines BLS24_FORCE_PORTABLE itself, so other
+# TUs linking both libraries keep seeing the default build.
 add_library(bls24_portable STATIC EXCLUDE_FROM_ALL
   bls_sig.cpp
   curve.cpp
@@ -32,7 +35,7 @@ add_library(bls24_portable STATIC EXCLUDE_FROM_ALL
   hash_to_curve.cpp
   pairing.cpp
 )
-target_compile_definitions(bls24_portable PUBLIC BLS24_FORCE_PORTABLE)
+target_compile_definitions(bls24_portable PRIVATE BLS24_FORCE_PORTABLE)
 target_include_directories(bls24_portable
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>

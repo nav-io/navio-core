@@ -9,11 +9,6 @@
 
 namespace range_proof {
 
-MsgAmt MsgAmt::of(const std::string& msg, const int64_t& amount)
-{
-    return MsgAmt {msg, amount};
-}
-
 template <typename T>
 typename T::Scalar MsgAmtCipher<T>::RetrieveMsg2(
     const std::vector<uint8_t>& msg

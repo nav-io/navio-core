@@ -18,7 +18,9 @@ struct MsgAmt
     std::string msg;
     int64_t amount;
 
-    static MsgAmt of(const std::string& msg, const int64_t& amount);
+    // Inline: msg_amt_cipher.cpp is compiled twice (navio_blsct_core and the
+    // test-only Bls24 instantiation), so it must not define non-templates.
+    static MsgAmt of(const std::string& msg, const int64_t& amount) { return MsgAmt{msg, amount}; }
 };
 
 template <typename T>
