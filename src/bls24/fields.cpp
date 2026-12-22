@@ -158,25 +158,25 @@ const Fp2& Fp24::coeff_u(unsigned e) const { return const_cast<Fp24*>(this)->coe
 
 Fp24 Fp24::frob(unsigned k) const
 {
-    const unsigned* perm;
-    const params::Limbs<8>(*coef)[2];
+    const unsigned* perm = params::kFrob1Perm;
+    const params::Limbs<8>(*coef)[2] = params::kFrob1Coef;
+    bool odd = true;
+    unsigned reps = 1;
     switch (k) {
-    case 1: perm = params::kFrob1Perm; coef = params::kFrob1Coef; break;
-    case 2: perm = params::kFrob2Perm; coef = params::kFrob2Coef; break;
-    case 4: perm = params::kFrob4Perm; coef = params::kFrob4Coef; break;
-    default: {
-        // general k: compose p-power maps
-        Fp24 r = *this;
-        for (unsigned i = 0; i < k; ++i) r = r.frob(1);
-        return r;
+    case 1: break;
+    case 2: perm = params::kFrob2Perm; coef = params::kFrob2Coef; odd = false; break;
+    case 4: perm = params::kFrob4Perm; coef = params::kFrob4Coef; odd = false; break;
+    default: reps = k; break; // general k: compose p-power maps
     }
-    }
-    Fp24 r;
-    for (unsigned e = 0; e < 12; ++e) {
-        const Fp2& x = coeff_u(e);
-        const Fp2 xc = (k & 1) ? x.conj() : x;
-        const Fp2 g = fp2c(coef[e]);
-        r.coeff_u(perm[e]) = (e == 0) ? xc : xc * g;
+    Fp24 r = *this;
+    for (unsigned i = 0; i < reps; ++i) {
+        Fp24 t;
+        for (unsigned e = 0; e < 12; ++e) {
+            const Fp2& x = r.coeff_u(e);
+            const Fp2 xc = odd ? x.conj() : x;
+            t.coeff_u(perm[e]) = (e == 0) ? xc : xc * fp2c(coef[e]);
+        }
+        r = t;
     }
     return r;
 }
