@@ -276,6 +276,9 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         assert_equal(len(sends), 1)
         second_txid = sends[0]
         assert_equal(sorted(node.getrawmempool()), sorted([merged_txid, second_txid]))
+        # The wallet learns of the mempool add asynchronously; a late one would
+        # re-add the transaction after it is forgotten.
+        node.syncwithvalidationinterfacequeue()
         wallet.removeprunedfunds(second_txid)
 
         wallet.removeprunedfunds(send_txid)
