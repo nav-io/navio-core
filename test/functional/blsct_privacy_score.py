@@ -184,6 +184,18 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
                                 producer.sendtoblsctaddress, address=self.funder_receive, amount=1, min_privacy=-1)
         assert_raises_rpc_error(-8, "min_privacy must be a non-negative number of bits with at most three decimals",
                                 producer.sendtoblsctaddress, address=self.funder_receive, amount=1, min_privacy=1.2345)
+        # A floor above any score is unreachable, however large: not a parse error.
+        assert_raises_rpc_error(-6, "Insufficient funds with privacy_bits >= ",
+                                producer.sendtoblsctaddress, address=self.funder_receive, amount=1, min_privacy=1e16)
+        # The token and NFT sends and aggregatesend parse it too, before
+        # anything else can fail (a token lookup, the candidate pool).
+        bad_privacy = "min_privacy must be a non-negative number of bits with at most three decimals"
+        assert_raises_rpc_error(-8, bad_privacy, producer.sendtokentoblsctaddress, token_id="00" * 32,
+                                address=self.funder_receive, amount=1, min_privacy=-1)
+        assert_raises_rpc_error(-8, bad_privacy, producer.sendnfttoblsctaddress, token_id="00" * 32, nft_id=0,
+                                address=self.funder_receive, min_privacy=0.0001)
+        assert_raises_rpc_error(-8, bad_privacy, producer.aggregatesend, address=self.funder_receive, amount=1,
+                                min_privacy=-0.5)
         self.log.info("min_privacy at the mixed coin's score spends it")
         before = set(self.scores(producer))
         producer.sendtoblsctaddress(address=self.funder_receive, amount=1, min_privacy=float(mixed_score))

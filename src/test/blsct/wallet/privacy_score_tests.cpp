@@ -487,29 +487,38 @@ BOOST_AUTO_TEST_CASE(select_from_one_privacy_bucket)
 {
     using Coins = std::vector<std::pair<CAmount, std::optional<PrivacyMilliBits>>>;
     using Picked = std::optional<std::vector<size_t>>;
+    constexpr size_t NO_CAP{std::numeric_limits<size_t>::max()};
     // In selection order (largest first): 10 @ 3.0 bits, 6 @ 0.5, 5 @ 0.9,
     // 4 unknown, 2 @ 3.7.
     const Coins coins{{10, 3000}, {6, 500}, {5, 900}, {4, std::nullopt}, {2, 3700}};
     // The unknown bucket is lowest, but 4 does not exceed 4.
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 3) == Picked({3}));
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 4) == Picked({1}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 3, NO_CAP) == Picked({3}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 4, NO_CAP) == Picked({1}));
     // Within the bucket, in the given order until the limit is exceeded.
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 6) == Picked({1, 2}));
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 10) == Picked({1, 2}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 6, NO_CAP) == Picked({1, 2}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 10, NO_CAP) == Picked({1, 2}));
     // Only bucket 3 (10 + 2) can fund 11.
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 11) == Picked({0, 4}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 11, NO_CAP) == Picked({0, 4}));
     // No bucket can fund 12 alone.
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 12) == std::nullopt);
-    BOOST_CHECK(SelectFromOnePrivacyBucket({}, 0) == std::nullopt);
-    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, MAX_MONEY) == std::nullopt);
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 12, NO_CAP) == std::nullopt);
+    BOOST_CHECK(SelectFromOnePrivacyBucket({}, 0, NO_CAP) == std::nullopt);
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, MAX_MONEY, NO_CAP) == std::nullopt);
+    // A bucket funds the send only within the input cap: with one coin
+    // allowed, bucket 0 (6, then 5) reaches 6, which does not exceed 6, so
+    // bucket 3 is chosen; with two, bucket 0 is.
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 6, 1) == Picked({0}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 6, 2) == Picked({1, 2}));
+    BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 10, 1) == std::nullopt);
 }
 
 //! The amounts of the coins TxFactory::AddAvailableCoins selects for a NORMAL
 //! send of `amount` (its limit is amount + 1 NAV for the fee).
-static std::vector<CAmount> Selected(CWallet& wallet, CAmount amount, const std::optional<PrivacyMilliBits>& min_privacy, bool prefer) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+//! `bucketed`, if given, receives whether the coins came from one privacy group.
+static std::vector<CAmount> Selected(CWallet& wallet, CAmount amount, const std::optional<PrivacyMilliBits>& min_privacy, bool prefer, bool* bucketed = nullptr) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     std::vector<blsct::InputCandidates> out;
-    blsct::TxFactory::AddAvailableCoins(&wallet, wallet.GetBLSCTKeyMan(), TokenId(), blsct::CreateTransactionType::NORMAL, out, amount, /*consolidateStakedCommitments=*/true, /*excluded_inputs=*/{}, min_privacy, prefer);
+    const bool from_bucket{blsct::TxFactory::AddAvailableCoins(&wallet, wallet.GetBLSCTKeyMan(), TokenId(), blsct::CreateTransactionType::NORMAL, out, amount, /*consolidateStakedCommitments=*/true, /*excluded_inputs=*/{}, min_privacy, prefer)};
+    if (bucketed) *bucketed = from_bucket;
     std::vector<CAmount> amounts;
     for (const auto& c : out) amounts.push_back(c.amount / COIN);
     return amounts;
@@ -551,7 +560,15 @@ BOOST_FIXTURE_TEST_CASE(coin_selection_privacy, TestingSetup)
         BOOST_CHECK(Selected(wallet, 9 * COIN, std::nullopt, true) == V({6, 5}));
         BOOST_CHECK(Selected(wallet, 10 * COIN, std::nullopt, true) == V({10, 6}));
         // No bucket funds 11 + 1 alone: selection as without the preference.
-        BOOST_CHECK(Selected(wallet, 11 * COIN, std::nullopt, true) == V({10, 6}));
+        // Only a selection from one bucket is reported, so the caller
+        // rebuilds without the preference only when that could differ.
+        bool bucketed{true};
+        BOOST_CHECK(Selected(wallet, 11 * COIN, std::nullopt, true, &bucketed) == V({10, 6}));
+        BOOST_CHECK(!bucketed);
+        BOOST_CHECK(Selected(wallet, 9 * COIN, std::nullopt, true, &bucketed) == V({6, 5}));
+        BOOST_CHECK(bucketed);
+        BOOST_CHECK(Selected(wallet, 3 * COIN, std::nullopt, false, &bucketed) == V({10}));
+        BOOST_CHECK(!bucketed);
 
         // A floor excludes lower and unknown coins, preference or not.
         BOOST_CHECK(Selected(wallet, 3 * COIN, PrivacyMilliBits{3000}, true) == V({10}));

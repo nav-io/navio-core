@@ -53,11 +53,22 @@
   the change scores the lowest coin spent: coins are grouped by whole bits
   (`floor(privacy_bits)`, unknown scores lowest), and if one group can fund
   the send alone the lowest such group is used, spending the least private
-  coins first and keeping well-mixed ones. Otherwise coins are selected as
-  before (largest first). The preference never makes a send fail. Staking,
-  token creation, minting and consolidation select coins as before.
-- `sendtoblsctaddress`, `sendtokentoblsctaddress`, `sendnfttoblsctaddress`
-  and `aggregatesend` take a new `min_privacy` argument (bits, up to three
+  coins first and keeping well-mixed ones. A group counts only if it can
+  fund the send within the transaction input limit. Otherwise coins are
+  selected as before (largest first), and a send that the chosen group
+  cannot complete is rebuilt with that plain selection, so the preference
+  never makes a send fail. It can spend many small coins of a low group
+  (staking rewards, say) where one large coin would do, with the fee and
+  size that come with them. Staking, token creation, minting and
+  consolidation select coins as before.
+- A token send picks its token coins and the native coins paying its fee
+  separately, each from its own lowest group, so the token change can score
+  0 even when a better-mixed native coin could have paid the fee. The fee
+  coins are gathered in wallet order only until they reach 1 NAV, so the
+  preference sees few of them (usually one) and barely applies there.
+- `sendtoblsctaddress`, `sendtokentoblsctaddress`, `sendnfttoblsctaddress`,
+  `aggregatesend` and, on BLSCT networks, `sendtoaddress` (which forwards
+  it to `sendtoblsctaddress`) take a new `min_privacy` argument (bits, up to three
   decimals): only coins with `privacy_bits` at least that are spent, coins
   of unknown score are not, and a send they cannot fund fails with
   "Insufficient funds with privacy_bits >= X". For a token send the floor

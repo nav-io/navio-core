@@ -50,6 +50,7 @@
 #include <streams.h>
 #include <util/time.h>
 #include <wallet/wallet.h>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <mutex>
@@ -229,9 +230,17 @@ static std::optional<BuiltTransaction> BuildUnconflicted(wallet::CWallet& wallet
 std::optional<uint32_t> ParseMinPrivacy(const UniValue& value)
 {
     if (value.isNull()) return std::nullopt;
+    const std::string error{"min_privacy must be a non-negative number of bits with at most three decimals"};
+    // Above the highest score a floor is unreachable, and every such value
+    // means the same; ParseFixedPoint would refuse one of 10^15 bits or more
+    // on its magnitude, which the error above would misreport.
+    constexpr double MAX_BITS{double(wallet::PRIVACY_MILLI_BITS_MAX) / wallet::PRIVACY_MILLI_BITS_PER_BIT};
+    if (value.isNum() && std::isfinite(value.get_real()) && value.get_real() > MAX_BITS) {
+        return wallet::PRIVACY_MILLI_BITS_MAX;
+    }
     int64_t milli_bits;
     if (!ParseFixedPoint(value.getValStr(), 3, &milli_bits) || milli_bits < 0) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "min_privacy must be a non-negative number of bits with at most three decimals");
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error);
     }
     return static_cast<uint32_t>(std::min<int64_t>(milli_bits, wallet::PRIVACY_MILLI_BITS_MAX));
 }
@@ -697,6 +706,8 @@ static RPCHelpMan aggregatesend()
             size_t max_k = request.params[2].isNull() ? aggregation::POOL_MAX_COMBINED
                                                       : request.params[2].getInt<int64_t>();
             if (max_k > aggregation::POOL_MAX_COMBINED) max_k = aggregation::POOL_MAX_COMBINED;
+            // Parsed before any candidate is taken from the pool.
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[3]);
 
             // Pull cover candidates first so we know how much extra fee to fund.
             std::vector<CTransactionRef> candidates = pool->PickForAggregate(max_k);
@@ -709,7 +720,7 @@ static RPCHelpMan aggregatesend()
             txData.nBLSCTDefaultFee = rate;
             txData.additionalFee = extra;
             txData.fPadOutputs = gArgs.GetBoolArg("-blsctpadoutputs", blsct::DEFAULT_BLSCT_PAD_OUTPUTS);
-            txData.minPrivacyMilliBits = blsct::ParseMinPrivacy(request.params[3]);
+            txData.minPrivacyMilliBits = min_privacy;
             const auto build_own = [&] {
                 return blsct::BuildUnconflicted(*pwallet, txData.excludedInputs, [&] {
                     return blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
@@ -2295,6 +2306,7 @@ RPCHelpMan sendtokentoblsctaddress()
             LOCK(pwallet->cs_wallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[5]);
 
             std::map<uint256, blsct::TokenEntry> tokens;
             tokens[token_id];
@@ -2320,9 +2332,9 @@ RPCHelpMan sendtokentoblsctaddress()
 
             blsct::CreateTransactionData transactionData(address, AmountFromValue(request.params[2]), sMemo, TokenId(token_id), blsct::CreateTransactionType::NORMAL, 0);
 
-            EnsureWalletIsUnlocked(*pwallet);
+            transactionData.minPrivacyMilliBits = min_privacy;
 
-            transactionData.minPrivacyMilliBits = blsct::ParseMinPrivacy(request.params[5]);
+            EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },
@@ -2370,6 +2382,7 @@ RPCHelpMan sendnfttoblsctaddress()
             LOCK(pwallet->cs_wallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[5]);
             uint64_t nft_id(request.params[1].get_uint64());
 
             std::map<uint256, blsct::TokenEntry> tokens;
@@ -2396,9 +2409,9 @@ RPCHelpMan sendnfttoblsctaddress()
 
             blsct::CreateTransactionData transactionData(address, 1, sMemo, TokenId(token_id, nft_id), blsct::CreateTransactionType::NORMAL, 0);
 
-            EnsureWalletIsUnlocked(*pwallet);
+            transactionData.minPrivacyMilliBits = min_privacy;
 
-            transactionData.minPrivacyMilliBits = blsct::ParseMinPrivacy(request.params[5]);
+            EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },

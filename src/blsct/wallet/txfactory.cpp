@@ -153,7 +153,7 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
     // scores the lowest coin spent. Stake, token creation and mint
     // transactions select as before.
     const bool prefer_similar_privacy{transactionData.type == CreateTransactionType::NORMAL};
-    TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments, transactionData.excludedInputs, transactionData.minPrivacyMilliBits, prefer_similar_privacy);
+    const bool bucketed{TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments, transactionData.excludedInputs, transactionData.minPrivacyMilliBits, prefer_similar_privacy)};
 
     auto changeType = transactionData.type == CreateTransactionType::STAKED_COMMITMENT_UNSTAKE ? STAKING_ACCOUNT : CHANGE_ACCOUNT;
 
@@ -175,19 +175,26 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
             inputCandidates, transactionData, blsct_km->GetBlindingSeed(),
             [blsct_km](const Outid& anchor) { return blsct_km->ReserveBlindingGeneration(anchor); });
     };
-    auto built = build();
+    if (!bucketed) return build();
     // The privacy preference is only a preference: it never makes a send
     // fail that the plain selection could fund (the coins it picked may fall
-    // short of the fee, say).
-    if (!built && prefer_similar_privacy) {
-        inputCandidates.clear();
-        TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments, transactionData.excludedInputs, transactionData.minPrivacyMilliBits, /*prefer_similar_privacy=*/false);
+    // short of the fee, say, or need more inputs than a tx may have). Any
+    // failure of the preferred build is retried with the plain selection,
+    // which reports a failure of its own as before. Without a bucket the
+    // first build already was the plain one, so there is nothing to retry.
+    std::optional<BuiltTransaction> built;
+    try {
         built = build();
+    } catch (const std::runtime_error& e) {
+        LogPrintf("%s: build from one privacy bucket failed (%s), retrying without the preference\n", __func__, e.what());
     }
-    return built;
+    if (built) return built;
+    inputCandidates.clear();
+    TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments, transactionData.excludedInputs, transactionData.minPrivacyMilliBits, /*prefer_similar_privacy=*/false);
+    return build();
 }
 
-void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const wallet::CoinFilterParams& coins_params, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const wallet::CCoinControl* coin_control, const std::set<COutPoint>& excluded_inputs, bool prefer_similar_privacy)
+bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const wallet::CoinFilterParams& coins_params, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const wallet::CCoinControl* coin_control, const std::set<COutPoint>& excluded_inputs, bool prefer_similar_privacy)
 {
     AssertLockHeld(wallet->cs_wallet);
 
@@ -305,9 +312,9 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         std::vector<std::pair<CAmount, std::optional<wallet::PrivacyMilliBits>>> coins;
         coins.reserve(gathered.size());
         for (const auto& [candidate, score] : gathered) coins.emplace_back(candidate.amount, score);
-        if (const auto chosen = wallet::SelectFromOnePrivacyBucket(coins, nAmountLimit)) {
+        if (const auto chosen = wallet::SelectFromOnePrivacyBucket(coins, nAmountLimit, MAX_TX_INPUT_COUNT)) {
             for (const size_t i : *chosen) inputCandidates.push_back(gathered[i].first);
-            return;
+            return true;
         }
     }
 
@@ -319,9 +326,10 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         if (nTotalAdded > nAmountLimit)
             break;
     }
+    return false;
 }
 
-void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const TokenId& token_id, const CreateTransactionType& type, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const bool& consolidateStakedCommitments, const std::set<COutPoint>& excluded_inputs, const std::optional<uint32_t>& min_privacy_milli_bits, bool prefer_similar_privacy)
+bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const TokenId& token_id, const CreateTransactionType& type, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const bool& consolidateStakedCommitments, const std::set<COutPoint>& excluded_inputs, const std::optional<uint32_t>& min_privacy_milli_bits, bool prefer_similar_privacy)
 {
     AssertLockHeld(wallet->cs_wallet);
 
@@ -336,6 +344,7 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         floor->m_min_privacy_milli_bits = min_privacy_milli_bits;
     }
     const wallet::CCoinControl* coin_control{floor ? &*floor : nullptr};
+    bool bucketed{false};
 
     wallet::CoinFilterParams coins_params;
     coins_params.min_amount = 0;
@@ -355,7 +364,7 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // (dropped on a restart, or evicted when another mint filled the supply
     // cap) the wallet kept counting them as spent by it.
     if (type != CreateTransactionType::TX_MINT_TOKEN) {
-        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, nAmountLimit + COIN, coin_control, excluded_inputs, prefer_similar_privacy);
+        bucketed |= AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, nAmountLimit + COIN, coin_control, excluded_inputs, prefer_similar_privacy);
     }
 
     // Whether this transaction must pull in the wallet's existing staked
@@ -393,8 +402,9 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     if ((type == CreateTransactionType::NORMAL && !token_id.IsNull()) || type == CreateTransactionType::TX_MINT_TOKEN) {
         coins_params.token_id.SetNull();
         coins_params.min_sum_amount = COIN;
-        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN, coin_control, excluded_inputs, prefer_similar_privacy);
+        bucketed |= AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN, coin_control, excluded_inputs, prefer_similar_privacy);
     }
+    return bucketed;
 }
 
 std::optional<BuiltTransaction> TxFactory::CreateConsolidationTransaction(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const blsct::DoublePublicKey& destination, const size_t& maxInputs, const CAmount& nBLSCTDefaultFee, const CAmount& additionalFee, const std::set<COutPoint>& excluded_inputs)
