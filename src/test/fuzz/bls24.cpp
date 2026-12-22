@@ -57,6 +57,7 @@ void CheckFieldLaws(const F& a, const F& b, const F& c)
     } else {
         Assert(a.inv().is_zero());
     }
+    Assert(a.inv_vartime() == a.inv());
     uint8_t buf[F::kBytes];
     a.to_bytes(buf);
     F back;
@@ -91,6 +92,7 @@ FUZZ_TARGET(bls24_fp_arith)
     } else {
         Assert(!fp_is_square(a));
     }
+    Assert(fp_is_square_vartime(a) == fp_is_square(a));
 
     // Tower: lazily reduced Fp4 product against the per-coefficient formula,
     // inversion, and square roots.
@@ -98,12 +100,18 @@ FUZZ_TARGET(bls24_fp_arith)
     Assert(u * v == (Fp4{u.c0 * v.c0 + (u.c1 * v.c1).mul_xi(), u.c0 * v.c1 + u.c1 * v.c0}));
     Assert(u.sqr() == u * u);
     if (!u.is_zero()) Assert(u * u.inv() == Fp4::one());
+    Assert(u.inv_vartime() == u.inv());
     Fp4 w;
     if (fp4_sqrt(w, u)) {
         Assert(w.sqr() == u);
     } else {
         Assert(!fp4_is_square(u));
     }
+    Assert(fp4_is_square_vartime(u) == fp4_is_square(u));
+    const Fp2 q = u.c0;
+    Fp2 qr;
+    Assert(fp2_sqrt(qr, q) == fp_is_square(q.norm()));
+    if (fp2_sqrt(qr, q)) Assert(qr.sqr() == q);
 }
 
 FUZZ_TARGET(bls24_g1_decode)
@@ -180,6 +188,52 @@ FUZZ_TARGET(bls24_scalar_mul)
         const G2 b = Q.mul(k);
         Assert(b == Q.mul_generic(k));
         Assert(b == Q.mul_vartime(k));
+    }
+}
+
+FUZZ_TARGET(bls24_msm)
+{
+    // Variable-time MSMs (Straus, Jacobian and batch-affine Pippenger),
+    // and the fixed-base tables, against a sum of scalar multiplications,
+    // with fuzzer-chosen repeats, negations, identities and scalars.
+    FuzzedDataProvider fdp{buffer.data(), buffer.size()};
+    const size_t n = fdp.ConsumeIntegralInRange<size_t>(0, 80);
+    std::vector<G1> pts;
+    std::vector<Fr> ks;
+    G1 sum = G1::infinity();
+    for (size_t i = 0; i < n && fdp.remaining_bytes(); ++i) {
+        G1 P;
+        switch (fdp.ConsumeIntegralInRange<int>(0, 3)) {
+        case 0: P = G1::generator().mul_vartime(ConsumeField<Fr>(fdp)); break;
+        case 1: P = pts.empty() ? G1::infinity() : pts[fdp.ConsumeIntegralInRange<size_t>(0, pts.size() - 1)]; break;
+        case 2: P = pts.empty() ? G1::generator() : -pts.back(); break;
+        default: P = G1::infinity(); break;
+        }
+        const Fr k = fdp.ConsumeBool() ? Fr::from_u64(fdp.ConsumeIntegral<uint8_t>()) - Fr::one() : ConsumeField<Fr>(fdp);
+        pts.push_back(P);
+        ks.push_back(k);
+        sum = sum + P.mul_generic(k);
+    }
+    const auto m = g1_msm_vartime(pts, ks);
+    Assert(m && *m == sum);
+    const G1FixedBases tab(pts, fdp.ConsumeIntegralInRange<unsigned>(2, 10));
+    Assert(tab.size() == pts.size());
+    std::vector<size_t> idx(pts.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+    const auto f = tab.msm_vartime(idx, ks);
+    Assert(f && *f == sum);
+    if (fdp.ConsumeBool() && n <= 12) {
+        std::vector<G2> qs;
+        std::vector<Fr> ls;
+        G2 s2 = G2::infinity();
+        for (size_t i = 0; i < n; ++i) {
+            const G2 Q = (i % 3 == 2) ? -qs.back() : G2::generator().mul_vartime(ConsumeField<Fr>(fdp));
+            qs.push_back(Q);
+            ls.push_back(ConsumeField<Fr>(fdp));
+            s2 = s2 + Q.mul_generic(ls.back());
+        }
+        const auto m2 = g2_msm_vartime(qs, ls);
+        Assert(m2 && *m2 == s2);
     }
 }
 
