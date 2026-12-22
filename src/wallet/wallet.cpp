@@ -5373,7 +5373,8 @@ OwnSpentCoins GetOwnSpentCoins(const CWallet& wallet, const CTransaction& tx)
             amount = wout->blsctRecoveryData.amount;
         }
         if (!prev || !prev->tokenId.IsNull() || !prev->HasBLSCTKeys() || !wallet.IsMine(*prev)) continue;
-        spent.emplace(blsct_km->GetHashId(*prev), amount);
+        // Without a view key no coin has a subaddress to be returned to.
+        if (const auto hash_id = blsct_km->GetHashId(*prev)) spent.emplace(*hash_id, amount);
     }
     return spent;
 }
@@ -5385,7 +5386,9 @@ bool OutputIsCoverReturn(const CWallet& wallet, const CTxOut& txout, const range
     if (!txout.tokenId.IsNull() || !txout.HasBLSCTKeys()) return false;
     const auto* blsct_km = wallet.GetBLSCTKeyMan();
     if (!blsct_km) return false;
-    const auto it = spent.find({blsct_km->GetHashId(txout), recovered.amount});
+    const auto hash_id = blsct_km->GetHashId(txout);
+    if (!hash_id) return false;
+    const auto it = spent.find({*hash_id, recovered.amount});
     if (it == spent.end()) return false;
     spent.erase(it);
     return true;

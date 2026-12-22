@@ -335,6 +335,31 @@ BOOST_FIXTURE_TEST_CASE(recover_outputs_transcript_v2_fallback, TestingSetup)
     BOOST_CHECK_EQUAL(by_id[0], 42 * COIN);  // index 0 was the v1 output
     BOOST_CHECK_EQUAL(by_id[1], 77 * COIN);  // index 1 was the v2 output
 }
+
+// A wallet without a view key (blank, or private keys disabled) can still hold
+// watched outputs: asking about one must answer "not ours", not throw.
+BOOST_FIXTURE_TEST_CASE(keyless_wallet_owns_no_subaddress, TestingSetup)
+{
+    auto wallet = MakeBLSCTWallet(m_node.chain.get());
+    auto keyless = std::make_unique<wallet::CWallet>(m_node.chain.get(), "", wallet::CreateMockableWalletDatabase());
+    keyless->InitWalletFlags(wallet::WALLET_FLAG_BLSCT);
+    LOCK2(wallet->cs_wallet, keyless->cs_wallet);
+    auto km = wallet->GetOrCreateBLSCTKeyMan();
+    auto km_keyless = keyless->GetOrCreateBLSCTKeyMan();
+
+    const auto dest = std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value());
+    const CTxOut out = blsct::CreateOutput(dest, 42 * COIN, "").out;
+
+    BOOST_CHECK(!km_keyless->HaveViewKey());
+    BOOST_CHECK(!km_keyless->GetHashId(out).has_value());
+    BOOST_CHECK(!km_keyless->OutputIsChange(out));
+    BOOST_CHECK(std::holds_alternative<CNoDestination>(km_keyless->GetDestination(out)));
+    blsct::PrivateKey key;
+    BOOST_CHECK(!km_keyless->GetSpendingKeyForOutput(out, key));
+    // Exporting the key itself still fails loudly.
+    BOOST_CHECK_THROW(km_keyless->GetPrivateViewKey(), std::runtime_error);
+}
+
 // The memoized ownership entry points (GetExpectedNonce + the nonce-taking
 // overloads of IsMineMode/MarkUnusedSubAddress) must agree with the
 // self-contained ones for every output kind the wallet scan can meet.

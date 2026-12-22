@@ -4461,7 +4461,7 @@ RPCHelpMan decodeblsctrawtransaction()
                         if (blsct_km->ExtractAllSpendingKeysFromScript(output.out.scriptPubKey, script_keys)) {
                             for (const auto& candidate_key : script_keys) {
                                 auto hashId = blsct_km->GetHashId(output.out.blsctData.blindingKey, candidate_key);
-                                if (!hashId.IsNull() && blsct_km->GetSpendingKeyForOutput(output.out, hashId, spending_key) && spending_key.IsValid()) {
+                                if (hashId && !hashId->IsNull() && blsct_km->GetSpendingKeyForOutput(output.out, *hashId, spending_key) && spending_key.IsValid()) {
                                     found = true;
                                     break;
                                 }
