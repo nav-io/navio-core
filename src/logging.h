@@ -364,6 +364,17 @@ static inline void LogPrintf_(const std::string& logging_function, const std::st
 #define LogDebug(category, ...) LogPrintLevel(category, BCLog::Level::Debug, __VA_ARGS__)
 #define LogTrace(category, ...) LogPrintLevel(category, BCLog::Level::Trace, __VA_ARGS__)
 
+// Log unconditionally the first time this statement is hit, then conditionally afterwards
+#define LogWarnThenDebug(category, ...)                       \
+    do {                                                      \
+        static std::atomic<bool> _warned{false};              \
+        if (!_warned.exchange(true)) {                        \
+            LogWarning(__VA_ARGS__);                          \
+        } else {                                              \
+            LogDebug(category, __VA_ARGS__);                  \
+        }                                                     \
+    } while (0)
+
 // Deprecated conditional logging
 #define LogPrint(category, ...)  LogDebug(category, __VA_ARGS__)
 

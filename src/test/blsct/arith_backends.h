@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef NAVIO_TEST_BLSCT_ARITH_BACKENDS_H
-#define NAVIO_TEST_BLSCT_ARITH_BACKENDS_H
+#ifndef BITCOIN_TEST_BLSCT_ARITH_BACKENDS_H
+#define BITCOIN_TEST_BLSCT_ARITH_BACKENDS_H
 
 // Typed-test support for the BLSCT proof code: run the same test body on
 // every arith backend with
@@ -22,9 +22,10 @@
 #include <blsct/arith/blst/blst.h>
 #include <blsct/arith/elements.h>
 
-#include <boost/mpl/list.hpp>
+#include <tuple>
 
-using ArithBackends = boost::mpl::list<Blst, Bls24>;
+// Boost.Test accepts a std::tuple as the type list of a template test case.
+using ArithBackends = std::tuple<Blst, Bls24>;
 
 //! Local Point/Scalar/Points/Scalars aliases for backend T_ (they shadow
 //! any file-scope aliases of the same name).
@@ -34,4 +35,4 @@ using ArithBackends = boost::mpl::list<Blst, Bls24>;
     using Points [[maybe_unused]] = Elements<Point>;     \
     using Scalars [[maybe_unused]] = Elements<Scalar>
 
-#endif // NAVIO_TEST_BLSCT_ARITH_BACKENDS_H
+#endif // BITCOIN_TEST_BLSCT_ARITH_BACKENDS_H

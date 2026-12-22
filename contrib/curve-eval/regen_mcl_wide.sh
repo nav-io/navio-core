@@ -8,6 +8,7 @@
 # include/mcl/config.hpp documents: raise MCL_BINT_MAX_BIT, regenerate the
 # LLVM-generated low-level functions and the headers derived from them.
 # Needs python3 and LLVM's opt/llc (Homebrew: brew install llvm).
+export LC_ALL=C
 set -euo pipefail
 
 BITS=${1:-512}
@@ -22,10 +23,10 @@ command -v llc >/dev/null 2>&1 || { echo "regen_mcl_wide.sh: LLVM llc/opt not fo
 
 sed -i.bak "s/^#define MCL_BINT_MAX_BIT 384/#define MCL_BINT_MAX_BIT ${BITS}/" include/mcl/config.hpp
 grep -q "^#define MCL_BINT_MAX_BIT ${BITS}" include/mcl/config.hpp
-make update_all_asm BINT_MUL_N=${UNITS} MCL_FP_BIT=${BITS}
+make update_all_asm BINT_MUL_N="${UNITS}" MCL_FP_BIT="${BITS}"
 # The generated headers are make targets that look up to date by mtime.
 rm -f src/llvm_proto.hpp src/bint_switch.hpp
-make header BINT_MUL_N=${UNITS} MCL_FP_BIT=${BITS}
+make header BINT_MUL_N="${UNITS}" MCL_FP_BIT="${BITS}"
 grep -q "^#define MCL_FP_BIT_LLVM ${BITS}" src/llvm_proto.hpp
 # mcl leaves the double-width add/sub (fpDbl_add/fpDbl_sub) unset above 512-bit
 # fields (upstream d452d825, from when bint stopped at 512 bits), which is a

@@ -109,6 +109,7 @@ public:
 
     Elements<T> Negate() const;
 
+    // Element-wise inverses; an empty input yields an empty result.
     Elements<T> Invert() const;
 
     Elements<T> Reverse() const;

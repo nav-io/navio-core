@@ -493,7 +493,7 @@ alike.
    BLS24-509 backend behind the same templates, cross-checked against
    RELIC on random vectors, and run the full BLSCT test suite on it. This
    PR's tool and numbers are the first step. Budget for G1 verification
-   costs about 2.1x higher, signature verification about 4x, and
+   costs about 2.25x higher, signature verification about 4.1–4.4x, and
    transactions about 43% larger. BN462 is the fallback if a BLS24
    backend proves too costly to build; BLS12-575 and BLS48-575 are not
    recommended.
@@ -562,7 +562,8 @@ own. They raise the readiness level (below).
 - Wallets can derive BLS24-509 keys from the existing seed, so users do
   not need a new backup.
 - Benchmarks on a quiet x86-64 host confirm the block-validation budget
-  (G1 about 2.1x, signatures about 4x) at the current block weight limit.
+  (G1 about 2.25x, signatures about 4.1–4.4x, per the quiet-host rerun)
+  at the current block weight limit.
 
 ## Sources
 

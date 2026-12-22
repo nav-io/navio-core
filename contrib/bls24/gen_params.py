@@ -13,7 +13,6 @@ generators and the twist coefficient copied from RELIC commit
 src/epx/relic_ep4_curve.c); the rest is computed here. The unit tests
 (src/test/bls24_tests.cpp) re-derive or re-check each constant.
 """
-import math
 import os
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "curve-eval"))
@@ -54,7 +53,8 @@ def mont_r(x): return (x % r) * RR % r
 
 def fp_c(name, x, doc=None):
     s = ""
-    if doc: s += "//! %s\n" % doc
+    if doc:
+        s += "//! %s\n" % doc
     s += "//! canonical 0x%x\n" % (x % p)
     s += "inline constexpr Limbs<8> %s = %s;\n" % (name, arr(mont_p(x), NP))
     return s
@@ -84,11 +84,13 @@ def f4_is_square(a):
 def f4_sqrt(a):
     inv2 = inv(2)
     if a.b.is_zero():
-        if f2_is_square(a.a): return F4(f2_sqrt(a.a), F2(0))
+        if f2_is_square(a.a):
+            return F4(f2_sqrt(a.a), F2(0))
         return F4(F2(0), f2_sqrt(a.a * XI.inv()))
     d = f2_sqrt(f4_norm(a))
     tt = (a.a + d) * inv2
-    if not f2_is_square(tt): tt = (a.a - d) * inv2
+    if not f2_is_square(tt):
+        tt = (a.a - d) * inv2
     x0 = f2_sqrt(tt)
     res = F4(x0, a.b * (x0 * 2).inv())
     assert res * res == a
@@ -108,9 +110,12 @@ def find_z_svdw_fp():
     ctr = 1
     while True:
         for Z in (ctr % p, (-ctr) % p):
-            if g(Z) == 0: continue
-            if h(Z) == 0: continue
-            if legendre(h(Z)) != 1: continue
+            if g(Z) == 0:
+                continue
+            if h(Z) == 0:
+                continue
+            if legendre(h(Z)) != 1:
+                continue
             if legendre(g(Z)) == 1 or legendre(g((-Z * inv(2)) % p)) == 1:
                 return Z
         ctr += 1
@@ -123,9 +128,12 @@ def find_z_svdw_f4():
     while True:
         for Zi in (ctr, -ctr):
             Z = F4i(Zi)
-            if g(Z).is_zero(): continue
-            if h(Z).is_zero(): continue
-            if not f4_is_square(h(Z)): continue
+            if g(Z).is_zero():
+                continue
+            if h(Z).is_zero():
+                continue
+            if not f4_is_square(h(Z)):
+                continue
             if f4_is_square(g(Z)) or f4_is_square(g(-Z * F4i(inv(2)))):
                 return Zi
         ctr += 1
@@ -265,7 +273,8 @@ using Limbs = std::array<uint64_t, N>;
     t3 = (-gZ * (3 * Z1 * Z1)) % p
     c3 = pow(t3, (p + 1) // 4, p)
     assert c3 * c3 % p == t3
-    if sgn0_fp(c3) == 1: c3 = p - c3
+    if sgn0_fp(c3) == 1:
+        c3 = p - c3
     c4 = (-4 * gZ * inv(3 * Z1 * Z1)) % p
     w("//! G1: Z = %d (find_z_svdw, RFC 9380 H.1)\n" % (Z1 if Z1 < p // 2 else Z1 - p))
     w(fp_c("kSvdw1Z", Z1))
@@ -279,7 +288,8 @@ using Limbs = std::array<uint64_t, N>;
     c1 = gZ
     c2 = -Z * F4i(inv(2))
     c3 = f4_sqrt(-gZ * (Z * Z * 3))
-    if sgn0_f4(c3) == 1: c3 = -c3
+    if sgn0_f4(c3) == 1:
+        c3 = -c3
     c4 = -(gZ * 4) * (Z * Z * 3).inv()
     def f4c(name, f, doc):
         return ("//! %s\n" % doc) + "inline constexpr Limbs<8> %s[4] = {%s};\n" % (

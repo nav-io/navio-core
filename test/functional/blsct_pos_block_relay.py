@@ -17,6 +17,10 @@ while the other nodes are disconnected. Then:
   the real B1 is accepted.
 - node 2 gets an altered B1 from a P2P peer, rejects it the same way and
   disconnects the peer, and then accepts the real B1.
+- node 1 and node 2 also get a B1 whose proof holds a point that is not a valid
+  encoding. That fails to deserialize: over RPC submitblock answers "Block
+  decode failed", and over P2P the message is dropped with a net log line but
+  the peer is not disconnected. Nothing is stored.
 - node 3 gets an altered B2 (kernel range proof) and the real B3 while it
   does not have B1 yet, so both are stored. When the real B1 arrives, B2 fails
   to connect and its stored copy is dropped. After a restart, the real B2 is
@@ -30,7 +34,7 @@ import subprocess
 import threading
 import time
 
-from test_framework.messages import CBlock, from_hex, msg_block
+from test_framework.messages import CBlock, from_hex, msg_block, msg_generic
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -54,6 +58,22 @@ def altered(block_hex, field):
         tweak_scalar(block.posProof.range_proof.delta_prime)
     block.rehash()
     return block
+
+
+# Bytes that are not a valid compressed G1 point, as BlstG1Point::Unserialize
+# sees them: no compression flag (the 48 bytes cannot be a compressed point),
+# and an x coordinate that is not below the field modulus.
+BAD_POINT_ENCODINGS = {
+    "compression flag cleared": b"\x00" + b"\x01" * 47,
+    "x not below the modulus": b"\x9f" + b"\xff" * 47,
+}
+
+
+def with_bad_point(block_hex, encoding):
+    """Return the block's wire bytes with the proof's first point replaced."""
+    block = from_hex(CBlock(), block_hex)
+    block.posProof.set_mem_proof.phi.p = encoding
+    return block.serialize()
 
 
 class BlsctPosBlockRelayTest(BitcoinTestFramework):
@@ -162,6 +182,12 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
 
         self.log.info("RPC: an altered copy of a block that extends the tip is rejected, then the real block is accepted")
         victim = self.nodes[1]
+        for name, encoding in BAD_POINT_ENCODINGS.items():
+            self.log.info(f"RPC: a proof point with {name} does not decode, nothing is stored")
+            assert_raises_rpc_error(-22, "Block decode failed", victim.submitblock,
+                                    with_bad_point(b1_hex, encoding).hex())
+            assert_equal(victim.getbestblockhash(), parent)
+            assert_raises_rpc_error(-5, "Block not found", victim.getblockheader, b1_hash)
         bad = altered(b1_hex, "omega")
         assert_equal(bad.hash, b1_hash)
         with victim.assert_debug_log(["AcceptBlock: bad-blsct-pos-proof"], unexpected_msgs=["Discarding the stored copy"]):
@@ -176,6 +202,15 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.log.info("P2P: the peer relaying an altered copy is disconnected, then the real block is accepted")
         victim = self.nodes[2]
         peer = victim.add_p2p_connection(P2PInterface())
+        for name, encoding in BAD_POINT_ENCODINGS.items():
+            self.log.info(f"P2P: a proof point with {name} does not decode, the message is dropped and the peer is kept")
+            with victim.assert_debug_log(["ProcessMessages(block,", "BlstG1Point: invalid encoding"],
+                                         unexpected_msgs=["received block"]):
+                peer.send_message(msg_generic(b"block", with_bad_point(b1_hex, encoding)))
+                peer.sync_with_ping()
+            assert peer.is_connected
+            assert_equal(victim.getbestblockhash(), parent)
+            assert_raises_rpc_error(-5, "Block not found", victim.getblockheader, b1_hash)
         with victim.assert_debug_log(["AcceptBlock: bad-blsct-pos-proof"], unexpected_msgs=["Discarding the stored copy"]):
             peer.send_message(msg_block(altered(b1_hex, "delta_prime")))
             peer.wait_for_disconnect()

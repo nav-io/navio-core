@@ -48,6 +48,18 @@
 /** Maximum size of http request (request line + headers) */
 static const size_t MAX_HEADERS_SIZE = 8192;
 
+/** Maximum length of a request URI, after sanitizing, printed in a log line */
+static constexpr size_t MAX_LOGGED_URI_LENGTH{100};
+
+/**
+ * A request URI is client-controlled, so every log line that prints one goes
+ * through this: it strips unsafe characters and truncates.
+ */
+static std::string LogSafeURI(std::string_view uri)
+{
+    return SanitizeString(uri, SAFE_CHARS_URI).substr(0, MAX_LOGGED_URI_LENGTH);
+}
+
 struct HTTPPathHandler
 {
     HTTPPathHandler(std::string _prefix, bool _exactMatch, HTTPRequestHandler _handler):
@@ -228,7 +240,7 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
     }
 
     LogPrint(BCLog::HTTP, "Received a %s request for %s from %s\n",
-             RequestMethodString(hreq->GetRequestMethod()), SanitizeString(hreq->GetURI(), SAFE_CHARS_URI).substr(0, 100), hreq->GetPeer().ToStringAddrPort());
+             RequestMethodString(hreq->GetRequestMethod()), LogSafeURI(hreq->GetURI()), hreq->GetPeer().ToStringAddrPort());
 
     // Find registered handler for prefix
     std::string strURI = hreq->GetURI();
@@ -256,16 +268,30 @@ static void http_request_cb(struct evhttp_request* req, void* arg)
             return;
         }
 
-        auto item = [req = hreq, in_path = std::move(path), fn = i->handler]() {
+        // strURI is dead after the handler-prefix loop above; move it into the
+        // lambda so the catch path can log it without touching the request,
+        // which a reply hands back to the main thread and clears.
+        auto item = [req = hreq, in_path = std::move(path), uri = std::move(strURI), fn = i->handler]() {
             std::string err_msg;
             try {
                 fn(req.get(), in_path);
                 return;
             } catch (const std::exception& e) {
-                LogWarning("Unexpected error while processing request for '%s'. Error msg: '%s'\n", req->GetURI(), e.what());
+                // No in-tree handler replies and then throws today, so this
+                // branch has no functional test; it hardens the path for one
+                // that does.
+                if (req->IsReplySent()) {
+                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), e.what());
+                    return;
+                }
+                LogWarning("Unexpected error while processing request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), e.what());
                 err_msg = e.what();
             } catch (...) {
-                LogWarning("Unknown error while processing request for '%s'\n", req->GetURI());
+                if (req->IsReplySent()) {
+                    LogWarning("Handler threw after replying to request for '%s'. Error msg: '%s'\n", LogSafeURI(uri), "unknown error");
+                    return;
+                }
+                LogWarning("Unknown error while processing request for '%s'\n", LogSafeURI(uri));
                 err_msg = "unknown error";
             }
             // Reply so the client doesn't hang waiting for the response.
@@ -620,6 +646,11 @@ CService HTTPRequest::GetPeer() const
 std::string HTTPRequest::GetURI() const
 {
     return evhttp_request_get_uri(req);
+}
+
+bool HTTPRequest::IsReplySent() const
+{
+    return replySent;
 }
 
 HTTPRequest::RequestMethod HTTPRequest::GetRequestMethod() const

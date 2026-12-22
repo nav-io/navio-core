@@ -18,12 +18,14 @@
 #include <blsct/pos/helpers.h>
 #include <blsct/pos/pos.h>
 #include <blsct/pos/proof.h>
+#include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <chain.h>
 #include <consensus/params.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
+#include <util/string.h>
 
 #include <algorithm>
 #include <limits>
@@ -596,6 +598,29 @@ BOOST_AUTO_TEST_CASE(staking_v2_proportional_with_dynamic_stakes)
     // node that was always present with similar peak stake but full duration.
     BOOST_CHECK_GT(nodes[0].wins, 0u);
     BOOST_CHECK_GT(nodes[1].wins, 0u); // joined late but still earned some
+}
+
+BOOST_AUTO_TEST_CASE(pos_ctor_refuses_fewer_than_two_commitments)
+{
+    // A proof over one commitment would be built but never verify, and an
+    // empty set cannot be proven at all: both constructors must refuse.
+    using Elems = Elements<Blst::Point>;
+    const Blst::Scalar m(7), f(11), eta_fiat_shamir(13);
+    const blsct::Message eta_phi{1, 2, 3};
+    const uint256 kernel_hash{};
+
+    auto refused = [](const std::runtime_error& e) {
+        return std::string(e.what()).find("at least " + ToString(SET_MEM_PROOF_MIN_SET_SIZE)) != std::string::npos;
+    };
+
+    Elems none;
+    Elems one;
+    one.Add(Blst::Point::MapToPoint("y1", Endianness::Little));
+
+    for (const Elems& set : {none, one}) {
+        BOOST_CHECK_EXCEPTION(blsct::ProofOfStake(set, eta_fiat_shamir, eta_phi, m, f, kernel_hash, 0x1d00ffffU), std::runtime_error, refused);
+        BOOST_CHECK_EXCEPTION(blsct::ProofOfStake(set, eta_fiat_shamir, eta_phi, m, f, 1u, 2u, arith_uint256{3}, 4u, 0x1d00ffffU, true, /*bind_phi=*/true, /*transcript_v2=*/true), std::runtime_error, refused);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(g1_subgroup_check_accepts_generator)

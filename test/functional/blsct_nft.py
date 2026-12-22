@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+from test_framework.blocktools import assert_block_round_trips
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -34,6 +35,14 @@ class NavioBlsctNftTest(BitcoinTestFramework):
             blocks.extend(self.generatetoblsctaddress(node, to_generate, address))
             remaining -= to_generate
         return blocks
+
+    def assert_nft_block_round_trips(self, node, block_hash):
+        """The framework's CBlock parses a block holding NFT outputs, which
+        carry BLSCT keys but no range proof, and serializes it back."""
+        block = assert_block_round_trips(node, block_hash)
+        assert any(out.tokenId.isNFT() and out.blsctData.has_keys() and not out.blsctData.rangeProof.Vs
+                   for tx in block.vtx for out in tx.vout), \
+            "block has no NFT output with keys and an empty range proof"
 
     def run_test(self):
         self.log.info("Creating wallet1 with BLSCT")
@@ -105,6 +114,7 @@ class NavioBlsctNftTest(BitcoinTestFramework):
 
         wallet.mintnft(token['tokenId'], 1, blsct_address, {"id": "null"})
         block_hashes = self.generate_blsct_blocks(self.nodes[0], blsct_address, 1)
+        self.assert_nft_block_round_trips(self.nodes[0], block_hashes[0])
 
         tokenInfo = self.nodes[0].gettoken(token['tokenId'])
 
@@ -135,7 +145,8 @@ class NavioBlsctNftTest(BitcoinTestFramework):
         self.log.info(f"Sending NFT with id #1 to NODE 2")
 
         wallet.sendnfttoblsctaddress(token['tokenId'], 1, blsct_address_2)
-        self.generate_blsct_blocks(self.nodes[0], blsct_address, 1)
+        block_hashes = self.generate_blsct_blocks(self.nodes[0], blsct_address, 1)
+        self.assert_nft_block_round_trips(self.nodes[0], block_hashes[0])
 
         nft_balance = wallet.getnftbalance(token['tokenId'])
         nft_balance_2 = wallet_2.getnftbalance(token['tokenId'])

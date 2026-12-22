@@ -112,6 +112,7 @@ jobs:
           git log --oneline --no-decorate --first-parent -n"${COUNT}" "${MERGE_BASE}..HEAD"
           echo "COMMITS_FILE=${RUNNER_TEMP}/commits.txt" >> "$GITHUB_ENV"
       - run: |
+          printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang ccache cmake ninja-build pkgconf python3-zmq libevent-dev \
@@ -602,9 +603,10 @@ jobs:
 
           # Replaces the autotools `arm` matrix entry (00_setup_env_arm.sh).
           # 32-bit ARM hard-float cross via depends (arm-linux-gnueabihf).
-          # Runner: ubuntu-24.04-arm (aarch64 host). No CMAKE_CROSSCOMPILING_EMULATOR
-          # needed — the Linux aarch64 kernel exposes the 32-bit ARM
-          # personality so armhf binaries run natively on the aarch64 host.
+          # Runner: ubuntu-24.04-arm (aarch64 host). No CMAKE_CROSSCOMPILING_EMULATOR:
+          # armhf binaries run natively on most hosts, and under qemu-user binfmt
+          # emulation on hosts that cannot exec them (apparently cores without
+          # AArch32 at EL0; see "Ensure the host can execute armhf binaries").
           # -DREDUCE_EXPORTS=ON mirrors --enable-reduce-exports from BITCOIN_CONFIG.
           # -DAPPEND_CXXFLAGS=-Wno-psabi mirrors CXXFLAGS=-Wno-psabi, silencing
           # ABI-change notes for parameter passing that changed in GCC 7.1.
@@ -882,6 +884,7 @@ jobs:
               # extract / autoreconf time. The bare ubuntu runner gets
               # them via build-essential's broader transitive set;
               # Debian's build-essential is leaner.
+              printf 'Acquire::Retries "9";\n' > /etc/apt/apt.conf.d/80-ci-config
               apt-get update
               apt-get install -y --no-install-recommends \
                 ca-certificates git \
@@ -922,12 +925,67 @@ jobs:
               if [ -n "${{ matrix.extra_arch }}" ]; then
                 sudo dpkg --add-architecture ${{ matrix.extra_arch }}
               fi
+              printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
               sudo apt-get update
               sudo apt-get install -y --no-install-recommends \
                 build-essential cmake ninja-build pkgconf ccache \
                 ${{ matrix.packages }}
               ;;
           esac
+
+      - name: Ensure the host can execute armhf binaries
+        # On some ubuntu-24.04-arm hosts every armhf exec fails with ENOEXEC
+        # ("Exec format error"), apparently because their cores lack AArch32 at
+        # EL0; the CPU implementer/part logged below is what would confirm it.
+        # Probe with the armhf dynamic loader libc6:armhf installs; if it cannot
+        # run, register qemu-user-static's arm binfmt handler so the smoke and
+        # unit test steps run the same binaries under emulation. Debian/Ubuntu
+        # leave that handler unregistered on arm64 hosts (assuming native
+        # AArch32), so the rule below is the package's own qemu-arm.conf
+        # example, written out because runner images may strip /usr/share/doc.
+        # The rule must reach the file with its \x escapes as literal text.
+        # systemd-binfmt given a file applies only that file's rules, leaving
+        # the other registered handlers alone.
+        # The emulated path also raises ctest's per-suite timeout
+        # (TEST_SUITE_TIMEOUT_SECONDS in src/test/CMakeLists.txt) through
+        # EMULATION_CMAKE_ARGS, which Configure appends. A forced-emulation run
+        # measured suites about 6x slower than native (tests 1817 s vs about
+        # 306 s), and chain_tests hit the default cap; at that ratio it needs
+        # about 3,500 s (native about 570 s). The value exported below keeps
+        # about 2x headroom over that. The trade-off: the cap names a hung
+        # suite only if that suite starts early in the test step; a later hang
+        # runs into the job's timeout-minutes and shows as cancelled with no
+        # suite named. The native path leaves the default alone.
+        if: ${{ matrix.extra_arch == 'armhf' }}
+        run: |
+          loader=/lib/ld-linux-armhf.so.3
+          if [ ! -e "${loader}" ]; then
+            echo "::error::${loader} is missing; is libc6:armhf installed?"
+            exit 1
+          fi
+          if probe=$("${loader}" --version 2>&1); then
+            echo "::notice::armhf binaries run natively on this host"
+            exit 0
+          fi
+          echo "Native armhf probe failed: ${probe}"
+          echo "::notice::Host cannot execute armhf natively; using qemu-user-static emulation"
+          if ! grep -m2 -E '^CPU (implementer|part)' /proc/cpuinfo; then
+            echo "No CPU implementer/part lines in /proc/cpuinfo"
+          fi
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          printf '%s\n' ':qemu-arm:M::\x7f\x45\x4c\x46\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/libexec/qemu-binfmt/arm-binfmt-P:OPF' \
+            | sudo tee /etc/binfmt.d/qemu-arm.conf >/dev/null
+          sudo /usr/lib/systemd/systemd-binfmt /etc/binfmt.d/qemu-arm.conf
+          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
+            echo "::error::systemd-binfmt did not register the qemu-arm handler"
+            exit 1
+          fi
+          cat /proc/sys/fs/binfmt_misc/qemu-arm
+          if ! probe=$("${loader}" --version 2>&1); then
+            echo "::error::armhf binaries still cannot execute under qemu-arm: ${probe}"
+            exit 1
+          fi
+          echo "EMULATION_CMAKE_ARGS=-DTEST_SUITE_TIMEOUT_SECONDS=7200" >> "$GITHUB_ENV"
 
       - name: Set Ccache directory
         run: echo "CCACHE_DIR=${RUNNER_TEMP}/ccache_dir" >> "$GITHUB_ENV"
@@ -1089,8 +1147,10 @@ jobs:
           if [ -f /tmp/msan-cmake-init.cmake ]; then
             init_cache_arg="-C /tmp/msan-cmake-init.cmake"
           fi
+          # EMULATION_CMAKE_ARGS is set only when "Ensure the host can execute
+          # armhf binaries" fell back to qemu emulation.
           # shellcheck disable=SC2086
-          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }}
+          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }} ${EMULATION_CMAKE_ARGS:-}
 
       - name: Build
         run: cmake --build build
