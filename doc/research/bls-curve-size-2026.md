@@ -35,8 +35,9 @@ PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
   target group designed for the 192-bit level, and the lowest G1 cost of
   the four: **about 2.25x** on the multi-scalar multiplications that
   dominate range-proof and PoPS verification (quiet-host rerun, the same on
-  arm64 and x86-64). Its costs are in G2 and the pairing (**about
-  4.1–4.4x**)
+  arm64 and x86-64; the in-tree backend measures 2.0–2.25x on range-proof
+  verification). Its costs are in G2 and the pairing (**about 4.1–4.4x**
+  projected, 4.7–5.9x measured on the in-tree backend)
   and in G2 size (256 bytes). A block carries two aggregate signatures (the
   coinbase's and the merged user transaction's), so that is about +320
   bytes and two signature checks per block. BLSCT transactions get **about
@@ -378,6 +379,57 @@ What changed against round 2: BLS48-575's G1 cost is 3.4x, not 2.1x (that
 was noise), which leaves BLS24-509 clearly the cheapest on G1 of the curves
 with ∛r ≥ 128, on both architectures. The recommendation stands.
 
+### Round 4: the in-tree BLS24-509 backend against blst (2026-12-22)
+
+Rounds 2 and 3 projected BLS24-509 from RELIC. This round measures the
+in-tree backend (`src/bls24`) against blst in the same `bench_navio` run,
+on the operations BLSCT performs (`BLSCTCurve*` benches). The backend now
+has:
+
+- inline-assembly Fp multiplication (aarch64; x86-64 with BMI2/ADX);
+- Jacobian variable-time arithmetic with Kaliski inversion;
+- GLV/GLS Straus and batch-affine Pippenger MSMs;
+- fixed-base tables for the range-proof generators;
+- compressed cyclotomic squaring in the final exponentiation;
+- a cheaper G2 square root and residue test.
+
+Measured on the round 3 quiet hosts: Cortex-X925 pinned to one core, and
+EPYC 9354 on an idle core at nice 19. Each figure is the best of five
+runs. The x86-64 host is shared, and its run-to-run spread is about ±5%.
+
+| operation (Bls24 time / blst time) | aarch64 before | aarch64 now | x86-64 before | x86-64 now |
+|---|---|---|---|---|
+| range proof verify (1 value) | 6.35x | **2.04x** | 6.64x | **2.25x** |
+| range proof verify (8 values, aggregated) | 5.12x | **1.94x** | 5.65x | **2.07x** |
+| range proof batch verify (8 proofs) | 6.23x | **2.05x** | 6.99x | **2.25x** |
+| PoPS set membership verify (64) | 6.62x | **3.43x** | 6.73x | **3.69x** |
+| BLS signature verify | 7.79x | **4.68x** | 9.13x | **5.87x** |
+| aggregate verify (8 messages) | 8.53x | **4.67x** | 10.58x | **5.64x** |
+| pairing | 7.82x | **5.36x** | 9.79x | **6.89x** |
+| G1 scalar multiplication (constant time) | 3.57x | **2.64x** | 3.81x | **2.82x** |
+| G2 scalar multiplication (constant time) | 8.46x | **6.18x** | 11.13x | **8.76x** |
+
+"Before" is the backend as first merged (portable C++). blst's absolute
+times on aarch64 were range proof 2.03 ms, signature 0.86 ms, pairing
+0.40 ms.
+
+How to read round 4:
+
+- **Range-proof verification reaches the projected cost.** At 1.9–2.25x
+  it matches or beats the 2.25x that round 3 projected. It dominates
+  block validation.
+- **Signatures cost more than the RELIC projection.** Signature
+  verification is 4.7x on aarch64 and 5.9x on x86-64, against a
+  projection of 4.1–4.4x. The pairing and G2 work run over Fp4 and Fp24,
+  with 8-limb Fp against blst's hand-scheduled 6-limb assembly. The gap
+  is widest on x86-64. A block still verifies only two aggregate
+  signatures.
+- **G2 scalar multiplication** (signing, not validation) is 6–9x. That
+  is close to the cost of one Fp4 multiplication against one blst Fp2
+  multiplication, so further gains need faster base-field code.
+- **PoPS set membership** (3.4–3.7x) has no fixed-base tables yet. Its
+  generators would take them the way the range-proof generators do.
+
 ### Sizes
 
 The curve-dependent bytes of BLSCT data, from the serialization in
@@ -493,7 +545,8 @@ alike.
    BLS24-509 backend behind the same templates, cross-checked against
    RELIC on random vectors, and run the full BLSCT test suite on it. This
    PR's tool and numbers are the first step. Budget for G1 verification
-   costs about 2.25x higher, signature verification about 4.1–4.4x, and
+   costs about 2.0–2.25x higher, signature verification about 4.7–5.9x
+   (round 4, measured on the in-tree backend), and
    transactions about 43% larger. BN462 is the fallback if a BLS24
    backend proves too costly to build; BLS12-575 and BLS48-575 are not
    recommended.
@@ -562,7 +615,8 @@ own. They raise the readiness level (below).
 - Wallets can derive BLS24-509 keys from the existing seed, so users do
   not need a new backup.
 - Benchmarks on a quiet x86-64 host confirm the block-validation budget
-  (G1 about 2.25x, signatures about 4.1–4.4x, per the quiet-host rerun)
+  (G1 about 2.0–2.25x, signatures about 4.7–5.9x, per round 4's
+  measurements of the in-tree backend)
   at the current block weight limit.
 
 ## Sources
