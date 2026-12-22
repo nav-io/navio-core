@@ -20,6 +20,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <random>
 #include <stdexcept>
@@ -44,7 +45,7 @@ UniValue parse_kat(std::string_view data)
 
 struct Big {
     std::vector<uint32_t> d; // little endian
-    void trim()
+    void strip_leading_zeros()
     {
         while (!d.empty() && d.back() == 0) d.pop_back();
     }
@@ -52,7 +53,7 @@ struct Big {
     {
         Big b;
         b.d = {(uint32_t)x, (uint32_t)(x >> 32)};
-        b.trim();
+        b.strip_leading_zeros();
         return b;
     }
     static Big from_hex(const std::string& h)
@@ -60,10 +61,13 @@ struct Big {
         Big b;
         for (size_t i = h.size(); i > 0;) {
             const size_t start = i >= 8 ? i - 8 : 0;
-            b.d.push_back((uint32_t)std::stoul(h.substr(start, i - start), nullptr, 16));
+            uint32_t limb{0};
+            const auto [ptr, ec] = std::from_chars(h.data() + start, h.data() + i, limb, 16);
+            if (ec != std::errc{} || ptr != h.data() + i) throw std::runtime_error("bad hex in KAT");
+            b.d.push_back(limb);
             i = start;
         }
-        b.trim();
+        b.strip_leading_zeros();
         return b;
     }
     template <size_t N>
@@ -74,7 +78,7 @@ struct Big {
             b.d.push_back((uint32_t)x);
             b.d.push_back((uint32_t)(x >> 32));
         }
-        b.trim();
+        b.strip_leading_zeros();
         return b;
     }
     std::vector<uint64_t> limbs64() const
@@ -102,7 +106,7 @@ Big add(const Big& a, const Big& b)
         r.d.push_back((uint32_t)s);
         c = s >> 32;
     }
-    r.trim();
+    r.strip_leading_zeros();
     return r;
 }
 Big sub(const Big& a, const Big& b) // a >= b
@@ -114,7 +118,7 @@ Big sub(const Big& a, const Big& b) // a >= b
         br = s < 0;
         r.d.push_back((uint32_t)(s + (br << 32)));
     }
-    r.trim();
+    r.strip_leading_zeros();
     return r;
 }
 Big mul(const Big& a, const Big& b)
@@ -129,7 +133,7 @@ Big mul(const Big& a, const Big& b)
             c = t >> 32;
         }
     }
-    r.trim();
+    r.strip_leading_zeros();
     return r;
 }
 //! quotient and remainder by long division (bitwise; slow, fine for tests)
@@ -147,7 +151,7 @@ void divmod(const Big& a, const Big& m, Big& q, Big& r)
             q.d[i / 32] |= 1u << (i % 32);
         }
     }
-    q.trim();
+    q.strip_leading_zeros();
 }
 Big mod(const Big& a, const Big& m)
 {

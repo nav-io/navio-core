@@ -24,7 +24,8 @@ H2C = os.path.join(ROOT, "src", "test", "data", "bls24_kat_h2c.json")
 
 def write(d, data):
     os.makedirs(d, exist_ok=True)
-    with open(os.path.join(d, hashlib.sha1(data).hexdigest()), "wb") as f:
+    path = os.path.join(d, hashlib.sha1(data).hexdigest())
+    with open(path, "wb") as f:
         f.write(data)
 
 
@@ -32,7 +33,7 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     out = sys.argv[1]
-    kat = json.load(open(H2C))
+    kat = json.load(open(H2C, encoding="utf8"))
     n = 0
     for grp, size in (("G1", 64), ("G2", 256)):
         d = os.path.join(out, "bls24_%s_decode" % grp.lower())

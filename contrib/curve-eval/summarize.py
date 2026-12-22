@@ -80,7 +80,7 @@ def load(paths):
     sizes = {}
     times = {}
     for path in paths:
-        for line in open(path):
+        for line in open(path, encoding="utf8"):
             if not line.strip():
                 continue
             r = json.loads(line)
@@ -190,7 +190,7 @@ def main():
     if a.blst:
         blst = {}
         for path in a.blst:
-            for r in json.load(open(path)).get("results", []):
+            for r in json.load(open(path, encoding="utf8")).get("results", []):
                 # nanobench: median(elapsed) is seconds per epoch iteration,
                 # covering `batch` units; report per unit.
                 per = r["median(elapsed)"] / r.get("batch", 1) * 1e9

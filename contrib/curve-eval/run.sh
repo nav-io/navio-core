@@ -7,6 +7,7 @@
 #   run.sh <build dir> [out.jsonl] [--quick]
 # BLS12-381 runs on every build: the 384-bit one is the reference, the wider
 # ones isolate the cost of the wider build from the larger curve.
+export LC_ALL=C
 set -euo pipefail
 B=${1:?build dir}
 OUT=${2:-curve-eval-results.jsonl}
@@ -14,7 +15,7 @@ QUICK=${3:-}
 : > "$OUT"
 run() { # build curve
     echo "== curve_eval_$1 $2" >&2
-    "$B/curve_eval_$1" "$2" $QUICK | sed "s/^{/{\"build\":$1,/" >> "$OUT"
+    "$B/curve_eval_$1" "$2" ${QUICK:+"$QUICK"} | sed "s/^{/{\"build\":$1,/" >> "$OUT"
 }
 run 384 bls12_381
 run 512 bls12_381
@@ -26,7 +27,7 @@ run 576 bls12_575
 for c in bls12_381 bls24_509 bls48_575; do
     if [ -x "$B/relic_eval_$c" ]; then
         echo "== relic_eval_$c" >&2
-        "$B/relic_eval_$c" $QUICK | sed 's/^{/{"build":"relic",/' >> "$OUT"
+        "$B/relic_eval_$c" ${QUICK:+"$QUICK"} | sed 's/^{/{"build":"relic",/' >> "$OUT"
     else
         echo "warning: $B/relic_eval_$c not built; skipping RELIC $c" >&2
     fi
