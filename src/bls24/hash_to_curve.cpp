@@ -19,7 +19,12 @@ Fp4 fp4c(const params::Limbs<8> (&c)[4]) { return {{fpc(c[0]), fpc(c[1])}, {fpc(
 
 // Per-field helpers for the generic SvdW routine.
 bool is_square(const Fp& a) { return fp_is_square(a); }
-bool is_square(const Fp4& a) { return fp4_is_square(a); }
+// G2 hashes public messages and its square root already branches on the
+// input, so its map uses variable-time inversion and quadratic-residue test;
+// the G1 map stays constant time.
+bool is_square(const Fp4& a) { return fp4_is_square_vartime(a); }
+Fp inv_f(const Fp& a) { return a.inv(); }
+Fp4 inv_f(const Fp4& a) { return a.inv_vartime(); }
 bool sqrt_f(Fp& o, const Fp& a) { return fp_sqrt(o, a); }
 bool sqrt_f(Fp4& o, const Fp4& a) { return fp4_sqrt(o, a); }
 bool sgn0(const Fp& a) { return a.is_odd(); }
@@ -33,7 +38,7 @@ void svdw(F& x_out, F& y_out, const F& u, const F& B, const F& Z, const F& c1, c
     F tv1 = u.sqr() * c1;
     const F tv2 = one + tv1;
     tv1 = one - tv1;
-    const F tv3 = (tv1 * tv2).inv(); // inv0
+    const F tv3 = inv_f(tv1 * tv2); // inv0
     const F tv4 = u * tv1 * tv3 * c3;
     const F x1 = c2 - tv4;
     const F gx1 = x1.sqr() * x1 + B;

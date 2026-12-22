@@ -713,6 +713,26 @@ BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
         BOOST_CHECK(y.inv_vartime() * y == Fp4::one());
     }
     BOOST_CHECK((-Fr::one()).inv_vartime() == -Fr::one());
+    // Jacobi-symbol residue tests against the Legendre exponentiations
+    for (const Fp& a : {Fp::zero(), Fp::one(), m1, Fp::from_u64(2), Fp::from_u64(4)}) {
+        BOOST_CHECK_EQUAL(fp_is_square_vartime(a), fp_is_square(a));
+    }
+    for (int i = 0; i < 64; ++i) {
+        const Fp a = rand_fp();
+        BOOST_CHECK_EQUAL(fp_is_square_vartime(a), fp_is_square(a));
+        BOOST_CHECK(fp_is_square_vartime(a.sqr()));
+        const Fp4 b = rand_fp4();
+        BOOST_CHECK_EQUAL(fp4_is_square_vartime(b), fp4_is_square(b));
+        BOOST_CHECK(fp4_is_square_vartime(b.sqr()));
+        // square roots (either root) for squares, failure for non-squares
+        Fp2 r2;
+        const Fp2 c{rand_fp(), rand_fp()};
+        BOOST_CHECK_EQUAL(fp2_sqrt(r2, c), fp_is_square(c.norm()));
+        BOOST_CHECK(fp2_sqrt(r2, c.sqr()) && (r2 == c || r2 == -c));
+        Fp4 r4;
+        BOOST_CHECK_EQUAL(fp4_sqrt(r4, b), fp4_is_square(b));
+        BOOST_CHECK(fp4_sqrt(r4, b.sqr()) && (r4 == b || r4 == -b));
+    }
 
     // mul_vartime / MSM against the generic complete-formula ladder, on
     // both the Straus and the Pippenger sizes, with identity inputs, equal

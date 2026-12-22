@@ -194,6 +194,10 @@ struct Fp4 {
 };
 
 bool fp4_is_square(const Fp4& a);
+//! Same results as fp_is_square / fp4_is_square through a binary Jacobi
+//! symbol: variable time, public data only.
+bool fp_is_square_vartime(const Fp& a);
+bool fp4_is_square_vartime(const Fp4& a);
 //! Square root in Fp4 (not constant time; used for public data only).
 bool fp4_sqrt(Fp4& out, const Fp4& a);
 //! RFC 9380 sgn0 with coefficients taken in RELIC order.

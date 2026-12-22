@@ -4,6 +4,9 @@
 
 #include <bls24/fields.h>
 
+#include <bit>
+#include <utility>
+
 BLS24_NS_BEGIN
 
 namespace {
@@ -44,11 +47,21 @@ bool fp2_sqrt(Fp2& out, const Fp2& a)
         return true;
     }
     Fp d;
-    if (!fp_sqrt(d, a.norm())) return false;
+    if (!fp_sqrt(d, a.norm())) return false; // a is a square iff its norm is
     static const Fp half = Fp::from_u64(2).inv();
-    Fp x0;
-    if (!fp_sqrt(x0, (a.c0 + d) * half) && !fp_sqrt(x0, (a.c0 - d) * half)) return false;
-    out = {x0, a.c1 * x0.dbl().inv()};
+    // alpha = (a0 + d) / 2 != 0 (else a1 = 0). With t = alpha^((p-3)/4) and
+    // r = t alpha = alpha^((p+1)/4), r t = alpha^((p-1)/2) = +-1:
+    //   alpha square:     x = r + (a1 t / 2) i            (1 / r = t)
+    //   alpha non-square: x = (a1 r t^2 / 2) + r i        (r^2 = -alpha,
+    //                     alpha t^2 = -1); one exponentiation either way.
+    const Fp alpha = (a.c0 + d) * half;
+    const Fp t = alpha.pow(params::kPMinus3Div4);
+    const Fp r = t * alpha;
+    if (r * t == Fp::one()) {
+        out = {r, a.c1 * t * half};
+    } else {
+        out = {a.c1 * r * t.sqr() * half, r};
+    }
     return out.sqr() == a;
 }
 
@@ -85,8 +98,65 @@ bool fp4_sqrt(Fp4& out, const Fp4& a)
     static const Fp half = Fp::from_u64(2).inv();
     Fp2 x0;
     if (!fp2_sqrt(x0, (a.c0 + d).mul_fp(half)) && !fp2_sqrt(x0, (a.c0 - d).mul_fp(half))) return false;
-    out = {x0, a.c1 * x0.dbl().inv()};
+    out = {x0, a.c1 * x0.dbl().inv_vartime()};
     return out.sqr() == a;
+}
+
+namespace {
+//! Jacobi symbol (a / m) for canonical a < m, m odd (binary algorithm).
+//! Variable time.
+int jacobi_vartime(std::array<uint64_t, 8> a, std::array<uint64_t, 8> m)
+{
+    auto nz = [](const std::array<uint64_t, 8>& x) {
+        uint64_t acc = 0;
+        for (uint64_t l : x) acc |= l;
+        return acc != 0;
+    };
+    auto shr = [](std::array<uint64_t, 8>& x, unsigned t) { // t < 64
+        if (t == 0) return;
+        for (unsigned i = 0; i < 7; ++i) x[i] = (x[i] >> t) | (x[i + 1] << (64 - t));
+        x[7] >>= t;
+    };
+    auto less = [](const std::array<uint64_t, 8>& x, const std::array<uint64_t, 8>& y) {
+        for (unsigned i = 8; i-- > 0;) {
+            if (x[i] != y[i]) return x[i] < y[i];
+        }
+        return false;
+    };
+    int t = 1;
+    while (nz(a)) {
+        unsigned tz = 0;
+        while (a[0] == 0) { // whole zero limbs: an even number of halvings
+            for (unsigned i = 0; i < 7; ++i) a[i] = a[i + 1];
+            a[7] = 0;
+            tz += 64;
+        }
+        const unsigned b = (unsigned)std::countr_zero(a[0]);
+        shr(a, b);
+        tz += b;
+        const unsigned m8 = (unsigned)(m[0] & 7);
+        if ((tz & 1) && (m8 == 3 || m8 == 5)) t = -t;
+        if (less(a, m)) {
+            std::swap(a, m);
+            if ((a[0] & 3) == 3 && (m[0] & 3) == 3) t = -t;
+        }
+        uint64_t br = 0;
+        for (unsigned i = 0; i < 8; ++i) a[i] = detail::sbb(a[i], m[i], br);
+    }
+    const bool one = m[0] == 1 && !nz(std::array<uint64_t, 8>{0, m[1], m[2], m[3], m[4], m[5], m[6], m[7]});
+    return one ? t : 0;
+}
+} // namespace
+
+bool fp_is_square_vartime(const Fp& a)
+{
+    return jacobi_vartime(a.to_canonical(), params::kP) >= 0;
+}
+
+bool fp4_is_square_vartime(const Fp4& a)
+{
+    const Fp2 n = a.c0.sqr() - a.c1.sqr().mul_xi();
+    return fp_is_square_vartime(n.norm());
 }
 
 bool fp4_sgn0(const Fp4& a)

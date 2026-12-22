@@ -171,6 +171,9 @@ void signatures(std::mt19937_64& rng)
 int run_memcheck()
 {
     std::mt19937_64 rng(0x5eed);
+    // Which Fp multiplication this run checks: the inline assembly or the
+    // portable C++ (valgrind's emulated CPUID decides on x86-64).
+    std::printf("bls24_ctime_tests: Fp assembly %s\n", Fp::asm_enabled() ? "enabled" : "disabled");
     if (!CT_RUNNING()) {
         std::printf("bls24_ctime_tests: no checker active (tool: %s); smoke run only. "
                     "Run under valgrind on Linux for the constant-time check.\n",
