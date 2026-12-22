@@ -2,7 +2,8 @@
 # Copyright (c) 2024-present The Navio Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test the optional WebSocket P2P listener (-p2pwsbind).
+"""Test WebSocket P2P connections: on the regular P2P port (-p2pws, on by
+default) and on a dedicated listener (-p2pwsbind).
 
 A browser-style client is emulated with a plain TCP socket, a hand-rolled
 RFC 6455 client handshake and masked binary frames carrying the ordinary v1
@@ -256,7 +257,12 @@ class AddrReceiver(P2PInterface):
 class P2PWebSocketTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
-        self.num_nodes = 1
+        # Node 1 only dials node 0's P2P port with v2 transport.
+        self.num_nodes = 2
+        self.extra_args = [["-v2transport=1"], ["-v2transport=1"]]
+
+    def setup_network(self):
+        self.setup_nodes()
 
     def run_test(self):
         node = self.nodes[0]
@@ -269,8 +275,14 @@ class P2PWebSocketTest(BitcoinTestFramework):
         # The self-announcement checked by ws_announcement needs a node out of
         # IBD, and -addrmantest to announce its loopback address at all. The
         # config file keeps it across every restart's own extra_args.
-        self.generate(node, 1)
+        self.generate(node, 1, sync_fun=self.no_op)
         append_config(node.datadir_path, ["addrmantest=1"])
+        self.restart_node(0)
+
+        self.test_same_port(host, magic, timeout)
+
+        # The rest covers the dedicated -p2pwsbind listener on its own.
+        append_config(node.datadir_path, ["p2pws=0"])
 
         self.log.info("Restart node with -p2pwsbind")
         with node.assert_debug_log([f"Bound to {host}:{ws_port} (websocket)"]):
@@ -432,6 +444,110 @@ class P2PWebSocketTest(BitcoinTestFramework):
             match=ErrorMatch.PARTIAL_REGEX,
         )
         self.start_node(0)
+
+    def ws_version_handshake(self, client, host, port, magic):
+        """Run the P2P version handshake over an upgraded WsClient."""
+        version = msg_version()
+        version.nVersion = P2P_VERSION
+        version.strSubVer = P2P_SUBVERSION
+        version.relay = P2P_VERSION_RELAY
+        version.nServices = P2P_SERVICES
+        version.addrTo.ip = host
+        version.addrTo.port = port
+        version.addrFrom.ip = "0.0.0.0"
+        version.addrFrom.port = 0
+        client.send_msg(magic, version)
+        their_version = client.wait_for_msg(magic, b"version")
+        assert their_version.nVersion >= P2P_VERSION
+        client.wait_for_msg(magic, b"verack")
+        client.send_msg(magic, msg_verack())
+
+    def test_same_port(self, host, magic, timeout):
+        node = self.nodes[0]
+        port = p2p_port(0)
+
+        self.log.info("-p2pws (default) on a loopback-only P2P listener: accepted, not advertised")
+        # The framework binds every node to 127.0.0.1.
+        assert "P2P_WS" not in node.getnetworkinfo()["localservicesnames"]
+        assert self.wsendpoint_from_node(node) is None
+
+        self.log.info("A WebSocket client and plain v1 and v2 peers share the P2P port")
+        # connect_nodes waits for every peer of node 0 to answer a ping, which
+        # the raw WebSocket client below does not, so connect node 1 first.
+        self.connect_nodes(1, 0, peer_advertises_v2=True)
+        node.add_p2p_connection(P2PInterface()).sync_with_ping()
+        client = WsClient(host, port, timeout)
+        with node.assert_debug_log(["websocket: upgrade request on the P2P port"]):
+            client.handshake()
+        self.ws_version_handshake(client, host, port, magic)
+        self.wait_until(lambda: any(p["websocket"] and p["version"] == P2P_VERSION for p in node.getpeerinfo()))
+        ws_peer = next(p for p in node.getpeerinfo() if p["websocket"])
+        assert_equal(ws_peer["inbound"], True)
+        assert_equal(ws_peer["transport_protocol_type"], "v1")
+        assert_equal(ws_peer["addrbind"], f"{host}:{port}")
+        assert_equal(ws_peer["permissions"], [])
+        nonce = 0x0123456789ABCDEF
+        client.send_msg(magic, msg_ping(nonce))
+        assert_equal(client.wait_for_msg(magic, b"pong").nonce, nonce)
+
+        plain = [p for p in node.getpeerinfo() if not p["websocket"]]
+        assert_equal(sorted(p["transport_protocol_type"] for p in plain), ["v1", "v2"])
+        assert_equal(len(node.getpeerinfo()), 3)
+        client.close()
+        node.disconnect_p2ps()
+        self.disconnect_nodes(1, 0)
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("-whitelist: no WebSocket on the P2P port for addresses it grants permissions")
+        self.restart_node(0, extra_args=[f"-whitelist={host}"])
+        client = WsClient(host, port, timeout)
+        # Not upgraded: the request is read as the start of an ordinary
+        # (v2) connection, so no 101 comes back.
+        client.sock.sendall(b"GET /p2p HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
+        client.sock.settimeout(5)
+        try:
+            reply = client.sock.recv(16)
+        except (socket.timeout, ConnectionResetError):
+            reply = b""
+        assert not reply.startswith(b"HTTP/1.1 101"), reply
+        assert not any(p["websocket"] for p in node.getpeerinfo())
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+        # A plain peer from that address keeps its permissions.
+        node.add_p2p_connection(P2PInterface())
+        assert "noban" in node.getpeerinfo()[0]["permissions"]
+        node.disconnect_p2ps()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("-p2pws=0 turns it off")
+        self.restart_node(0, extra_args=["-p2pws=0"])
+        assert "P2P_WS" not in node.getnetworkinfo()["localservicesnames"]
+        assert self.wsendpoint_from_node(node) is None
+        client = WsClient(host, port, timeout)
+        client.sock.sendall(b"GET /p2p HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
+        client.sock.settimeout(5)
+        try:
+            reply = client.sock.recv(16)
+        except (socket.timeout, ConnectionResetError):
+            reply = b""
+        assert not reply.startswith(b"HTTP/1.1 101"), reply
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("-p2pwsexternal works with -p2pws alone")
+        self.restart_node(0, extra_args=["-p2pwsexternal=wss://node.example.com/p2p"])
+        msg = self.wsendpoint_from_node(node)
+        assert_equal((msg.port, msg.url), (443, b"wss://node.example.com/p2p"))
+
+        self.log.info("A P2P listener on any address is advertised with its port")
+        any_port = p2p_port(self.num_nodes)
+        self.restart_node(0, extra_args=[f"-bind=0.0.0.0:{any_port}"])
+        info = node.getnetworkinfo()
+        assert "P2P_WS" in info["localservicesnames"]
+        assert int(info["localservices"], 16) & NODE_P2P_WS
+        msg = self.wsendpoint_from_node(node)
+        assert_equal((msg.port, msg.url), (any_port, b""))
+        self.restart_node(0)
 
     def ws_announcement(self, peer):
         """Return the wsendpoint the peer got, or None.

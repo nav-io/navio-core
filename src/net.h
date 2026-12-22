@@ -79,6 +79,8 @@ static const int MAX_BLOCK_RELAY_ONLY_CONNECTIONS = 2;
 static const int MAX_FEELER_CONNECTIONS = 1;
 /** -listen default */
 static const bool DEFAULT_LISTEN = true;
+/** -p2pws default: also accept WebSocket connections on the regular P2P port. */
+static constexpr bool DEFAULT_P2P_WS{true};
 /** The maximum number of peer connections to maintain. */
 static const unsigned int DEFAULT_MAX_PEER_CONNECTIONS = 125;
 /** The default for -maxuploadtarget. 0 = Unlimited */
@@ -228,7 +230,7 @@ public:
     TransportProtocolType m_transport_type;
     /** BIP324 session id string in hex, if any. */
     std::string m_session_id;
-    /** Whether the peer connected through a WebSocket listener (-p2pwsbind). */
+    /** Whether the peer connected over WebSocket (-p2pwsbind, or -p2pws on the P2P port). */
     bool m_websocket;
 };
 
@@ -650,6 +652,17 @@ public:
     /** Construct a V2 transport with specified keys and garbage (test use only). */
     V2Transport(NodeId nodeid, bool initiating, const CKey& key, Span<const std::byte> ent32, std::vector<uint8_t> garbage) noexcept;
 
+    /** Whether an ellswift encoding, the first bytes an initiator sends, starts
+     *  like a WebSocket upgrade request (see P2PSniffSock). */
+    static bool LooksLikeWebSocket(Span<const std::byte> ellswift) noexcept;
+
+private:
+    /** Fresh key material; for an initiator, one whose encoding does not LooksLikeWebSocket(). */
+    static std::pair<CKey, uint256> GenerateKeys(bool initiating) noexcept;
+    V2Transport(NodeId nodeid, bool initiating, const std::pair<CKey, uint256>& keys) noexcept;
+
+public:
+
     // Receive side functions.
     bool ReceivedMessageComplete() const noexcept override EXCLUSIVE_LOCKS_REQUIRED(!m_recv_mutex);
     bool ReceivedBytes(Span<const uint8_t>& msg_bytes) noexcept override EXCLUSIVE_LOCKS_REQUIRED(!m_recv_mutex, !m_send_mutex);
@@ -675,6 +688,8 @@ struct CNodeOptions
     bool use_v2transport = false;
     /** Whether the peer connected through a WebSocket listener (-p2pwsbind). */
     bool websocket = false;
+    /** Whether the socket is a P2PSniffSock that may still turn out to carry WebSocket (-p2pws). */
+    bool ws_sniff = false;
 };
 
 /** Information about a peer */
@@ -724,8 +739,12 @@ public:
     //! Whether this peer is an inbound onion, i.e. connected via our Tor onion service.
     const bool m_inbound_onion;
 
-    /** Whether this peer connected through a WebSocket listener (-p2pwsbind). */
-    const bool m_websocket;
+    /** Whether this peer connected over WebSocket: through a -p2pwsbind
+     *  listener (known at accept), or on a regular P2P listener once its
+     *  P2PSniffSock has classified it (-p2pws). */
+    std::atomic_bool m_websocket;
+    /** The socket is a P2PSniffSock that has not classified the connection yet. */
+    std::atomic_bool m_ws_sniff_pending;
     std::atomic<int> nVersion{0};
     Mutex m_subver_mutex;
     /**
@@ -1076,6 +1095,8 @@ public:
         std::vector<CService> onion_binds;
         /// Addresses to listen on for WebSocket-wrapped P2P connections (-p2pwsbind).
         std::vector<CService> vWsBinds;
+        /// Also accept WebSocket connections on the regular P2P listeners (-p2pws).
+        bool ws_on_p2p_port{false};
         /// True if the user did not specify -bind= or -whitebind= and thus
         /// we should bind on `0.0.0.0` (IPv4) and `::` (IPv6).
         bool bind_on_any;
@@ -1117,6 +1138,7 @@ public:
             }
         }
         m_onion_binds = connOptions.onion_binds;
+        m_ws_on_p2p_port = connOptions.ws_on_p2p_port;
     }
 
     CConnman(uint64_t seed0, uint64_t seed1, AddrMan& addrman, const NetGroupManager& netgroupman,
@@ -1305,12 +1327,14 @@ private:
      * @param[in] addr_bind The address and port at our side of the connection.
      * @param[in] addr The address and port at the peer's side of the connection.
      * @param[in] websocket Whether the connection came through a WebSocket listener.
+     * @param[in] ws_sniff Whether the socket is a P2PSniffSock (-p2pws).
      */
     void CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                       NetPermissionFlags permission_flags,
                                       const CAddress& addr_bind,
                                       const CAddress& addr,
-                                      bool websocket = false);
+                                      bool websocket = false,
+                                      bool ws_sniff = false);
 
     void DisconnectNodes() EXCLUSIVE_LOCKS_REQUIRED(!m_reconnections_mutex, !m_nodes_mutex);
     /** Return true if the peer is inactive and should be disconnected. */
@@ -1570,6 +1594,9 @@ private:
      * an address and port that are designated for incoming Tor connections.
      */
     std::vector<CService> m_onion_binds;
+
+    /** Accept WebSocket connections on the regular P2P listeners (-p2pws). */
+    bool m_ws_on_p2p_port{false};
 
     /**
      * Mutex protecting m_i2p_sam_sessions.

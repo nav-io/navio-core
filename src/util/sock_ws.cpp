@@ -577,3 +577,85 @@ bool WebSocketSock::ProcessControlFrame() const
     (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
     return true;
 }
+
+P2PSniffSock::P2PSniffSock(std::unique_ptr<Sock>&& inner) : WebSocketSock{std::move(inner)} {}
+
+P2PSniffSock::P2PSniffSock(SOCKET s) : WebSocketSock{s} {}
+
+P2PSniffSock& P2PSniffSock::operator=(Sock&& other)
+{
+    if (&other == this) return *this;
+    Mode mode{Mode::UNDECIDED};
+    std::vector<uint8_t> sniffed;
+    size_t pos{0};
+    if (auto* const sniff{dynamic_cast<P2PSniffSock*>(&other)}) {
+        mode = std::exchange(sniff->m_mode, Mode::UNDECIDED);
+        sniffed = std::exchange(sniff->m_sniff_buf, {});
+        pos = std::exchange(sniff->m_sniff_pos, 0);
+    }
+    WebSocketSock::operator=(std::move(other));
+    m_mode = mode;
+    m_sniff_buf = std::move(sniffed);
+    m_sniff_pos = pos;
+    return *this;
+}
+
+size_t P2PSniffSock::DrainSniffed(void* buf, size_t len, bool peek) const
+{
+    const size_t n{std::min(len, m_sniff_buf.size() - m_sniff_pos)};
+    if (n == 0) return 0;
+    std::memcpy(buf, m_sniff_buf.data() + m_sniff_pos, n);
+    if (!peek) m_sniff_pos += n;
+    return n;
+}
+
+ssize_t P2PSniffSock::RawRecv(void* buf, size_t len, int flags) const
+{
+    // WebSocketSock::Recv() never peeks, so the prefix is simply consumed.
+    if (const size_t n{DrainSniffed(buf, len, /*peek=*/false)}; n > 0) return static_cast<ssize_t>(n);
+    return WireRecv(buf, len, flags);
+}
+
+ssize_t P2PSniffSock::Send(const void* data, size_t len, int flags) const
+{
+    switch (m_mode) {
+    case Mode::PLAIN: return WireSend(data, len, flags);
+    case Mode::WEBSOCKET: return WebSocketSock::Send(data, len, flags);
+    case Mode::UNDECIDED: break;
+    }
+    // Writing before the client has identified itself could corrupt a
+    // WebSocket handshake; CConnman never does it for an inbound peer.
+    SetLastNetError(WSAEWOULDBLOCK);
+    return -1;
+}
+
+ssize_t P2PSniffSock::Recv(void* buf, size_t len, int flags) const
+{
+    if (m_mode == Mode::UNDECIDED) {
+        if (flags & MSG_PEEK) {
+            // A peek must not move the classification forward.
+            SetLastNetError(WSAEWOULDBLOCK);
+            return -1;
+        }
+        uint8_t chunk[WEBSOCKET_PREFIX.size()];
+        const size_t want{WEBSOCKET_PREFIX.size() - m_sniff_buf.size()};
+        const ssize_t got{WireRecv(chunk, want, flags)};
+        if (got <= 0) return got; // EOF or error (including would-block).
+        m_sniff_buf.insert(m_sniff_buf.end(), chunk, chunk + got);
+        if (!std::equal(m_sniff_buf.begin(), m_sniff_buf.end(), WEBSOCKET_PREFIX.begin())) {
+            m_mode = Mode::PLAIN;
+        } else if (m_sniff_buf.size() == WEBSOCKET_PREFIX.size()) {
+            m_mode = Mode::WEBSOCKET;
+            LogPrint(BCLog::NET, "websocket: upgrade request on the P2P port\n");
+        } else {
+            SetLastNetError(WSAEWOULDBLOCK);
+            return -1;
+        }
+    }
+
+    if (m_mode == Mode::WEBSOCKET) return WebSocketSock::Recv(buf, len, flags);
+
+    if (len == 0) return 0;
+    if (const size_t n{DrainSniffed(buf, len, (flags & MSG_PEEK) != 0)}; n > 0) return static_cast<ssize_t>(n);
+    return WireRecv(buf, len, flags);
+}

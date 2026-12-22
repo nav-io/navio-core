@@ -1391,6 +1391,29 @@ public:
 
 } // namespace
 
+BOOST_AUTO_TEST_CASE(v2transport_websocket_prefix)
+{
+    // An initiator's first bytes (its ellswift encoding) must never read as a
+    // WebSocket upgrade request to a -p2pws responder.
+    std::array<std::byte, 64> ellswift{};
+    BOOST_CHECK(!V2Transport::LooksLikeWebSocket(ellswift));
+    std::memcpy(ellswift.data(), "GET ", 4);
+    BOOST_CHECK(V2Transport::LooksLikeWebSocket(ellswift));
+    std::memcpy(ellswift.data(), "GET!", 4);
+    BOOST_CHECK(!V2Transport::LooksLikeWebSocket(ellswift));
+    BOOST_CHECK(!V2Transport::LooksLikeWebSocket(Span{ellswift}.first(3)));
+
+    // Fresh initiators never send such a prefix (the draw is repeated when
+    // it would; here just a sanity check that construction works).
+    for (int i = 0; i < 16; ++i) {
+        V2Transport transport{/*nodeid=*/0, /*initiating=*/true};
+        const auto msg{transport.GetBytesToSend(/*have_next_message=*/false)};
+        const auto& bytes{std::get<0>(msg)};
+        BOOST_REQUIRE(bytes.size() >= 4);
+        BOOST_CHECK(!V2Transport::LooksLikeWebSocket(MakeByteSpan(bytes)));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(v2transport_test)
 {
     // A mostly normal scenario, testing a transport in initiator mode.

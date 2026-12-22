@@ -92,6 +92,48 @@ protected:
     }
 };
 
+/**
+ * A `P2PSniffSock` on an in-memory wire, like `MockWsSock`: `m_input` is what
+ * the client sent, `m_output` everything written back.
+ */
+class MockSniffSock : public P2PSniffSock
+{
+public:
+    explicit MockSniffSock(std::string input = "") : P2PSniffSock{INVALID_SOCKET}, m_input{std::move(input)} {}
+
+    ~MockSniffSock() override { m_socket = INVALID_SOCKET; }
+
+    mutable std::string m_input;
+    mutable size_t m_consumed{0};
+    bool m_eof{false};
+    size_t m_max_recv{std::numeric_limits<size_t>::max()};
+    mutable std::string m_output;
+
+    void Feed(const std::string& more) const { m_input += more; }
+    bool HasInput() const { return m_consumed < m_input.size(); }
+
+protected:
+    ssize_t WireSend(const void* data, size_t len, int) const override
+    {
+        m_output.append(static_cast<const char*>(data), len);
+        return static_cast<ssize_t>(len);
+    }
+
+    ssize_t WireRecv(void* buf, size_t len, int flags) const override
+    {
+        const size_t available{m_input.size() - m_consumed};
+        if (available == 0) {
+            if (m_eof) return 0;
+            SetLastNetError(WSAEWOULDBLOCK);
+            return -1;
+        }
+        const size_t n{std::min({len, available, m_max_recv})};
+        std::memcpy(buf, m_input.data() + m_consumed, n);
+        if (!(flags & MSG_PEEK)) m_consumed += n;
+        return static_cast<ssize_t>(n);
+    }
+};
+
 const std::string RFC_KEY{"dGhlIHNhbXBsZSBub25jZQ=="};
 const std::string RFC_ACCEPT{"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="};
 
@@ -148,7 +190,8 @@ std::string ServerFrame(uint8_t opcode, const std::string& payload)
  * Call `Recv()` with a `len`-byte buffer until it reports EAGAIN, EOF or an
  * error. Returns the collected application bytes and the final return value.
  */
-std::pair<std::string, ssize_t> RecvAll(const MockWsSock& sock, size_t len = 65536)
+template <typename MockSock>
+std::pair<std::string, ssize_t> RecvAll(const MockSock& sock, size_t len = 65536)
 {
     std::string out;
     std::vector<char> buf(len);
@@ -555,6 +598,131 @@ BOOST_AUTO_TEST_CASE(move_assignment)
     BOOST_CHECK_EQUAL(data, "again");
     BOOST_CHECK(dst.HandshakeComplete());
     BOOST_CHECK(StartsWith(dst.m_output, "HTTP/1.1 101"));
+}
+
+BOOST_AUTO_TEST_CASE(sniff_plain_v1)
+{
+    // A v1 peer opens with the network magic: passed through byte for byte,
+    // even when it trickles in one byte at a time.
+    const std::string stream{"\xbd\x5f\xc3\x00version\0\0\0\0\0rest of the message"};
+    for (size_t chunk : {size_t{1}, size_t{3}, size_t{65536}}) {
+        MockSniffSock sock{stream};
+        sock.m_max_recv = chunk;
+        BOOST_CHECK(!sock.Decided());
+        const auto [data, r] = RecvAll(sock);
+        BOOST_CHECK_EQUAL(data, stream);
+        BOOST_CHECK_EQUAL(r, -1);
+        BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
+        BOOST_CHECK(sock.Decided());
+        BOOST_CHECK(!sock.IsWebSocket());
+        // Writes go out raw, without any framing.
+        BOOST_CHECK_EQUAL(sock.Send("pong", 4, 0), 4);
+        BOOST_CHECK_EQUAL(sock.m_output, "pong");
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sniff_near_miss_is_plain)
+{
+    // Bytes that only start like the prefix ("GE", then not "T") are an
+    // ordinary stream, handed back including the bytes that matched.
+    for (const std::string stream : {std::string{"GEX random v2 key bytes"}, std::string{"GET"} + '\0' + "abc", std::string{"get /p2p HTTP/1.1"}}) {
+        MockSniffSock sock{stream};
+        sock.m_max_recv = 1;
+        const auto [data, r] = RecvAll(sock);
+        BOOST_CHECK_EQUAL(data, stream);
+        BOOST_CHECK(sock.Decided());
+        BOOST_CHECK(!sock.IsWebSocket());
+        BOOST_CHECK(sock.m_output.empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sniff_websocket)
+{
+    // A WebSocket client: the upgrade request is answered and frames are
+    // decoded exactly as on a dedicated listener, whatever the read size.
+    for (size_t chunk : {size_t{1}, size_t{2}, size_t{7}, size_t{65536}}) {
+        MockSniffSock sock{Handshake() + BinaryFrame("\xbd\x5f\xc3\x00version")};
+        sock.m_max_recv = chunk;
+        const auto [data, r] = RecvAll(sock);
+        BOOST_CHECK_EQUAL(data, "\xbd\x5f\xc3\x00version");
+        BOOST_CHECK_EQUAL(r, -1);
+        BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
+        BOOST_CHECK(sock.IsWebSocket());
+        BOOST_CHECK(sock.HandshakeComplete());
+        BOOST_CHECK_EQUAL(sock.m_output,
+                          "HTTP/1.1 101 Switching Protocols\r\n"
+                          "Upgrade: websocket\r\n"
+                          "Connection: Upgrade\r\n"
+                          "Sec-WebSocket-Accept: " + RFC_ACCEPT + "\r\n\r\n");
+        // Writes are framed.
+        sock.m_output.clear();
+        BOOST_CHECK_EQUAL(sock.Send("abc", 3, 0), 3);
+        BOOST_CHECK_EQUAL(sock.m_output, ServerFrame(0x2, "abc"));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(sniff_websocket_bad_upgrade_fails)
+{
+    // "GET " commits to WebSocket: a malformed request after it is a protocol
+    // error, not a fallback to the plain stream.
+    MockSniffSock sock{"GET / HTTP/1.1\r\nHost: x\r\n\r\n"};
+    const auto [data, r] = RecvAll(sock);
+    BOOST_CHECK(data.empty());
+    BOOST_CHECK_EQUAL(r, -1);
+    BOOST_CHECK_EQUAL(WSAGetLastError(), ERR_PROTO);
+    BOOST_CHECK(sock.IsWebSocket());
+}
+
+BOOST_AUTO_TEST_CASE(sniff_undecided)
+{
+    MockSniffSock sock{"GE"};
+    char buf[16];
+    // Nothing is handed back while the prefix still matches...
+    BOOST_CHECK_EQUAL(sock.Recv(buf, sizeof(buf), MSG_DONTWAIT), -1);
+    BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
+    BOOST_CHECK(!sock.Decided());
+    // ...nothing may be written before the client has identified itself...
+    BOOST_CHECK_EQUAL(sock.Send("x", 1, 0), -1);
+    BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
+    BOOST_CHECK(sock.m_output.empty());
+    // ...and a peek neither consumes nor classifies.
+    sock.Feed("T ");
+    BOOST_CHECK_EQUAL(sock.Recv(buf, sizeof(buf), MSG_PEEK), -1);
+    BOOST_CHECK(!sock.Decided());
+    BOOST_CHECK_EQUAL(sock.m_consumed, 2U);
+    // EOF before the decision is reported as EOF.
+    MockSniffSock closed{"G"};
+    closed.m_eof = true;
+    const auto [data, r] = RecvAll(closed);
+    BOOST_CHECK(data.empty());
+    BOOST_CHECK_EQUAL(r, 0);
+}
+
+BOOST_AUTO_TEST_CASE(sniff_plain_peek)
+{
+    // Once plain, a peek returns the buffered prefix without consuming it.
+    MockSniffSock sock{"\x01\x02\x03\x04\x05"};
+    char buf[16];
+    BOOST_CHECK_EQUAL(sock.Recv(buf, 2, MSG_DONTWAIT), 2); // classifies, returns 2 of the 4 buffered
+    BOOST_CHECK(sock.Decided() && !sock.IsWebSocket());
+    BOOST_CHECK_EQUAL(sock.Recv(buf, sizeof(buf), MSG_PEEK), 2);
+    BOOST_CHECK_EQUAL(std::string(buf, 2), "\x03\x04");
+    const auto [data, r] = RecvAll(sock);
+    BOOST_CHECK_EQUAL(data, "\x03\x04\x05");
+}
+
+BOOST_AUTO_TEST_CASE(sniff_move_keeps_state)
+{
+    // Moving the socket carries the classification and the buffered prefix.
+    MockSniffSock src{"GET"};
+    char buf[16];
+    BOOST_CHECK_EQUAL(src.Recv(buf, sizeof(buf), MSG_DONTWAIT), -1);
+    MockSniffSock dst{" /p2p HTTP/1.1\r\n"};
+    static_cast<Sock&>(dst) = std::move(static_cast<Sock&>(src));
+    BOOST_CHECK(!dst.Decided());
+    BOOST_CHECK_EQUAL(dst.Recv(buf, sizeof(buf), MSG_DONTWAIT), -1);
+    BOOST_CHECK(dst.IsWebSocket());
+    BOOST_CHECK(!src.Decided()); // NOLINT(bugprone-use-after-move)
 }
 
 BOOST_AUTO_TEST_SUITE_END()

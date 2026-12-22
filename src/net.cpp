@@ -957,9 +957,29 @@ V2Transport::V2Transport(NodeId nodeid, bool initiating, const CKey& key, Span<c
     }
 }
 
+bool V2Transport::LooksLikeWebSocket(Span<const std::byte> ellswift) noexcept
+{
+    const auto prefix{MakeByteSpan(P2PSniffSock::WEBSOCKET_PREFIX)};
+    return ellswift.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), ellswift.begin());
+}
+
+std::pair<CKey, uint256> V2Transport::GenerateKeys(bool initiating) noexcept
+{
+    // A responder that accepts WebSocket on its P2P port (-p2pws) classifies
+    // the connection by its first bytes, our ellswift encoding. Draw again in
+    // the 2^-32 case where it would read as an upgrade request.
+    while (true) {
+        CKey key{GenerateRandomKey()};
+        const uint256 ent32{GetRandHash()};
+        if (!initiating || !LooksLikeWebSocket(key.EllSwiftCreate(MakeByteSpan(ent32)))) return {std::move(key), ent32};
+    }
+}
+
+V2Transport::V2Transport(NodeId nodeid, bool initiating, const std::pair<CKey, uint256>& keys) noexcept
+    : V2Transport{nodeid, initiating, keys.first, MakeByteSpan(keys.second), GenerateRandomGarbage()} {}
+
 V2Transport::V2Transport(NodeId nodeid, bool initiating) noexcept
-    : V2Transport{nodeid, initiating, GenerateRandomKey(),
-                  MakeByteSpan(GetRandHash()), GenerateRandomGarbage()} {}
+    : V2Transport{nodeid, initiating, GenerateKeys(initiating)} {}
 
 void V2Transport::SetReceiveState(RecvState recv_state) noexcept
 {
@@ -1700,20 +1720,36 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
     NetPermissionFlags permission_flags = NetPermissionFlags::None;
     hListenSocket.AddSocketPermissionFlags(permission_flags);
 
+    bool ws_sniff{false};
     if (hListenSocket.websocket) {
         // Wrap the TCP socket so that everything downstream sees the plain
         // P2P byte stream of an ordinary inbound peer.
         sock = std::make_unique<WebSocketSock>(std::move(sock));
+    } else if (m_ws_on_p2p_port) {
+        // -p2pws: the connection may be WebSocket too, which only its first
+        // bytes reveal. A WebSocket peer must never hold address-based
+        // whitelist permissions (it normally arrives through a reverse
+        // proxy, so all clients share one address), but the permissions are
+        // fixed before those bytes arrive. So only accept WebSocket from
+        // addresses that no -whitelist entry grants anything extra.
+        NetPermissionFlags with_addr{NetPermissionFlags::None}, without_addr{NetPermissionFlags::None};
+        AddWhitelistPermissionFlags(with_addr, addr);
+        AddWhitelistPermissionFlags(without_addr, std::nullopt);
+        if (with_addr == without_addr) {
+            sock = std::make_unique<P2PSniffSock>(std::move(sock));
+            ws_sniff = true;
+        }
     }
 
-    CreateNodeFromAcceptedSocket(std::move(sock), permission_flags, addr_bind, addr, hListenSocket.websocket);
+    CreateNodeFromAcceptedSocket(std::move(sock), permission_flags, addr_bind, addr, hListenSocket.websocket, ws_sniff);
 }
 
 void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                             NetPermissionFlags permission_flags,
                                             const CAddress& addr_bind,
                                             const CAddress& addr,
-                                            bool websocket)
+                                            bool websocket,
+                                            bool ws_sniff)
 {
     int nInbound = 0;
 
@@ -1809,6 +1845,7 @@ void CConnman::CreateNodeFromAcceptedSocket(std::unique_ptr<Sock>&& sock,
                                  .recv_flood_size = nReceiveFloodSize,
                                  .use_v2transport = use_v2transport,
                                  .websocket = websocket,
+                                 .ws_sniff = ws_sniff,
                              });
     pnode->AddRef();
     m_msgproc->InitializeNode(*pnode, nodeServices);
@@ -2100,6 +2137,16 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
                     continue;
                 }
                 nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                if (pnode->m_ws_sniff_pending.load(std::memory_order_relaxed)) {
+                    const auto* sniff{dynamic_cast<const P2PSniffSock*>(pnode->m_sock.get())};
+                    if (!sniff || sniff->Decided()) {
+                        pnode->m_ws_sniff_pending = false;
+                        if (sniff && sniff->IsWebSocket()) {
+                            pnode->m_websocket = true;
+                            LogPrint(BCLog::NET, "peer=%d connected over websocket on the P2P port\n", pnode->GetId());
+                        }
+                    }
+                }
             }
             if (nBytes > 0)
             {
@@ -3693,6 +3740,7 @@ CNode::CNode(NodeId idIn,
       m_dest(addrNameIn),
       m_inbound_onion{inbound_onion},
       m_websocket{node_opts.websocket},
+      m_ws_sniff_pending{node_opts.ws_sniff},
       m_prefer_evict{node_opts.prefer_evict},
       nKeyedNetGroup{nKeyedNetGroupIn},
       m_conn_type{conn_type_in},

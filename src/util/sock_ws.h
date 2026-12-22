@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /**
@@ -182,6 +183,82 @@ private:
     mutable size_t m_send_pending_pos{0};
     mutable std::vector<uint8_t> m_control_out;
     mutable size_t m_frame_remaining{0};
+};
+
+/**
+ * An accepted socket on a regular P2P listener that carries either the plain
+ * P2P byte stream (v1 or v2) or a WebSocket connection (-p2pws), told apart by
+ * the first bytes the client sends.
+ *
+ * A WebSocket client opens with its HTTP upgrade request, "GET ". A v1 peer
+ * opens with the network magic, which is never "GET ". A v2 (BIP324) peer
+ * opens with 64 pseudorandom bytes; Navio's initiators never pick an
+ * encoding that starts with "GET " (see V2Transport), and for any other
+ * implementation the chance is 2^-32 per connection.
+ *
+ * Until the first `WEBSOCKET_PREFIX.size()` bytes have either matched the
+ * prefix or diverged from it, `Recv()` buffers what it reads and reports
+ * `WSAEWOULDBLOCK`, and `Send()` refuses to write (an inbound peer never
+ * speaks first: a v1 node waits for the peer's version and a v2 responder for
+ * its key). Then:
+ * - plain: the buffered bytes are handed back first, followed by the raw
+ *   stream; `Send()` writes raw. Nothing of the WebSocket layer is involved.
+ * - WebSocket: the buffered bytes are fed to the `WebSocketSock` decoder, which
+ *   then behaves exactly as on a dedicated -p2pwsbind listener.
+ *
+ * The buffer never holds more than `WEBSOCKET_PREFIX.size()` bytes and
+ * `CConnman` reads with a 64 KiB buffer, which drains it in one call, so no
+ * bytes are left where `Wait()` on the file descriptor cannot see them.
+ *
+ * Same external synchronisation requirement as `WebSocketSock`.
+ */
+class P2PSniffSock : public WebSocketSock
+{
+public:
+    /** The first bytes of a WebSocket upgrade request. */
+    static constexpr std::string_view WEBSOCKET_PREFIX{"GET "};
+
+    explicit P2PSniffSock(std::unique_ptr<Sock>&& inner);
+
+    ~P2PSniffSock() override = default;
+
+    /** Take over `other`'s file descriptor and, if it is a `P2PSniffSock`, its detection state. */
+    P2PSniffSock& operator=(Sock&& other) override;
+
+    [[nodiscard]] ssize_t Send(const void* data, size_t len, int flags) const override;
+    [[nodiscard]] ssize_t Recv(void* buf, size_t len, int flags) const override;
+
+    /** Whether the connection has been classified. */
+    [[nodiscard]] bool Decided() const { return m_mode != Mode::UNDECIDED; }
+    /** Whether the connection was classified as WebSocket. */
+    [[nodiscard]] bool IsWebSocket() const { return m_mode == Mode::WEBSOCKET; }
+
+protected:
+    /** Construct from a raw file descriptor; used by test mocks. */
+    explicit P2PSniffSock(SOCKET s);
+
+    /** I/O on the underlying TCP socket, in every mode. Overridden by test mocks. */
+    virtual ssize_t WireSend(const void* data, size_t len, int flags) const { return Sock::Send(data, len, flags); }
+    virtual ssize_t WireRecv(void* buf, size_t len, int flags) const { return Sock::Recv(buf, len, flags); }
+
+    // The WebSocket decoder's transport: the buffered prefix, then the wire.
+    ssize_t RawSend(const void* data, size_t len, int flags) const override { return WireSend(data, len, flags); }
+    ssize_t RawRecv(void* buf, size_t len, int flags) const override;
+
+private:
+    enum class Mode {
+        UNDECIDED, //!< Fewer than WEBSOCKET_PREFIX.size() bytes seen, all matching it.
+        PLAIN,     //!< Ordinary P2P stream.
+        WEBSOCKET, //!< WebSocket connection.
+    };
+
+    /** Copy (and unless peeking, consume) buffered prefix bytes. */
+    size_t DrainSniffed(void* buf, size_t len, bool peek) const;
+
+    mutable Mode m_mode{Mode::UNDECIDED};
+    //! Bytes read while classifying; handed on before anything else is read.
+    mutable std::vector<uint8_t> m_sniff_buf;
+    mutable size_t m_sniff_pos{0};
 };
 
 #endif // BITCOIN_UTIL_SOCK_WS_H

@@ -483,11 +483,48 @@ not; to drop only what was read, pass the highest id `listp2pmsgs` returned, and
 skip the call when it returned nothing (`clearp2pmsgs 0` drops everything,
 including messages that arrived since).
 
-## WebSocket listener
+## WebSocket connections
 
 Standalone SDK clients — above all code running in a browser, which has no raw
 TCP sockets — can take part in the P2P network (and therefore in the p2pmsg bus)
-through an optional **WebSocket listener**:
+over WebSocket, either on the regular P2P port or on a dedicated listener.
+
+### On the P2P port (`-p2pws`, on by default)
+
+Every regular P2P listener (`-bind`, `-whitebind`, or the default any-address
+bind) also accepts WebSocket connections, so no second port has to be opened.
+The node tells the protocols apart by the first bytes the client sends:
+
+| Client | First bytes |
+|---|---|
+| v1 P2P | the 4-byte network magic, then `version` |
+| v2 P2P (BIP324) | 64 pseudorandom bytes (the ElligatorSwift key) |
+| WebSocket | `GET ` (the HTTP upgrade request) |
+
+The magic is never `GET `. Navio's v2 initiators never send a key whose
+encoding starts with `GET ` (they draw a fresh one in that 2^-32 case); for any
+other implementation the chance is 2^-32 per connection. An inbound connection
+never sends first, so the node waits for those four bytes before answering.
+After that a WebSocket connection behaves exactly as on a `-p2pwsbind` listener
+(framing, handshake, limits and rules below), and a plain one is untouched.
+Because the transport is chosen the same way as for any inbound peer, a
+WebSocket client may also run BIP324 inside the WebSocket stream; a client that
+sends a v1 `version` gets the v1 transport.
+
+- **Whitelisted addresses.** A WebSocket peer never gets address-based
+  `-whitelist` permissions, but permissions are fixed when the TCP connection is
+  accepted, before its first bytes arrive. So WebSocket is not offered on the
+  P2P port to addresses that a `-whitelist` entry grants anything; their
+  connections are always plain P2P. Use `-p2pwsbind` if such a client needs
+  WebSocket.
+- **Advertising.** The P2P port is announced as the WebSocket endpoint
+  (`NODE_P2P_WS` plus `wsendpoint`, see Discovery below) when some P2P
+  listener is not loopback-only, unless `-p2pwsexternal` or a non-loopback
+  `-p2pwsbind` names another endpoint. `-p2pwsexternal` also works without
+  `-p2pwsbind`, for a reverse proxy that forwards to the P2P port.
+- `-p2pws=0` turns this off.
+
+### Dedicated listener (`-p2pwsbind`)
 
 ```
 -p2pwsbind=<addr>[:<port>]
@@ -515,8 +552,8 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   counts against `-maxconnections`, always gets `NetPermissionFlags::None`
   (`-whitelist` does not apply to it: behind a reverse proxy every WebSocket
   peer has the proxy's address), and is subject to the same DoS scoring,
-  eviction and ban logic. It always uses the v1 transport (BIP324 is not
-  attempted). `getpeerinfo` reports `"websocket": true` for such peers. Limits:
+  eviction and ban logic. On a `-p2pwsbind` listener it always uses the v1
+  transport (BIP324 is not attempted). `getpeerinfo` reports `"websocket": true` for such peers. Limits:
   the upgrade request is capped at 8 KiB and a single frame payload at 4 MiB.
 - **No TLS.** `naviod` speaks plain `ws://` only. For `wss://` (which browsers
   require from `https://` pages) terminate TLS in a reverse proxy such as nginx
