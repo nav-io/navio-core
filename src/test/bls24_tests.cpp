@@ -817,6 +817,7 @@ BOOST_AUTO_TEST_CASE(fixed_base_msm)
     // scalars, the identity as a base, and several window sizes.
     const G1 g1 = G1::generator();
     std::vector<G1> bases;
+    bases.reserve(40);
     for (int i = 0; i < 40; ++i) bases.push_back(g1.mul(rand_fr()));
     bases[5] = G1::infinity();
     bases[6] = -bases[7];
@@ -827,6 +828,9 @@ BOOST_AUTO_TEST_CASE(fixed_base_msm)
             std::vector<size_t> idx;
             std::vector<Fr> ks;
             std::vector<G1> pts;
+            idx.reserve(n);
+            ks.reserve(n);
+            pts.reserve(n);
             for (size_t t = 0; t < n; ++t) {
                 const size_t i = (t * 7 + c) % bases.size();
                 idx.push_back(t % 4 == 3 ? idx[t - 1] : i);
