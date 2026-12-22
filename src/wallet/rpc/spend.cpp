@@ -288,9 +288,9 @@ RPCHelpMan sendtoaddress()
         "\nSend an amount to a given address." +
             HELP_REQUIRING_PASSPHRASE +
             "\n\nOn BLSCT networks this call is routed like sendtoblsctaddress: only address, amount, "
-            "optional comment (stored as an on-chain memo), and optional verbose are used. The following "
-            "arguments are silently IGNORED in that case: comment_to, subtractfeefromamount, replaceable, "
-            "conf_target, estimate_mode, avoid_reuse, and fee_rate.",
+            "optional comment (stored as an on-chain memo), comment_to (stored only in this wallet), "
+            "subtractfeefromamount, verbose and min_privacy are used. The following arguments are silently "
+            "IGNORED in that case: replaceable, conf_target, estimate_mode, avoid_reuse, and fee_rate.",
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The Navio address to send to."},
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "The amount in " + CURRENCY_UNIT + " to send. eg 0.1"},

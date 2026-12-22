@@ -46,18 +46,29 @@ std::optional<PrivacyMilliBits> ComputePrivacyMilliBits(uint64_t foreign_inputs,
     return lowest + mixed;
 }
 
-std::optional<std::vector<size_t>> SelectFromOnePrivacyBucket(const std::vector<std::pair<CAmount, std::optional<PrivacyMilliBits>>>& coins, CAmount amount_limit)
+std::optional<std::vector<size_t>> SelectFromOnePrivacyBucket(const std::vector<std::pair<CAmount, std::optional<PrivacyMilliBits>>>& coins, CAmount amount_limit, size_t max_coins)
 {
     // Bucket -1 holds the unknown scores, below every known one.
     const auto bucket_of = [](const std::optional<PrivacyMilliBits>& score) -> int64_t {
         return score ? int64_t{*score / PRIVACY_MILLI_BITS_PER_BIT} : -1;
     };
-    std::map<int64_t, CAmount> totals;
+    // Per bucket, its first `max_coins` coins in the given order: the most a
+    // transaction could take from it.
+    struct Reach {
+        CAmount total{0};
+        size_t count{0};
+    };
+    std::map<int64_t, Reach> reach;
     // A wallet's coins add up to no more than the money supply, so the sums
     // cannot overflow.
-    for (const auto& [amount, score] : coins) totals[bucket_of(score)] += amount;
-    for (const auto& [bucket, total] : totals) {
-        if (total <= amount_limit) continue;
+    for (const auto& [amount, score] : coins) {
+        Reach& r = reach[bucket_of(score)];
+        if (r.count >= max_coins) continue;
+        r.total += amount;
+        ++r.count;
+    }
+    for (const auto& [bucket, r] : reach) {
+        if (r.total <= amount_limit) continue;
         std::vector<size_t> chosen;
         CAmount added{0};
         for (size_t i = 0; i < coins.size() && added <= amount_limit; ++i) {
