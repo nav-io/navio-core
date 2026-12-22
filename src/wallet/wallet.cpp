@@ -5489,6 +5489,17 @@ std::optional<PrivacyMilliBits> MinPrivacyMilliBits(const std::optional<PrivacyM
     if (!computed) return known;
     return std::min(*known, *computed);
 }
+//! Whether output `txout` of a tx moves one of our own coins on: change, or
+//! a served cover coming back (`cover_return`). Only these descend from our
+//! inputs; any other output of ours is a payment from someone else.
+bool OutputIsOwnTransfer(const CWallet& wallet, const CTxOut& txout, bool cover_return) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (cover_return) return true;
+    if (!txout.HasBLSCTKeys()) return false;
+    const auto* blsct_km = wallet.GetBLSCTKeyMan();
+    return blsct_km && blsct_km->OutputIsChange(txout);
+}
 } // namespace
 
 std::optional<PrivacyMilliBits> CWallet::GetCoinPrivacyMilliBits(const COutPoint& outpoint) const
@@ -5538,6 +5549,7 @@ bool CWallet::UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map
     if (tx.IsBLSCT()) {
         // Computed once, and only when some coin needs it.
         std::optional<std::optional<PrivacyMilliBits>> computed;
+        std::optional<std::set<uint32_t>> cover_returns;
         for (uint32_t i = 0; i < tx.vout.size(); ++i) {
             if (IsMine(tx.vout[i]) == ISMINE_NO) continue;
             std::optional<PrivacyMilliBits> known;
@@ -5549,6 +5561,26 @@ bool CWallet::UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map
             if (known && !relayed) {
                 scores.emplace(i, *known);
                 continue;
+            }
+            if (!relayed) {
+                // First seen in a block: only change and cover returns come
+                // from our inputs; a payment merged in from someone else's
+                // send spent none of our coins as relayed.
+                if (!cover_returns) {
+                    // Matched over every output in order, as the listing does.
+                    cover_returns.emplace();
+                    OwnSpentCoins own_spent{GetOwnSpentCoins(*this, tx)};
+                    for (uint32_t j = 0; j < tx.vout.size(); ++j) {
+                        if (tx.vout[j].HasBLSCTRangeProof() &&
+                            OutputIsCoverReturn(*this, tx.vout[j], wtx.GetBLSCTRecoveryData(j), own_spent)) {
+                            cover_returns->insert(j);
+                        }
+                    }
+                }
+                if (!OutputIsOwnTransfer(*this, tx.vout[i], cover_returns->contains(i))) {
+                    scores.emplace(i, PrivacyMilliBits{0});
+                    continue;
+                }
             }
             if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
             const auto score{MinPrivacyMilliBits(known, *computed)};
@@ -5577,20 +5609,32 @@ void CWallet::UpdateOutputPrivacyScores(const CTransaction& tx, bool relayed)
     // Computed once, and only when some row needs it.
     std::optional<std::optional<PrivacyMilliBits>> computed;
     std::optional<WalletBatch> batch;
+    bool write_failed{false};
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         const auto it = mapOutputs.find(COutPoint{tx.GetOutputId(i)});
         if (it == mapOutputs.end()) continue;
         CWalletOutput& wout = it->second;
-        // A block sync keeps the score the relayed tx gave the row.
-        if (!relayed && wout.m_privacy_milli_bits) continue;
-        if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
-        const auto score{MinPrivacyMilliBits(wout.m_privacy_milli_bits, *computed)};
+        std::optional<PrivacyMilliBits> score;
+        if (!relayed && wout.m_privacy_milli_bits) {
+            // A block sync keeps the score the relayed tx gave the row.
+            continue;
+        } else if (!relayed && !OutputIsOwnTransfer(*this, tx.vout[i], wout.fCoverReturn)) {
+            // First seen in a block, and not change or a cover return: a
+            // payment merged in from a send that spent none of our coins.
+            score = PrivacyMilliBits{0};
+        } else {
+            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
+            score = MinPrivacyMilliBits(wout.m_privacy_milli_bits, *computed);
+        }
         if (wout.m_privacy_milli_bits == score) continue;
         wout.m_privacy_milli_bits = score;
+        // Score every row in memory even when a write fails; a later write
+        // of the row stores it.
         if (!batch) batch.emplace(GetDatabase(), /*_fFlushOnClose=*/false);
-        if (!batch->WriteOutput(it->first, wout)) {
-            throw std::runtime_error("DB error recording an output's privacy score, write failed");
-        }
+        if (!batch->WriteOutput(it->first, wout)) write_failed = true;
+    }
+    if (write_failed) {
+        throw std::runtime_error("DB error recording an output's privacy score, write failed");
     }
 }
 

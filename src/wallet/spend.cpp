@@ -445,7 +445,13 @@ CoinsResult AvailableCoins(const CWallet& wallet,
 
             mutableOutput.nValue = nValue;
             COutput coin(outpoint, mutableOutput, nDepth, input_bytes, spendable, solvable, safe_output, wtx.GetTxTime(), tx_from_me, feerate);
-            if (output.HasBLSCTRangeProof() || output.HasBLSCTKeys()) coin.privacy_milli_bits = wallet.GetCoinPrivacyMilliBits(outpoint);
+            if (output.HasBLSCTRangeProof() || output.HasBLSCTKeys()) {
+                // An output-storage wallet keeps the score on the mapOutputs
+                // row, which a wallet tx holding the same coin lacks; the
+                // coin is known to be ours here, so no IsMine() is needed.
+                const CWalletOutput* wout{wallet.GetWalletOutput(outpoint)};
+                coin.privacy_milli_bits = wout ? wout->m_privacy_milli_bits : wtx.GetPrivacyMilliBits(i);
+            }
             result.Add(GetOutputType(type, is_from_p2sh), coin);
 
             outpoints.push_back(outpoint);
