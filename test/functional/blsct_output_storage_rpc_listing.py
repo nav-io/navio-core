@@ -163,6 +163,18 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         assert_equal(self.history_sum(rows), total)
         return rows, since
 
+    def test_payment_to_change_address(self, sender, receiver, sender_addr):
+        self.log.info("A payment to our change address is listed as received")
+        address = receiver.getrawchangeaddress()
+        sender.sendtoblsctaddress(address, SEND_AMOUNT)
+        mempool = self.nodes[0].getrawmempool()
+        assert_equal(len(mempool), 1)
+        txid = mempool[0]
+        self.generate_blsct_blocks(sender_addr, 1)
+        rows = [e for e in receiver.listtransactions("*", 100000, 0, True) if e.get("txid") == txid]
+        assert_equal([(e["category"], to_dec(e["amount"])) for e in rows], [("receive", SEND_AMOUNT)])
+        assert_equal(to_dec(receiver.gettransaction(txid)["amount"]), SEND_AMOUNT)
+
     def test_merged_chain(self, sender, receiver_addr):
         node = self.nodes[0]
         self.log.info(f"Chain {CHAIN_LENGTH} sends, each spending the previous one's unconfirmed change")
@@ -189,6 +201,8 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         # The merged block tx holds our change, but it is a send of ours, not a
         # receive: gettransaction does not report the change as received by it.
         assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", sender.gettransaction, merged_txid)
+        # So a lookup of the change by its outid does not name it either.
+        assert_equal(sender.gettransaction(change_outid)["txid"], change_outid)
         # The receiver's payments from the chain were named by the chain's
         # mempool txs; confirmed, they are named by the merged block tx.
         received = [r for r in self.receiver.listreceivedbyaddress(1, True, False, receiver_addr)]
@@ -262,6 +276,10 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         assert_equal(row["txids"], mempool)
         assert_equal(row["outputs"], [recipient_outid])
         before = self.check_listunspent(sender, "send in mempool")
+        # A lookup of the change names the send, which the wallet holds.
+        change_outids = [u["outid"] for u in before if u["confirmations"] == 0]
+        assert_equal(len(change_outids), 1)
+        assert_equal(sender.gettransaction(change_outids[0])["txid"], mempool[0])
         assert any(u["confirmations"] == 0 for u in before), "unconfirmed change not listed"
         # listpendingtransactions shares the listings' row shape: the send is
         # listed under its real txid and no row repeats an outid as txid.
@@ -333,6 +351,7 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
             assert_equal(holder["blockhash"], e["blockhash"])
         assert_greater_than(self.check_txids(sender, sender.listtransactions("*", 100000, 0, True), "sender"), 0)
 
+        self.test_payment_to_change_address(sender, receiver, sender_addr)
         self.test_merged_chain(sender, receiver_addr)
         self.test_send_out_of_mempool(sender)
 
