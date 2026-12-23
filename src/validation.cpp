@@ -4524,9 +4524,9 @@ void ChainstateManager::DiscardBlockData(CBlockIndex* pindex)
     LogPrintf("Discarding the stored copy of block %s: its proof of stake does not verify. It will be downloaded again.\n",
               pindex->GetBlockHash().ToString());
 
-    // Erase from the candidate sets before touching nChainTx or nSequenceId:
-    // CBlockIndexWorkComparator orders by them, so erasing after the change
-    // can miss the entry.
+    // Erase from the candidate sets before touching nSequenceId:
+    // CBlockIndexWorkComparator orders by nChainWork, then nSequenceId, then
+    // address, so erasing after the change can miss the entry.
     auto unlink = [&](CBlockIndex* idx) {
         for (Chainstate* c : GetAll()) {
             c->setBlockIndexCandidates.erase(idx);
