@@ -3404,6 +3404,14 @@ static RPCHelpMan setblsctseed()
     };
 }
 
+//! For RPCs that cannot work without the private spend key.
+static void EnsureSpendKeyAvailable(const blsct::KeyMan& blsct_km)
+{
+    if (blsct_km.LacksSpendKeyByDesign()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "This is a watch-only / audit-key wallet with no private spend key. Use the wallet that holds the spend key.");
+    }
+}
+
 RPCHelpMan createblsctbalanceproof()
 {
     return RPCHelpMan{
@@ -3433,6 +3441,8 @@ RPCHelpMan createblsctbalanceproof()
             }
 
             LOCK(pwallet->cs_wallet);
+
+            EnsureSpendKeyAvailable(*pwallet->GetOrCreateBLSCTKeyMan());
 
             // The proof is signed with the output's spending key, which a
             // locked wallet cannot derive. Check under cs_wallet so a relock
@@ -4993,6 +5003,7 @@ RPCHelpMan deriveblsctspendingkey()
 
             LOCK(pwallet->cs_wallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+            EnsureSpendKeyAvailable(*blsct_km);
 
             auto blinding_key_bytes = ParseHex(request.params[0].get_str());
             if (blinding_key_bytes.size() != 32) {

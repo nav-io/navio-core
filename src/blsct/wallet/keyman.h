@@ -379,6 +379,15 @@ public:
     blsct::PrivateKey GetPrivateViewKey() const;
     blsct::PublicKey GetPublicSpendingKey() const;
     blsct::PrivateKey GetMasterTokenKey() const;
+    //! Private keys are disabled and no HD seed is stored: an audit-key or a
+    //! keyless wallet, neither with a private spend key. The flag alone is not
+    //! enough, older wallets carrying it can hold a seed. A wallet without the
+    //! flag whose spend key cannot be read is broken, and GetSpendingKey()
+    //! keeps throwing for it.
+    bool LacksSpendKeyByDesign() const
+    {
+        return m_storage.IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !IsHDEnabled();
+    }
     blsct::PrivateKey GetSpendingKey() const;
     bool GetSpendingKeyForOutput(const CTxOut& out, blsct::PrivateKey& key) const;
     bool GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& id, blsct::PrivateKey& key) const;
