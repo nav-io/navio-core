@@ -4,12 +4,14 @@
 
 #define BOOST_UNIT_TEST
 
+#include <algorithm>
 #include <blst.h>
 #include <blsct/common.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
 #include <blsct/public_keys.h>
 #include <boost/test/unit_test.hpp>
+#include <test/blsct/refusing_spawner.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 
@@ -161,6 +163,54 @@ BOOST_AUTO_TEST_CASE(test_verify_batch_bad_inputs)
             std::vector<uint8_t>{'m', 's', 'g', '2'},
         };
         BOOST_CHECK_THROW(pks.VerifyBatch(msgs, sig), std::runtime_error);
+    }
+}
+
+// A refused spawn must not leave any pair unverified.
+BOOST_AUTO_TEST_CASE(test_verify_batch_refused_spawns)
+{
+    constexpr size_t threads{4};
+    constexpr size_t n{2 * threads};
+    std::vector<PublicKey> pk_vec;
+    std::vector<PublicKey::Message> msgs;
+    std::vector<Signature> sigs;
+    for (size_t i = 0; i < n; ++i) {
+        const PrivateKey sk(BlstScalar(i + 1));
+        const PublicKey::Message msg{'m', static_cast<uint8_t>(i)};
+        pk_vec.push_back(sk.GetPublicKey());
+        msgs.push_back(msg);
+        sigs.push_back(sk.Sign(msg));
+    }
+    const PublicKeys pks(pk_vec);
+    const auto sig = Signature::Aggregate(sigs);
+
+    for (size_t allowed = 0; allowed < threads; ++allowed) {
+        BOOST_TEST_CONTEXT("allowed=" << allowed)
+        {
+            size_t attempts{0};
+            const auto verify = [&](const std::vector<PublicKey::Message>& m, const Signature& s) {
+                attempts = 0;
+                return pks.VerifyBatch(m, s, false, threads, RefusingSpawner(allowed, attempts));
+            };
+            BOOST_CHECK(verify(msgs, sig));
+            BOOST_CHECK_EQUAL(attempts, std::min(allowed + 1, threads - 1));
+
+            // One wrong message, in each stripe in turn.
+            for (size_t i = 0; i < n; ++i) {
+                auto bad = msgs;
+                bad[i].push_back(1);
+                BOOST_CHECK_MESSAGE(!verify(bad, sig), "bad message " << i);
+            }
+
+            // Signatures covering only the first stripes: what a verifier
+            // that skipped the other stripes would accept.
+            if (allowed + 1 == threads) continue;
+            std::vector<Signature> partial;
+            for (size_t i = 0; i < n; ++i) {
+                if (i % threads <= allowed) partial.push_back(sigs[i]);
+            }
+            BOOST_CHECK(!verify(msgs, Signature::Aggregate(partial)));
+        }
     }
 }
 

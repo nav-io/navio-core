@@ -6,10 +6,12 @@
 
 #include <boost/test/unit_test.hpp>
 #include <test/util/setup_common.h>
+#include <test/blsct/refusing_spawner.h>
 #include <blsct/common.h>
 #include <streams.h>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <stdexcept>
 #include <thread>
@@ -202,6 +204,33 @@ BOOST_AUTO_TEST_CASE(test_pool_threads)
     const size_t hw{std::max<size_t>(1, std::thread::hardware_concurrency())};
     BOOST_CHECK_EQUAL(Common::PoolThreads(0, 1'000'000), hw);
     BOOST_CHECK_EQUAL(Common::PoolThreads(0, 1), 1U);
+}
+
+BOOST_AUTO_TEST_CASE(test_run_workers)
+{
+    constexpr size_t threads{4};
+    constexpr size_t items{100};
+    // None refused, the first spawn refused, a later one refused.
+    for (const size_t allowed : {threads, size_t{0}, size_t{2}}) {
+        std::atomic<size_t> next{0};
+        std::atomic<size_t> runs{0};
+        std::vector<int> done(items, 0);
+        size_t attempts{0};
+        blsct::Common::RunWorkers(
+            threads,
+            [&]() {
+                ++runs;
+                for (size_t i = next++; i < items; i = next++)
+                    ++done[i];
+            },
+            RefusingSpawner(allowed, attempts));
+        const size_t started{std::min(allowed, threads - 1)};
+        // Every started thread and the caller ran, and all have finished.
+        BOOST_CHECK_EQUAL(runs.load(), started + 1);
+        BOOST_CHECK(done == std::vector<int>(items, 1));
+        // Nothing is tried after the first refusal.
+        BOOST_CHECK_EQUAL(attempts, std::min(allowed + 1, threads - 1));
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

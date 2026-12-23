@@ -6,6 +6,7 @@
 #define NAVIO_BLSCT_WALLET_HELPERS_H
 
 #include <blsct/arith/blst/blst.h>
+#include <blsct/common.h>
 #include <blsct/public_key.h>
 #include <blsct/wallet/address.h>
 #include <hash.h>
@@ -23,7 +24,8 @@ uint64_t CalculateViewTag(const BlstG1Point& blindingKey, const BlstScalar& view
 // to avoid thread-spawn overhead.
 std::vector<uint64_t> CalculateViewTagBatch(const std::vector<BlstG1Point>& blindingKeys,
                                             const BlstScalar& viewKey,
-                                            size_t threads = 0);
+                                            size_t threads = 0,
+                                            const Common::ThreadSpawner& spawn = Common::SpawnThread);
 
 inline constexpr size_t kViewTagBatchSerialThreshold = 16;
 // The nonce (blindingKey * viewKey) is the expensive shared intermediate of
