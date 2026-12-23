@@ -654,6 +654,22 @@ static void EnsureSpendKeyAvailable(const wallet::CWallet& wallet)
     }
 }
 
+//! The receive and change destinations of a swap half, drawn in that order.
+//! util::Result::value() is an assert() and navio keeps assertions on, so a
+//! draw the key manager refuses has to fail the call instead.
+static std::pair<blsct::DoublePublicKey, blsct::DoublePublicKey> GetSwapDestinations(blsct::KeyMan& km)
+{
+    const auto draw = [&km](const int64_t account) {
+        const auto op_dest = km.GetNewDestination(account);
+        if (!op_dest) {
+            throw JSONRPCError(RPC_WALLET_KEYPOOL_RAN_OUT, util::ErrorString(op_dest).original);
+        }
+        return std::get<blsct::DoublePublicKey>(*op_dest);
+    };
+    // A braced list evaluates left to right, which a call's arguments need not.
+    return {draw(0), draw(blsct::CHANGE_ACCOUNT)};
+}
+
 static RPCHelpMan aggregatesend()
 {
     return RPCHelpMan{
@@ -945,8 +961,9 @@ static RPCHelpMan acceptquotewallet()
                 if (quote.order_expiry < now) throw JSONRPCError(RPC_VERIFY_ERROR, "quote has expired");
             }
 
-            EnsureWalletIsUnlocked(*pwallet);
+            // Lock first, so that a relock cannot follow the check.
             LOCK(pwallet->cs_wallet);
+            EnsureWalletIsUnlocked(*pwallet);
             auto km = pwallet->GetOrCreateBLSCTKeyMan();
 
             // Gather sell-token coins covering the quote's sell_cost.
@@ -989,8 +1006,9 @@ static RPCHelpMan acceptquotewallet()
                 }
 
                 if (!taker_recv) {
-                    taker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                    const auto [recv_keys, change_keys] = GetSwapDestinations(*km);
+                    taker_recv.emplace(recv_keys);
+                    change = change_keys;
                 }
 
                 // The taker pays no fee (rate 0 -> zero-value fee output); the maker's
@@ -1174,8 +1192,9 @@ static RPCHelpMan broadcastorder()
                 }
 
                 if (!maker_recv) {
-                    maker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                    const auto [recv_keys, change_keys] = GetSwapDestinations(*km);
+                    maker_recv.emplace(recv_keys);
+                    change = change_keys;
                 }
 
                 return factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
@@ -1308,8 +1327,9 @@ static RPCHelpMan replyquote()
                 }
 
                 if (!maker_recv) {
-                    maker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                    const auto [recv_keys, change_keys] = GetSwapDestinations(*km);
+                    maker_recv.emplace(recv_keys);
+                    change = change_keys;
                 }
 
                 return factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
