@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include <functional>
+#include <future>
 #include <optional>
 #include <unordered_map>
 
@@ -352,14 +353,21 @@ public:
     // code that mutates cacheStakedCommitments or the underlying base view.
     void InvalidateStakedCommitmentsMemo() const { m_memo_staked_commitments.reset(); }
 
+    //! How BatchPrefetch starts a worker; tests pass one that refuses.
+    using PrefetchSpawner = std::function<std::future<void>(std::function<void()>)>;
+    static std::future<void> SpawnPrefetchWorker(std::function<void()> fn);
+
     // Batch-prefetch coins into the cache in parallel. Reads the backing
-    // view concurrently via worker threads (safe for read-only LevelDB)
-    // and then populates cacheCoins serially on the calling thread. Call
-    // before entering code paths that do many sequential GetCoin / HaveCoin
-    // lookups (e.g. Consensus::CheckTxInputs, CCoinsViewCache::HaveInputs)
-    // to hide cold LevelDB latency behind one parallel pass. `threads` caps
-    // the reader pool (the -par budget on the connect path).
-    void BatchPrefetch(const std::vector<COutPoint>& outpoints, size_t threads) const;
+    // view concurrently on the calling thread and worker threads (safe for
+    // read-only LevelDB) and then populates cacheCoins serially on the calling
+    // thread. Call before entering code paths that do many sequential GetCoin /
+    // HaveCoin lookups (e.g. Consensus::CheckTxInputs,
+    // CCoinsViewCache::HaveInputs) to hide cold LevelDB latency behind one
+    // parallel pass. `threads` caps the reader pool, the calling thread
+    // included (the -par budget on the connect path). A refused thread
+    // (std::system_error) only means fewer readers; an exception from a read
+    // reaches the caller.
+    void BatchPrefetch(const std::vector<COutPoint>& outpoints, size_t threads, const PrefetchSpawner& spawn = SpawnPrefetchWorker) const;
 
     // Internal accessors used by BatchPrefetch's read-only walk. Must stay
     // const-only (no mutation) since concurrent readers rely on these.
