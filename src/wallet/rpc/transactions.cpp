@@ -102,6 +102,14 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
         filtered_address = DecodeDestination(params[3].get_str());
     }
 
+    // Destinations imported with importblsctdestination are not in the address
+    // book; they are listed by the label they were imported with.
+    std::map<CTxDestination, std::string> watched;
+    if (blsct_km && (filter & ISMINE_WATCH_ONLY)) watched = blsct_km->GetWatchedDestinationLabels();
+    const auto blsct_destination = [&](const CTxOut& txout) {
+        return filter & ISMINE_WATCH_ONLY ? blsct_km->GetOwnOrWatchedDestination(txout) : blsct_km->GetDestination(txout);
+    };
+
     // Tally
     std::map<CTxDestination, tallyitem> mapTally;
     for (const std::pair<const uint256, CWalletTx>& pairWtx : wallet.mapWallet) {
@@ -123,7 +131,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             if (!txout.tokenId.IsNull()) continue;
             CTxDestination address;
             if (txout.HasBLSCTKeys()) {
-                address = blsct_km->GetDestination(txout);
+                address = blsct_destination(txout);
                 if (address.index() == 0)
                     continue;
             } else {
@@ -181,7 +189,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             CTxDestination address;
             if (txout.HasBLSCTKeys()) {
                 if (!blsct_km) continue;
-                address = blsct_km->GetDestination(txout);
+                address = blsct_destination(txout);
                 if (address.index() == 0) continue;
             } else if (!ExtractDestination(txout.scriptPubKey, address)) {
                 continue;
@@ -229,7 +237,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             tallyitem& _item = label_tally[label];
             _item.nAmount += nAmount;
             _item.nConf = std::min(_item.nConf, nConf);
-            _item.fIsWatchonly = fIsWatchonly;
+            _item.fIsWatchonly |= fIsWatchonly;
         } else {
             UniValue obj(UniValue::VOBJ);
             if (fIsWatchonly) obj.pushKV("involvesWatchonly", true);
@@ -256,11 +264,19 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
     };
 
     if (filtered_address) {
-        const auto& entry = wallet.FindAddressBookEntry(*filtered_address, /*allow_change=*/false);
-        if (entry) func(*filtered_address, entry->GetLabel(), entry->IsChange(), entry->purpose);
+        if (const auto it = watched.find(*filtered_address); it != watched.end()) {
+            func(it->first, it->second, /*is_change=*/false, std::nullopt);
+        } else if (const auto& entry = wallet.FindAddressBookEntry(*filtered_address, /*allow_change=*/false)) {
+            func(*filtered_address, entry->GetLabel(), entry->IsChange(), entry->purpose);
+        }
     } else {
         // No filtered addr, walk-through the addressbook entry
-        wallet.ForEachAddrBookEntry(func);
+        wallet.ForEachAddrBookEntry([&](const CTxDestination& address, const std::string& label, bool is_change, const std::optional<AddressPurpose>& purpose) {
+            if (!watched.contains(address)) func(address, label, is_change, purpose);
+        });
+        for (const auto& [address, label] : watched) {
+            func(address, label, /*is_change=*/false, std::nullopt);
+        }
     }
 
     if (by_label) {
@@ -288,7 +304,7 @@ RPCHelpMan listreceivedbyaddress()
                 {
                     {"minconf", RPCArg::Type::NUM, RPCArg::Default{1}, "The minimum number of confirmations before payments are included."},
                     {"include_empty", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether to include addresses that haven't received any payments."},
-                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Whether to include watch-only addresses (see 'importaddress')"},
+                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Whether to include watch-only addresses (see 'importaddress' and 'importblsctdestination')"},
                     {"address_filter", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "If present and non-empty, only return information on this address."},
                     {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase transactions."},
                 },
@@ -349,7 +365,7 @@ RPCHelpMan listreceivedbylabel()
                 {
                     {"minconf", RPCArg::Type::NUM, RPCArg::Default{1}, "The minimum number of confirmations before payments are included."},
                     {"include_empty", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether to include labels that haven't received any payments."},
-                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Whether to include watch-only addresses (see 'importaddress')"},
+                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Whether to include watch-only addresses (see 'importaddress' and 'importblsctdestination')"},
                     {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase transactions."},
                 },
                 RPCResult{

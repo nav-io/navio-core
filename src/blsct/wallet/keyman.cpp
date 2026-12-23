@@ -1774,6 +1774,16 @@ std::map<DoublePublicKey, WatchedDestination> KeyMan::GetWatchedDestinations() c
     return m_watched_destinations;
 }
 
+std::map<CTxDestination, std::string> KeyMan::GetWatchedDestinationLabels() const
+{
+    LOCK(cs_KeyStore);
+    std::map<CTxDestination, std::string> labels;
+    for (const auto& [destination, watched] : m_watched_destinations) {
+        labels.emplace(destination, watched.label);
+    }
+    return labels;
+}
+
 std::optional<std::string> KeyMan::GetWatchedDestinationLabel(const DoublePublicKey& destination) const
 {
     LOCK(cs_KeyStore);
@@ -1827,6 +1837,15 @@ std::optional<WatchedDestinationMatch> KeyMan::MatchWatchedDestination(const CTx
         return match;
     }
     return std::nullopt;
+}
+
+CTxDestination KeyMan::GetOwnOrWatchedDestination(const CTxOut& txout) const
+{
+    CTxDestination ret = GetDestination(txout);
+    if (!IsValidDestination(ret)) {
+        if (const auto match = MatchWatchedDestination(txout)) ret = match->destination;
+    }
+    return ret;
 }
 
 std::optional<BlstG1Point> KeyMan::GetWatchOnlyNonce(const CTxOut& txout) const
