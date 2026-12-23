@@ -26,6 +26,10 @@ while the other nodes are disconnected. Then:
   to connect and its stored copy is dropped. After a restart, the real B2 is
   downloaded from node 0 and B3 connects on top of it.
 - node 4 is the same with the set-membership proof altered and no restart.
+- node 5 mines a block of its own and then gets an altered B1, which is stored
+  without being connected. It connects to node 0, moves past B1 in what it
+  has in common with that peer, and fetches B2. When B1 then fails to connect,
+  it has to go back and fetch the real B1 from the same peer.
 """
 
 import os
@@ -81,7 +85,7 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.add_wallet_options(parser, blsct=True)
 
     def set_test_params(self):
-        self.num_nodes = 5
+        self.num_nodes = 6
         self.chain = "blsctregtest"
         self.setup_clean_chain = True
 
@@ -236,6 +240,19 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.store_altered_b2(victim, b1_hex, b2_hex, b2_hash, b3_hex, "omega")
         self.connect_nodes(4, 0)
         self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
+
+        self.log.info("A peer already past a discarded block is asked for it again")
+        victim = self.nodes[5]
+        # A block with the same work as B1, seen first, keeps B1 from
+        # connecting until node 0 is asked for B2.
+        own_hash = self.generatetoblsctaddress(victim, 1, dest, sync_fun=self.no_op)[0]
+        victim.submitheader(b1_hex[:160])
+        assert_equal(victim.getblockheader(b1_hash)["chainwork"], victim.getblockheader(own_hash)["chainwork"])
+        assert_equal(victim.submitblock(altered(b1_hex, "omega").serialize().hex()), "inconclusive")
+        assert_equal(victim.getbestblockhash(), own_hash)
+        with victim.assert_debug_log([f"Discarding the stored copy of block {b1_hash}"]):
+            self.connect_nodes(5, 0)
+            self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
 
         self.log.info("All nodes agree on the chain")
         for i in range(1, self.num_nodes - 1):
