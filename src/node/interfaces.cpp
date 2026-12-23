@@ -307,6 +307,10 @@ public:
         LOCK(m_node.mempool->cs);
         return m_node.mempool->exists(GenTxid::Txid(txid));
     }
+    bool isSpentInMempool(const COutPoint& outpoint) override
+    {
+        return m_node.mempool && m_node.mempool->isSpent(outpoint);
+    }
     bool hasStakedCommitment(const BlstG1Point& commitment) override
     {
         LOCK(::cs_main);

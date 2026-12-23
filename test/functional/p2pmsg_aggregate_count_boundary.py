@@ -12,9 +12,11 @@ below the consensus fee floor, the broadcast is rejected, the candidate is
 evicted and the wallet falls back to a plain transaction.
 
 Each aggregating wallet path is driven across the boundary: a default
-aggregated send, aggregatesend and consolidate. Finally an aggregatesend whose
-own half can fund the merge but not the count bytes on top is refused before
-anything is broadcast.
+aggregated send, aggregatesend and consolidate. aggregatesend is driven across
+it while a mempool transaction the wallet has forgotten spends one of the coins
+it would pick, so the rebuild for the count fee must leave that coin out too.
+Finally an aggregatesend whose own half can fund the merge but not the count
+bytes on top is refused before anything is broadcast.
 """
 
 from decimal import Decimal
@@ -118,9 +120,20 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.assert_merged_across_boundary(n0.getrawmempool()[0], cand_inputs)
         self.log.info("default aggregated send paid for its 3-byte input count")
 
+        # Equal coins sort the same way each time, so this send takes a coin
+        # the aggregatesend below would otherwise take.
+        before = set(n0.getrawmempool())
+        w0.sendtoblsctaddress(dest, 1)
+        forgotten, = set(n0.getrawmempool()) - before
+        n0.syncwithvalidationinterfacequeue()
+        taken = {vin["outid"] for vin in n0.getrawtransaction(forgotten, True)["vin"]}
+        w0.removeprunedfunds(forgotten)
+
         cand_inputs = self.serve_candidate()
         res = w0.aggregatesend(dest, amount, 16)
         assert_equal(res["candidates_merged"], 1)
+        assert forgotten in n0.getrawmempool()
+        assert not taken & {vin["outid"] for vin in n0.getrawtransaction(res["txid"], True)["vin"]}
         # The fee this boundary aggregate paid, and its size, for the
         # unfundable count fee case at the end.
         boundary_fee = n0.getmempoolentry(res["txid"])["fees"]["base"]
