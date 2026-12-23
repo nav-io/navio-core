@@ -415,6 +415,7 @@ BASE_SCRIPTS = [
     'p2pmsg_stem_deadend.py',
     'p2pmsg_v2_bit.py',
     'p2pmsg_swap_e2e.py',
+    'p2pmsg_swap_many_coins.py',
     'p2pmsg_user_messaging.py',
     'p2pmsg_zmq.py',
     'rfq_maker_match.py',
