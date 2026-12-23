@@ -650,8 +650,10 @@ RPCHelpMan listunspent()
                         {RPCResult::Type::OBJ, "", "",
                         {
                             {RPCResult::Type::STR_HEX, "outid", "the output id"},
-                            {RPCResult::Type::STR, "address", /*optional=*/true, "the Navio address"},
-                            {RPCResult::Type::STR, "label", /*optional=*/true, "The associated label, or \"\" for the default label"},
+                            {RPCResult::Type::STR, "address", /*optional=*/true, "the Navio address, which for a watch-only BLSCT output is the destination\n"
+                                                                                 "added with importblsctdestination that it pays"},
+                            {RPCResult::Type::STR, "label", /*optional=*/true, "The associated label, or \"\" for the default label. A destination added with\n"
+                                                                               "importblsctdestination has the label it was imported with"},
                             {RPCResult::Type::STR, "scriptPubKey", "the script key"},
                             {RPCResult::Type::STR_AMOUNT, "amount", "the transaction output amount in " + CURRENCY_UNIT},
                             {RPCResult::Type::NUM, "confirmations", "The number of confirmations"},
@@ -663,7 +665,7 @@ RPCHelpMan listunspent()
                             {RPCResult::Type::BOOL, "spendable", "Whether we have the private keys to spend this output"},
                             {RPCResult::Type::BOOL, "solvable", "Whether we know how to spend this output, ignoring the lack of keys"},
                             {RPCResult::Type::BOOL, "reused", /*optional=*/true, "(only present if avoid_reuse is set) Whether this output is reused/dirty (sent to an address that was previously spent from)"},
-                            {RPCResult::Type::STR, "desc", /*optional=*/true, "(only when solvable) A descriptor for spending this output"},
+                            {RPCResult::Type::STR, "desc", /*optional=*/true, "(only when solvable, and not for BLSCT outputs) A descriptor for spending this output"},
                             {RPCResult::Type::ARR, "parent_descs", /*optional=*/false, "List of parent descriptors for the scriptPubKey of this coin.", {
                                 {RPCResult::Type::STR, "desc", "The descriptor string."},
                             }},
@@ -802,7 +804,7 @@ RPCHelpMan listunspent()
         bool fValidAddress;
         bool reused = false;
         if (is_blsct) {
-            address = blsct_km ? blsct_km->GetDestination(out.txout) : CTxDestination{};
+            address = blsct_km ? blsct_km->GetOwnOrWatchedDestination(out.txout) : CTxDestination{};
             fValidAddress = IsValidDestination(address);
         } else {
             fValidAddress = ExtractDestination(scriptPubKey, address);
@@ -819,7 +821,15 @@ RPCHelpMan listunspent()
             entry.pushKV("address", EncodeDestination(address));
 
             const auto* address_book_entry = pwallet->FindAddressBookEntry(address);
-            if (address_book_entry) {
+            // The label a destination was imported with stands, as in the
+            // listreceivedby* RPCs, even if the address is the wallet's own.
+            std::optional<std::string> watched_label;
+            if (const auto* dest = std::get_if<blsct::DoublePublicKey>(&address); dest && blsct_km) {
+                watched_label = blsct_km->GetWatchedDestinationLabel(*dest);
+            }
+            if (watched_label) {
+                entry.pushKV("label", *watched_label);
+            } else if (address_book_entry) {
                 entry.pushKV("label", address_book_entry->GetLabel());
             }
 

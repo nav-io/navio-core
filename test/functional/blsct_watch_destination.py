@@ -28,6 +28,8 @@ G1_HEX = (
     "6c55e83ff97a1aeffb3af00adb22c6bb"
 )
 ONE_HEX = "00" * 31 + "01"
+# The order of the BLS12-381 G1 group, which scalars are taken modulo.
+GROUP_ORDER = 0x73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001
 # A point on the BLS12-381 G1 curve (x = 4) outside the prime-order subgroup.
 OFF_SUBGROUP_HEX = "80" + "00" * 46 + "04"
 
@@ -57,6 +59,25 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
     def point(self, scalar_hex):
         return self.nodes[0].deriveblsctonetimekey(scalar_hex, G1_HEX)["nonce"]
 
+    def import_own_address(self, wallet, address, label):
+        """Import one of the wallet's own addresses as a watched destination."""
+        # A sub-address is (a*D, D), with a the view key and D its spend
+        # point, so as a destination its view scalar is a*d, where D = d*G1.
+        # An output created with blinding scalar 1 shows D as its blinding
+        # key, and its spending key is d + H(a*D).
+        a = wallet.getblsctauditkey()[:64]
+        raw = self.funder.createblsctrawtransaction(
+            [], [{"address": address, "amount": 100000000, "blinding_key": ONE_HEX}])
+        signed = self.funder.signblsctrawtransaction(self.funder.fundblsctrawtransaction(raw))
+        # Its ephemeral key, 1*G1, tells it apart from the change.
+        D, = [o["blindingKey"] for o in self.nodes[0].decoderawtransaction(signed)["vout"]
+              if o.get("ephemeralKey") == G1_HEX]
+        key = wallet.deriveblsctspendingkey(ONE_HEX, address)
+        tweak = self.nodes[0].deriveblsctonetimekey(a, D)["tweak"]
+        d = (int(key, 16) - int(tweak, 16)) % GROUP_ORDER
+        v = f"{int(a, 16) * d % GROUP_ORDER:064x}"
+        assert_equal(wallet.importblsctdestination(v, D, label, False)["address"], address)
+
     def watched(self, wallet, address, minconf=0):
         utxos = wallet.listblsctunspent(minconf, 9999999, [], {"include_unsafe": True})
         return [u for u in utxos if u.get("address") == address]
@@ -83,6 +104,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         self.test_persist_and_remove()
         self.test_encrypted_wallet()
         self.test_keyless_wallets()
+        self.test_non_blsct_wallet()
 
     def test_invalid_params(self):
         self.log.info("Invalid parameters are rejected")
@@ -196,6 +218,33 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             assert_equal(wallet.getbalance(), Decimal("1"))
             assert_equal([u["amount"] for u in wallet.listunspent() if u["spendable"]], [Decimal("1")])
 
+        self.log.info("Unspent: destinations are named and filtered by, only own coins are solvable")
+        for wallet, own_address in zip(wallets, own):
+            rows = wallet.listunspent()
+            own_coin, = [u for u in rows if u["spendable"]]
+            assert_equal((own_coin["address"], own_coin["label"], own_coin["solvable"]), (own_address, "shared", True))
+            watched_rows = [u for u in rows if not u["spendable"]]
+            assert not any(u["solvable"] for u in watched_rows)
+            # The script's coin pays no destination.
+            assert_equal(sorted((u["amount"], u.get("address", ""), u.get("label", "")) for u in watched_rows),
+                         [(Decimal("2"), address, "listed"), (Decimal("3"), address, "listed"),
+                          (Decimal("4"), shared, "shared"), (Decimal("6"), "", "")])
+            assert_equal(sorted(u["amount"] for u in wallet.listunspent(1, 9999999, [address])),
+                         [Decimal("2"), Decimal("3")])
+            assert_equal([u["outid"] for u in wallet.listunspent(1, 9999999, [own_address])], [own_coin["outid"]])
+        audit_own, = [u for u in audit.listunspent() if u["spendable"]]
+        assert_equal((audit_own["address"], audit_own["solvable"]), (own[0], True))
+
+        self.log.info("An own address also imported as a destination has the import label")
+        for wallet, own_address in zip(wallets, own):
+            self.import_own_address(wallet, own_address, "imported")
+            own_coin, = [u for u in wallet.listunspent() if u["spendable"]]
+            assert_equal((own_coin["address"], own_coin["label"], own_coin["solvable"]), (own_address, "imported", True))
+            assert_equal(received(wallet, 1, False, True, own_address)[own_address]["label"], "imported")
+            assert_equal(wallet.getreceivedbylabel("imported"), Decimal("1"))
+            assert_equal(wallet.removeblsctdestination(own_address), True)
+            assert_equal([u["label"] for u in wallet.listunspent() if u["spendable"]], ["shared"])
+
         self.log.info("Received by address and by label")
         check_received("5", 1)
         for wallet, own_address in zip(wallets, own):
@@ -238,6 +287,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             wallet.setlabel(address, "renamed")
             assert_equal(received(wallet, 1, False, True)[address]["label"], "listed")
             assert_equal(received(wallet, 1, False, True, address)[address]["label"], "listed")
+            assert_equal({u["label"] for u in wallet.listunspent(1, 9999999, [address])}, {"listed"})
             assert "renamed" not in [row["label"] for row in wallet.listreceivedbylabel(1, False, True)]
             assert_raises_rpc_error(-4, "Label not found", wallet.getreceivedbylabel, "renamed")
 
@@ -256,6 +306,14 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             wallet.removeblsctdestination(address)
             assert address not in received(wallet, 0, False, True)
             assert_raises_rpc_error(-4, "Address not found", wallet.getreceivedbyaddress, address)
+
+        self.log.info("The change of an output-storage wallet's own send is solvable")
+        wallets[1].sendtoblsctaddress(other, Decimal("0.5"))
+        self.sync_mempools()
+        self.mine()
+        change, = [u for u in wallets[1].listunspent() if u["spendable"]]
+        assert change["amount"] < Decimal("0.5")
+        assert_equal(change["solvable"], True)
         for name in ["listing_txs", "listing_outputs", "listing_audit"]:
             self.nodes[1].unloadwallet(name)
 
@@ -485,6 +543,8 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             history = self.read_history(wallet, address)
             assert history["listtransactions"] and history["listsinceblock"]
             assert_equal(sorted(u["amount"] for u in history["listunspent"]), amounts)
+            assert all((u["address"], u["label"], u["solvable"]) == (address, "keyless", False)
+                       for u in history["listunspent"])
             assert history["getreceivedbyaddress"] >= sum(amounts)
             assert_equal(history["getreceivedbylabel"], history["getreceivedbyaddress"])
             assert_equal(history, self.read_history(reference, address))
@@ -557,6 +617,26 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         for name, wallet in wallets.items():
             if not name.startswith("keys"):
                 assert "spending_key" not in wallet.decodeblsctrawtransaction(raw)["outputs"][0]
+
+    def test_non_blsct_wallet(self):
+        self.log.info("A wallet without BLSCT keys watching the placeholder script lists received")
+        self.nodes[1].createwallet(wallet_name="plain", blsct=False, disable_private_keys=True, blank=True)
+        plain = self.nodes[1].get_wallet_rpc("plain")
+        # Every confidential output pays OP_TRUE.
+        desc = self.nodes[1].getdescriptorinfo("raw(51)")["descriptor"]
+        assert_equal(plain.importdescriptors([{"desc": desc, "timestamp": "now"}])[0]["success"], True)
+        # Creating a wallet sets up a BLSCT key manager even here; loading one
+        # that has no BLSCT record does not.
+        self.nodes[1].unloadwallet("plain")
+        self.nodes[1].loadwallet("plain")
+        self.funder.sendtoblsctaddress(self.funder.getnewaddress(label="", address_type="blsct"), 1)
+        self.mine()
+        # The wallet records the transaction, but has no address to list it by.
+        assert plain.listtransactions("*", 100, 0, True)
+        assert_equal(plain.listreceivedbyaddress(1, False, True), [])
+        assert_equal(plain.listreceivedbylabel(1, False, True), [])
+        unspent = plain.listunspent()
+        assert unspent and all("address" not in u for u in unspent)
 
 
 if __name__ == "__main__":

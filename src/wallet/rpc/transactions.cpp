@@ -131,6 +131,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             if (!txout.tokenId.IsNull()) continue;
             CTxDestination address;
             if (txout.HasBLSCTKeys()) {
+                if (!blsct_km) continue;
                 address = blsct_destination(txout);
                 if (address.index() == 0)
                     continue;
