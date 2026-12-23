@@ -43,12 +43,15 @@ This test asserts that:
    recreated by createfromdump.
  - A wallet file with neither keys nor flags is refused rather than turned into
    a new legacy wallet, and gains no keys.
+ - A wallet file with flags but no keys is refused, on either chain, by
+   loadwallet, restorewallet and startup, and gains no keys or flags.
 
 Node 1 runs regtest, which creates the legacy wallets that node 0 then opens.
 """
 
 import contextlib
 import os
+import re
 import subprocess
 
 try:
@@ -57,6 +60,7 @@ except ImportError:
     pass
 
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
+from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 
@@ -128,6 +132,8 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         self.test_legacy_createfromdump()
         self.test_legacy_wallet_unaffected()
         self.test_migratewallet_removed()
+        # Restarts both nodes, unloading the wallets the tests above use.
+        self.test_half_created_wallet_with_flags_refused()
 
     def test_dumpwallet_guard(self, wallet):
         self.log.info("dumpwallet on a BLSCT wallet raises a clear guard error")
@@ -472,8 +478,73 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
                 assert_equal(result.stdout, "")
                 assert_equal(result.returncode, 1)
                 assert not os.path.exists(os.path.join(wallets_dir, name.split("/")[0]))
+
+            # Turning BLSCT off alone selects no type, and the error must not
+            # offer the one this chain refuses.
+            result = self.wallet_tool("-wallet=refused_no_type", "-blsct=0", "create")
+            assert_equal(result.stderr.strip(), "One of -blsct or -descriptors must be set to true (or omitted)")
+            assert_equal(result.stdout, "")
+            assert_equal(result.returncode, 1)
+            assert not os.path.exists(os.path.join(wallets_dir, "refused_no_type"))
         else:
-            self.log.info("Skipping the navio-wallet -legacy refusal: the wallet tool is not compiled")
+            self.log.info("Skipping the navio-wallet create refusals: the wallet tool is not compiled")
+
+    def wallet_records(self, wallet_file):
+        """The records of a closed wallet file, by type."""
+        with contextlib.closing(sqlite3.connect(wallet_file)) as db:
+            # A record key starts with its type, prefixed with its length.
+            return {key[1:1 + key[0]]: value for key, value in db.execute("SELECT key, value FROM main")}
+
+    def keep_records(self, wallet_file, kept):
+        """Delete every record of a closed wallet file but those of the kept types."""
+        with contextlib.closing(sqlite3.connect(wallet_file)) as db, db:
+            for key, in db.execute("SELECT key FROM main").fetchall():
+                if key[1:1 + key[0]] not in kept:
+                    db.execute("DELETE FROM main WHERE key = ?", (key,))
+
+    def test_half_created_wallet_with_flags_refused(self):
+        try:
+            self.skip_if_no_py_sqlite3()
+        except SkipTest as e:
+            self.log.info(f"Skipping the refusal of a wallet with flags but no keys: {e.message}")
+            return
+        self.log.info("A wallet file with flags but no keys is refused, not asserted on")
+        no_keys = "Wallet has no keys, so its creation probably did not complete. "
+        refusal = no_keys + "Restore the wallet from a backup, or create a new one"
+        # What a creation stopped after writing its flags leaves.
+        kept = {b"version", b"minversion", b"flags"}
+
+        # Node 0 requires BLSCT transactions and node 1 does not. Only node 1
+        # creates legacy wallets; avoid_reuse gives one a flag to keep.
+        for node_index, name, options in (
+            (0, "half_descriptor", {}),
+            (1, "half_descriptor", {}),
+            (1, "half_legacy_flags", {"descriptors": False, "avoid_reuse": True}),
+        ):
+            node = self.nodes[node_index]
+            wallets_dir = os.path.join(node.datadir_path, node.chain, "wallets")
+            node.createwallet(wallet_name=name, blsct=False, **options)
+            node.unloadwallet(name)
+            wallet_file = os.path.join(wallets_dir, name, "wallet.dat")
+            self.keep_records(wallet_file, kept)
+            records = self.wallet_records(wallet_file)
+            assert_equal(set(records), kept)
+            assert int.from_bytes(records[b"flags"], "little") != 0
+
+            assert_raises_rpc_error(-4, refusal, node.loadwallet, name)
+            assert name not in node.listwallets()
+            assert_equal(self.wallet_records(wallet_file), records)
+
+            assert_raises_rpc_error(-4, refusal, node.restorewallet, f"{name}_restored/b", wallet_file)
+            assert not os.path.exists(os.path.join(wallets_dir, f"{name}_restored"))
+
+            self.stop_node(node_index)
+            node.assert_start_raises_init_error(
+                extra_args=self.extra_args[node_index] + [f"-wallet={name}"],
+                expected_msg=re.escape(refusal),
+                match=ErrorMatch.PARTIAL_REGEX)
+            assert_equal(self.wallet_records(wallet_file), records)
+            self.start_node(node_index)
 
     def test_half_created_wallet_refused(self):
         try:
@@ -487,9 +558,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         refusal = "Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"
 
         def record_types(wallet_file):
-            with contextlib.closing(sqlite3.connect(wallet_file)) as db:
-                # A record key starts with its type, prefixed with its length.
-                return {key[1:1 + key[0]] for key, in db.execute("SELECT key FROM main")}
+            return set(self.wallet_records(wallet_file))
 
         # An empty table, and one holding only 'version' and 'minversion', as
         # left by a creation stopped before writing its flags.
@@ -497,10 +566,7 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
             node.createwallet(wallet_name=name, blsct=True)
             node.unloadwallet(name)
             wallet_file = os.path.join(wallets_dir, name, "wallet.dat")
-            with contextlib.closing(sqlite3.connect(wallet_file)) as db, db:
-                for key, in db.execute("SELECT key FROM main").fetchall():
-                    if key[1:1 + key[0]] not in kept:
-                        db.execute("DELETE FROM main WHERE key = ?", (key,))
+            self.keep_records(wallet_file, kept)
             assert_equal(record_types(wallet_file), kept)
 
             assert_raises_rpc_error(-4, refusal, node.loadwallet, name)

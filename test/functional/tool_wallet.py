@@ -159,6 +159,9 @@ class ToolWalletTest(BitcoinTestFramework):
         self.assert_raises_tool_error('Error parsing command line arguments: Invalid parameter -foo', '-foo')
         self.assert_raises_tool_error('No method provided. Run `navio-wallet -help` for valid methods.')
         self.assert_raises_tool_error('Wallet name must be provided when creating a new wallet.', 'create')
+        # This chain still creates legacy wallets, so -legacy is offered. The
+        # helper's own -descriptors for 'create' is turned back off here.
+        self.assert_raises_tool_error('One of -legacy, -blsct or -descriptors must be set to true (or omitted)', '-wallet=no_type', '-blsct=0', '-descriptors=0', 'create')
         error = f"SQLiteDatabase: Unable to obtain an exclusive lock on the database, is it being used by another instance of {self.config['environment']['CLIENT_NAME']}?"
         self.assert_raises_tool_error(
             error,
