@@ -401,6 +401,7 @@ BASE_SCRIPTS = [
     'blsct_coinstatsindex_consistency.py',
     'blsct_rawtransaction.py',
     'blsct_cold_signing.py',
+    'blsct_audit_wallet_rpcs.py',
     'blsct_import_scriptpubkeys.py',
     'blsct_subtractfee_comment.py',
     'blsct_uniform_tx_shape.py',

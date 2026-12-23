@@ -377,6 +377,14 @@ static void PollOnce(tui::Dashboard& dash, PollStats& st)
                 st.last_event = strprintf("replied to RFQ %s", uuid.substr(0, 12));
             }
             dash.Log(st.last_event);
+            // A locked wallet and one without a spend key refuse every request
+            // alike and leave them pending, so leave the rest for a later
+            // cycle. Another wallet error has consumed its request, and
+            // stopping on it only delays the rest.
+            if (!err.isNull()) {
+                const int code = err.find_value("code").getInt<int>();
+                if (code == RPC_WALLET_UNLOCK_NEEDED || code == RPC_WALLET_ERROR) break;
+            }
         } catch (const std::exception& e) {
             ++st.errors;
             st.last_event = strprintf("replyquote failed: %s", e.what());

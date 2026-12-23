@@ -780,7 +780,8 @@ RPCHelpMan getblsctseed()
     return RPCHelpMan{
         "getblsctseed",
         "\nDumps the BLSCT wallet seed, which can be used to reconstruct the wallet.\n"
-        "Note: This command is only compatible with BLSCT wallets.\n",
+        "Note: This command is only compatible with BLSCT wallets.\n" +
+            HELP_REQUIRING_PASSPHRASE,
         {},
         RPCResult{
             RPCResult::Type::STR, "seed", "The BLSCT wallet seed"},
@@ -798,6 +799,8 @@ RPCHelpMan getblsctseed()
                 }
                 throw JSONRPCError(RPC_WALLET_BLANK, "Wallet has no BLSCT seed (blank wallet); use setblsctseed to initialize");
             }
+
+            EnsureWalletIsUnlocked(wallet);
 
             auto seed = blsct_km.GetMasterSeedKey();
             auto strSeed = seed.GetScalar().GetString();
