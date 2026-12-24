@@ -32,6 +32,7 @@ add_executable(bench_navio
   blsct.cpp
   blsct_fixed_base_msm.cpp
   blsct_generators.cpp
+  blsct_msm.cpp
   blsct_rp_verify.cpp
   blsct_setmem_verify.cpp
   blsct_tx_deserialize.cpp

@@ -23,6 +23,9 @@ struct LazyPoint;
 
 struct BlstUtil {
     // Multi-scalar multiplication Σ scalars[i] * pts[i] via blst's Pippenger.
+    // Its running time and memory access pattern depend on the scalars, so it
+    // is meant for public inputs (verification); see MSMConstTime for secret
+    // scalars.
     //
     // blst has no built-in threading. `threads` selects the strategy:
     //   1  -> single blst_p1s_mult_pippenger call.
@@ -35,6 +38,20 @@ struct BlstUtil {
     // associative/commutative), which is what consensus needs.
     static BlstG1Point MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0,
                            const blsct::Common::ThreadSpawner& spawn = blsct::Common::SpawnThread);
+
+    // Constant-time multi-scalar multiplication Σ scalars[i] * pts[i], for
+    // secret scalars (provers). Interleaved fixed-window (Straus) evaluation
+    // over full-width signed 5-bit digits: no digit is skipped, table entries
+    // are selected by scanning the whole table under a mask, and the additions
+    // are complete (they handle doubling and the point at infinity without
+    // branching), so the sequence of operations and memory accesses depends
+    // only on n and the thread count. Points at infinity and zero scalars are
+    // handled like any other input. The points are treated as public.
+    //
+    // `threads` (0 -> DefaultThreads()) splits the points into chunks that are
+    // evaluated concurrently and summed. The result equals MSM() exactly.
+    static BlstG1Point MSMConstTime(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0,
+                                    const blsct::Common::ThreadSpawner& spawn = blsct::Common::SpawnThread);
 
     // Process-wide thread count used by MultiplyLazyPoints when `threads`
     // is 0: 1 == single-threaded (the default), 0 == hardware_concurrency().
