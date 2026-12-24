@@ -3,8 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 // Internal: variable-time arithmetic in Jacobian coordinates for the a = 0
-// curves E(Fp) and E'(Fp4), used only on public data (MSM, the _vartime
-// multiplications, subgroup checks, cofactor clearing).
+// curves E(Fp) and E'(Fp4), behind the _vartime functions (MSM, the
+// _vartime multiplications, subgroup checks, cofactor clearing). Its
+// running time and memory accesses depend on the scalars and points, so it
+// must only see public data: secret-scalar multi-exponentiations (a
+// prover's witness and blinders) go through g1_msm_ct in curve.cpp, which
+// LazyPoints::Sum uses for the Bls24 backend.
 //
 // Unlike the complete projective formulas of curve.cpp these formulas have
 // exceptional cases, which are tested for and handled with branches: P + P

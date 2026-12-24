@@ -39,7 +39,14 @@ struct LazyPoints {
         const Elements<typename T::Scalar>& ss
     );
 
+    //! sum [s_i] P_i. May be given secret scalars (a prover's witness and
+    //! blinders): backends with a constant-time MSM use it here (Bls24).
+    //! Blst's MSM (blst_p1s_mult_pippenger) is variable time on both paths.
     Point Sum() const;
+    //! Same sum, for public scalars only (verifiers, Fiat-Shamir challenge
+    //! terms): backends may use a faster variable-time MSM (Bls24 does).
+    //! Identical to Sum() on backends without one (Blst).
+    Point SumVartime() const;
 
     LazyPoints<T> operator+(const LazyPoints<T>& rhs) const;
     LazyPoints<T> operator+(const LazyPoint<T>& rhs) const;

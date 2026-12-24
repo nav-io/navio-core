@@ -75,6 +75,16 @@ typename T::Point LazyPoints<T>::Sum() const {
 template Blst::Point LazyPoints<Blst>::Sum() const;
 
 template <typename T>
+typename T::Point LazyPoints<T>::SumVartime() const {
+    if constexpr (requires { T::Util::template MultiplyLazyPointsVartime<T>(m_points); }) {
+        return T::Util::template MultiplyLazyPointsVartime<T>(m_points);
+    } else {
+        return T::Util::template MultiplyLazyPoints<T>(m_points);
+    }
+}
+template Blst::Point LazyPoints<Blst>::SumVartime() const;
+
+template <typename T>
 LazyPoints<T> LazyPoints<T>::operator+(const LazyPoints<T>& rhs) const {
     Elements<typename T::Point> bases;
     Elements<typename T::Scalar> exps;

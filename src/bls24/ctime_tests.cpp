@@ -148,6 +148,29 @@ void scalar_mul(std::mt19937_64& rng)
     check(Q == g2.mul_vartime(k0) && Q == Qg, "g2 mul");
 }
 
+//! The prover's multi-exponentiations: public generators, secret scalars
+//! (amount bits, blinders). g1_msm_ct must not branch on or index by them.
+void msm(std::mt19937_64& rng)
+{
+    constexpr size_t n = 9;
+    std::vector<G1> ps;
+    std::vector<Fr> ks, ks0;
+    const G1 g1 = G1::generator();
+    for (size_t i = 0; i < n; ++i) {
+        ps.push_back(g1.mul_vartime(rand_field<Fr>(rng)));
+        // amount bits and their complements (0, 1, -1) next to full blinders
+        const Fr k = i % 3 == 0 ? Fr::zero() : i % 3 == 1 ? Fr::one() : rand_field<Fr>(rng);
+        ks.push_back(k);
+        ks0.push_back(k);
+    }
+    ks[n - 1] = -Fr::one();
+    ks0[n - 1] = ks[n - 1];
+    for (auto& k : ks) secret(k);
+    auto R = g1_msm_ct(ps, ks);
+    declassify(R);
+    check(R.has_value() && *R == *g1_msm_vartime(ps, ks0), "g1 msm ct");
+}
+
 void signatures(std::mt19937_64& rng)
 {
     std::array<uint8_t, 32> ikm;
@@ -185,6 +208,7 @@ int run_memcheck()
         tower_ops(rng);
     }
     scalar_mul(rng);
+    msm(rng);
     signatures(rng);
     std::printf("bls24_ctime_tests (%s): %s\n", CT_TOOL, g_failures ? "FAILED" : "ok");
     return g_failures ? 1 : 0;

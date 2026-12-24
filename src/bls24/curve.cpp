@@ -220,7 +220,59 @@ G2 endo_mul_ct(const G2& Q, const Fr& k)
     return R;
 }
 
+//! Overwrites n bytes in a way the compiler cannot drop as a dead store.
+void wipe(void* p, size_t n)
+{
+    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+    while (n--) *v++ = 0;
+}
+
 } // namespace
+
+// ---- multi-scalar multiplication with secret scalars ------------------------------
+
+std::optional<G1> g1_msm_ct(std::span<const G1> points, std::span<const Fr> scalars)
+{
+    if (points.size() != scalars.size()) return std::nullopt;
+    const size_t n = points.size();
+    // Straus over the GLV halves: the same per-point table and joint 2-bit
+    // windows as endo_mul_ct, but the 206 doublings are shared by all terms.
+    // Tables depend only on the (public) points; the splits are secret and
+    // are read only through masked scans of a whole table.
+    std::vector<std::array<G1, 16>> tables(n);
+    std::vector<std::array<uint64_t, 4>> as(n), bs(n);
+    for (size_t t = 0; t < n; ++t) {
+        const G1& P = points[t];
+        G1 m0[4], m1[4];
+        m0[0] = G1::infinity();
+        m0[1] = P;
+        m0[2] = P.dbl();
+        m0[3] = m0[2] + P;
+        for (int i = 0; i < 4; ++i) m1[i] = -g1_endo(m0[i]);
+        for (int j = 0; j < 4; ++j) {
+            for (int i = 0; i < 4; ++i) {
+                tables[t][i + 4 * j] = (i == 0) ? m1[j] : (j == 0) ? m0[i] : m0[i] + m1[j];
+            }
+        }
+        g1_glv_split(scalars[t], as[t], bs[t]);
+    }
+    constexpr int kWindows = 103; // 206 bits
+    G1 R = G1::infinity();
+    for (int w = kWindows - 1; w >= 0; --w) {
+        R = R.dbl().dbl();
+        const unsigned bit = 2 * (unsigned)w; // even: never straddles a limb
+        for (size_t t = 0; t < n; ++t) {
+            const unsigned idx = (unsigned)((as[t][bit / 64] >> (bit % 64)) & 3) |
+                                 ((unsigned)((bs[t][bit / 64] >> (bit % 64)) & 3) << 2);
+            G1 sel = tables[t][0];
+            for (unsigned i = 1; i < 16; ++i) sel.cmov(tables[t][i], detail::value_barrier((uint64_t)(idx ^ i)) == 0);
+            R = R + sel;
+        }
+    }
+    wipe(as.data(), as.size() * sizeof(as[0]));
+    wipe(bs.data(), bs.size() * sizeof(bs[0]));
+    return R;
+}
 
 // ---- traits ---------------------------------------------------------------------
 
@@ -386,7 +438,7 @@ template <class T>
 Point<T> Point<T>::mul_vartime(const Fr& k) const
 {
     // Only valid on the prime-order subgroup, where the endomorphisms act as
-    // the expected scalars; other points take the plain wNAF path.
+    // the expected scalars; for other points use mul_limbs_vartime.
     if constexpr (std::is_same_v<T, G1Traits>) {
         return vt::g1_mul_vartime(*this, k);
     } else {

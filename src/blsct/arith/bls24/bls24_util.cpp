@@ -17,7 +17,9 @@ namespace {
 std::atomic<size_t> g_bls24_default_threads{1};
 } // namespace
 
-Bls24G1Point Bls24Util::MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n, size_t /*threads*/)
+namespace {
+template <typename Msm>
+Bls24G1Point RunMsm(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n, Msm msm)
 {
     if (n == 0) return Bls24G1Point();
     std::vector<bls24::G1> points;
@@ -29,10 +31,21 @@ Bls24G1Point Bls24Util::MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars,
         exps.push_back(scalars[i].m_scalar);
     }
     // equal lengths by construction, so the MSM cannot fail
-    Bls24G1Point ret(*Assert(bls24::g1_msm_vartime(std::span<const bls24::G1>{points.data(), points.size()},
-                                                   std::span<const bls24::Fr>{exps.data(), exps.size()})));
+    Bls24G1Point ret(*Assert(msm(std::span<const bls24::G1>{points.data(), points.size()},
+                                 std::span<const bls24::Fr>{exps.data(), exps.size()})));
     for (auto& e : exps) memory_cleanse(&e, sizeof(e));
     return ret;
+}
+} // namespace
+
+Bls24G1Point Bls24Util::MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n, size_t /*threads*/)
+{
+    return RunMsm(pts, scalars, n, bls24::g1_msm_ct);
+}
+
+Bls24G1Point Bls24Util::MSMVartime(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n)
+{
+    return RunMsm(pts, scalars, n, bls24::g1_msm_vartime);
 }
 
 namespace {

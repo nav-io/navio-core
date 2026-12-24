@@ -162,12 +162,19 @@ void g1_glv_split(const Fr& k, std::array<uint64_t, 4>& a, std::array<uint64_t, 
 //! k = sum_{i<8} d_i |z|^i with 0 <= d_i < |z| < 2^52.
 void g2_gls_digits(const Fr& k, std::array<uint64_t, 8>& d);
 
+// ---- multi-scalar multiplication (secret scalars) -----------------------------
+
+//! sum [k_i] P_i in time independent of the scalars (the points and their
+//! number are public). Straus over the GLV halves of each scalar with the
+//! table and masked lookups of Point::mul, sharing the doublings. Points
+//! must be in the prime-order subgroup (same contract as Point::mul).
+//! std::nullopt if the spans differ in length. Use it whenever a scalar is
+//! secret (witness values, blinders): with it the BP+ prover takes about
+//! 1.4x (1 value) to 1.5x (8 values) the time it does with g1_msm_vartime.
+std::optional<G1> g1_msm_ct(std::span<const G1> points, std::span<const Fr> scalars);
+
 // ---- multi-scalar multiplication (public data) -------------------------------
 
-//! sum [k_i] P_i, Pippenger bucket method (Straus-like for small n).
-//! std::nullopt if the spans differ in length. Points must be in the
-//! prime-order subgroup: for n < 8 each term uses mul_vartime (GLV/GLS),
-//! which is only correct there.
 namespace vt {
 //! [k]P for P in G1 (GLV + Straus), defined in msm.cpp; behind mul_vartime.
 //! The identity for k = 0 or P = O.
@@ -175,6 +182,15 @@ G1 g1_mul_vartime(const G1& P, const Fr& k);
 //! [k]Q for Q in G2 (8-dimensional GLS + Straus).
 G2 g2_mul_vartime(const G2& Q, const Fr& k);
 } // namespace vt
+
+//! sum [k_i] P_i for public scalars. Every term is split with the curve
+//! endomorphism (GLV on G1, GLS on G2), terms with equal scalars are merged,
+//! and the short sub-scalars go to interleaved wNAF (Straus) or signed-window
+//! Pippenger (batch-affine buckets for large inputs), whichever an operation
+//! count predicts to be cheaper. Branches on and indexes by the scalars:
+//! never pass a secret (use g1_msm_ct). std::nullopt if the spans differ in
+//! length. Points must be in the prime-order subgroup, where the
+//! endomorphisms act as the expected scalars.
 std::optional<G1> g1_msm_vartime(std::span<const G1> points, std::span<const Fr> scalars);
 std::optional<G2> g2_msm_vartime(std::span<const G2> points, std::span<const Fr> scalars);
 

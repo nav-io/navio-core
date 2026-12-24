@@ -415,6 +415,16 @@ Point<T> degenerate() { return {T::F::zero(), T::F::zero(), T::F::zero()}; }
 //! additions in place of m multiplications. Repeated scalars are common (the
 //! range-proof Gi terms all carry -z), and unmerged they would also put all
 //! their points in the same bucket of every Pippenger window.
+//! Zeroes a vector's elements so that scalar copies do not outlive the call
+//! (the inputs are public here, but callers may hold them alongside secrets).
+template <class V>
+void wipe_vec(V& v)
+{
+    if (v.empty()) return;
+    volatile uint8_t* p = reinterpret_cast<volatile uint8_t*>(v.data());
+    for (size_t i = 0; i < v.size() * sizeof(v[0]); ++i) p[i] = 0;
+}
+
 template <class F>
 void merge_equal_scalars(const std::vector<Affine<F>>& A, std::span<const Fr> ks,
                          std::vector<Affine<F>>& out_pts, std::vector<Fr>& out_ks)
@@ -447,7 +457,10 @@ void merge_equal_scalars(const std::vector<Affine<F>>& A, std::span<const Fr> ks
         }
         s = e;
     }
-    if (sums.empty()) return;
+    if (sums.empty()) {
+        wipe_vec(can);
+        return;
+    }
     std::vector<Affine<F>> aff(sums.size());
     const auto ok = std::make_unique<bool[]>(sums.size());
     batch_to_affine(sums.data(), sums.size(), aff.data(), ok.get());
@@ -456,6 +469,8 @@ void merge_equal_scalars(const std::vector<Affine<F>>& A, std::span<const Fr> ks
         out_pts.push_back(aff[i]);
         out_ks.push_back(sum_ks[i]);
     }
+    wipe_vec(can);
+    wipe_vec(sum_ks);
 }
 
 } // namespace
@@ -498,7 +513,11 @@ std::optional<G1> g1_msm(std::span<const G1> pts, std::span<const Fr> sc)
     B.reserve(2 * M.size());
     K.reserve(2 * M.size());
     for (size_t j = 0; j < M.size(); ++j) g1_split(M[j], MK[j], B, K);
-    return to_point<G1Traits>(msm_terms(B, K, 206));
+    const G1 r = to_point<G1Traits>(msm_terms(B, K, 206));
+    wipe_vec(ks);
+    wipe_vec(MK);
+    wipe_vec(K);
+    return r;
 }
 
 std::optional<G2> g2_msm(std::span<const G2> pts, std::span<const Fr> sc)
@@ -517,7 +536,11 @@ std::optional<G2> g2_msm(std::span<const G2> pts, std::span<const Fr> sc)
     B.reserve(8 * M.size());
     K.reserve(8 * M.size());
     for (size_t j = 0; j < M.size(); ++j) g2_split(M[j], MK[j], B, K);
-    return to_point<G2Traits>(msm_terms(B, K, 52));
+    const G2 r = to_point<G2Traits>(msm_terms(B, K, 52));
+    wipe_vec(ks);
+    wipe_vec(MK);
+    wipe_vec(K);
+    return r;
 }
 
 } // namespace vt
@@ -666,9 +689,10 @@ G1 g1_mul_heff_half_vartime(const G1& P)
 G1 g1_clear_cofactor(const G1& P)
 {
     // [(1 - z) / 2](2P): the 2-primary part of E(Fp) is exactly E[2], so 2P
-    // has odd order and the complete formulas inside the multiplication
-    // never meet a pair whose difference has order 2 (which they would for
-    // P with a 2-torsion component, starting from the identity).
+    // has odd order. The Jacobian multiplication handles every input, but
+    // P itself may come from the complete projective formulas, which return
+    // the degenerate triple on O + T for T of order 2; doubling first keeps
+    // the result in the odd-order part either way.
     return g1_mul_heff_half_vartime(P.dbl());
 }
 

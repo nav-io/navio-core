@@ -18,13 +18,21 @@ template <typename T>
 struct LazyPoint;
 
 /**
- * Multi-scalar multiplication for the Bls24 backend: src/bls24's
- * variable-time GLV Pippenger (bls24::g1_msm_vartime). Same contract as
+ * Multi-scalar multiplication for the Bls24 backend. Same contract as
  * BlstUtil::MSM; the thread count is accepted for interface parity and
- * ignored (the bls24 MSM is single-threaded).
+ * ignored (the bls24 MSMs are single-threaded).
+ *
+ * MSM is constant time in the scalars (bls24::g1_msm_ct): it is what
+ * LazyPoints::Sum, and so every prover multi-exponentiation over witness
+ * values and blinders, runs on. MSMVartime (bls24::g1_msm_vartime, GLV
+ * Pippenger) is several times faster but branches on and indexes by the
+ * scalars; it backs LazyPoints::SumVartime, which only verifiers and
+ * public-challenge terms call.
  */
 struct Bls24Util {
     static Bls24G1Point MSM(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n, size_t threads = 0);
+    //! MSM for public scalars only.
+    static Bls24G1Point MSMVartime(const Bls24G1Point* pts, const Bls24Scalar* scalars, size_t n);
 
     //! Generators covered by the fixed-base tables: Gi[0..prefix) and
     //! Hi[0..prefix), the same prefix FixedBaseCache uses for Blst.
@@ -52,8 +60,22 @@ struct Bls24Util {
     static void SetDefaultThreads(size_t threads);
     static size_t DefaultThreads();
 
+    //! Constant time in the scalars (LazyPoints::Sum).
     template <typename T>
     static Bls24G1Point MultiplyLazyPoints(const std::vector<LazyPoint<T>>& points)
+    {
+        return MultiplyLazyPointsWith<T>(points, /*vartime=*/false);
+    }
+    //! Public scalars only (LazyPoints::SumVartime).
+    template <typename T>
+    static Bls24G1Point MultiplyLazyPointsVartime(const std::vector<LazyPoint<T>>& points)
+    {
+        return MultiplyLazyPointsWith<T>(points, /*vartime=*/true);
+    }
+
+private:
+    template <typename T>
+    static Bls24G1Point MultiplyLazyPointsWith(const std::vector<LazyPoint<T>>& points, bool vartime)
     {
         std::vector<Bls24G1Point> bases;
         std::vector<Bls24Scalar> exps;
@@ -63,7 +85,9 @@ struct Bls24Util {
             bases.push_back(point.m_base);
             exps.push_back(point.m_exp);
         }
-        return MSM(bases.data(), exps.data(), bases.size(), 0);
+        // exps wipe themselves (~Bls24Scalar)
+        return vartime ? MSMVartime(bases.data(), exps.data(), bases.size())
+                       : MSM(bases.data(), exps.data(), bases.size(), 0);
     }
 };
 

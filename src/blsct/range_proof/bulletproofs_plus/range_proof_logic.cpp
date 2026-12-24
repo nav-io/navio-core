@@ -96,7 +96,8 @@ typename T::Point RangeProofLogic<T>::Compute_A_hat(
     lp.Add(g, g_exp);
     lp.Add(Vs, v_exp);
 
-    return lp.Sum();
+    // Every exponent is a Fiat-Shamir challenge or derived from one.
+    return lp.SumVartime();
 }
 
 template <typename T>
@@ -565,7 +566,7 @@ bool RangeProofLogic<T>::VerifyProofs(
             lp.Add(LazyPoint<T>(pt.proof.Vs[i] - (gens.G * pt.proof.min_value), vs_exp[i]));
         }
 
-        Point total = lp.Sum();
+        Point total = lp.SumVartime(); // verifier: public scalars only
         if (used_fixed_base) total = total + fixed_base_sum;
         if (!total.IsZero()) {
             abort_flag.store(true); // Signal abort if verification fails

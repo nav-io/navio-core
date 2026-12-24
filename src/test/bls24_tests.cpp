@@ -701,6 +701,33 @@ BOOST_AUTO_TEST_CASE(asm_matches_portable)
     }
 }
 
+BOOST_AUTO_TEST_CASE(msm_ct_matches_vartime)
+{
+    const G1 g1 = G1::generator();
+    BOOST_CHECK(!g1_msm_ct(std::vector<G1>{g1}, std::vector<Fr>{}).has_value());
+    BOOST_CHECK(g1_msm_ct({}, {})->is_infinity());
+    // Edge scalars and points: 0, 1, -1, the identity, P and -P together.
+    const Fr m1 = -Fr::one();
+    const G1 p = g1.mul(rand_fr());
+    {
+        std::vector<G1> ps{p, p, -p, G1::infinity(), g1, p};
+        std::vector<Fr> ks{Fr::zero(), Fr::one(), Fr::one(), rand_fr(), m1, m1};
+        G1 want = G1::infinity();
+        for (size_t i = 0; i < ps.size(); ++i) want += ps[i].mul_generic(ks[i]);
+        BOOST_CHECK(*g1_msm_ct(ps, ks) == want);
+        BOOST_CHECK(*g1_msm_ct(ps, ks) == *g1_msm_vartime(ps, ks));
+    }
+    for (size_t n : {1, 2, 7, 33, 129}) {
+        std::vector<G1> ps;
+        std::vector<Fr> ks;
+        for (size_t i = 0; i < n; ++i) {
+            ps.push_back(g1.mul(rand_fr()));
+            ks.push_back(rand_fr());
+        }
+        BOOST_CHECK(*g1_msm_ct(ps, ks) == *g1_msm_vartime(ps, ks));
+    }
+}
+
 BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
 {
     // Variable-time inversion against Fermat.
