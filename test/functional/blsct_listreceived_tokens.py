@@ -25,6 +25,9 @@ class BlsctListReceivedTokensTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.chain = 'blsctregtest'
         self.setup_clean_chain = True
+        # Keep the receiver wallets from serving their NAV coins as cover
+        # candidates during slow runs, which would add a second receipt.
+        self.extra_args = [["-servecandidates=0"]] * self.num_nodes
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
