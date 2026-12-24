@@ -128,6 +128,11 @@ Details are in the sections below.
   budgets; `navio-wallet -mnemonicpassphrase` is renamed to
   `-seedphraseextension` and the negated forms are refused.
 - **Wallets with an external signer** can no longer be loaded.
+- **Legacy wallet creation** is refused on BLSCT chains (mainnet, testnet,
+  signet and blsctregtest): `createwallet` with `blsct=false` and
+  `descriptors=false`, and `navio-wallet create -legacy`, now return an error;
+  `loadwallet` and `restorewallet` refuse empty wallet files with neither keys
+  nor wallet flags (#825).
 - **libblsct C API:** `build_range_proof`, `sign_message` and `verify_msg_sig`
   take an explicit `msg_len` argument. Every libblsct consumer and binding must
   be updated and rebuilt.
@@ -252,6 +257,10 @@ P2P and network changes
   a failed one, capped at a maximum delay, and the node logs when an active
   onion service is lost. A Tor control reply of more than 1000 lines now
   closes the connection, bounding its memory use (#793).
+- Tor control now validates `ADD_ONION` replies (both the service ID and the
+  private key format) and cached onion private keys before adopting, caching
+  or sending them. A hand-edited cached onion key file with a trailing
+  newline or whitespace is now refused (#832).
 - Testnet no longer has any fixed seeds. The built-in testnet list was
   Bitcoin's testnet3 node list, so a testnet node with no known peers dialed
   Bitcoin testnet3 nodes on port 18333, none of which can serve Navio blocks.
@@ -699,6 +708,23 @@ BLSCT wallet
   out.
 - A merged send is now found by the inputs the block transaction spends, so it
   confirms even when another wallet transaction carries the same output (#638).
+- When building a BLSCT transaction, the wallet now leaves out coins that a
+  mempool transaction already spends, even if it has not processed that
+  transaction yet (an aggregate that used a coin the wallet had served as a
+  cover candidate, say). Before, the send failed with
+  `Transaction broadcast failed: insufficient fee, rejecting replacement`, or,
+  when it paid a higher fee rate, could replace the other transaction. This
+  covers the send, token, NFT, mint, stake and unstake RPCs, `aggregatesend`
+  and `consolidate`.
+
+  When the other coins cannot fund the call, it fails as it would for lack of
+  funds (or of staked coins, or of the minimum stake), and `consolidate`
+  returns fewer ids, possibly none. A stake operation that succeeds without a
+  staked commitment left out this way writes a line to the wallet log.
+
+  A conflict is still possible with a transaction accepted while the send is
+  on its way out, or already mined in a block the wallet has not processed
+  (#838).
 
 ### Conflicts and output storage
 
@@ -759,6 +785,14 @@ BLSCT wallet
   now logged with the txid instead of reporting the already broadcast
   transaction as failed, and every output is still mirrored (#634, #675, #750,
   #760).
+- In an output-storage wallet (`storage_output=true`), `-walletnotify`
+  replaces `%s`, in the notification for a stored output, with the txid of the
+  transaction carrying it, or with the full output id if that is unknown. It
+  used to pass a shortened `COutPoint(...)`, whose parentheses made a command
+  with an unquoted `%s` a shell syntax error. When the staker merges a send of
+  the wallet with others, the notification for its change carries the txid of
+  the block transaction, which `gettransaction` refuses unless that
+  transaction also pays the wallet (#833).
 
 ### Tokens, NFTs and swaps
 
@@ -783,6 +817,19 @@ BLSCT wallet
   the NAV inputs of the wallet's swap half exactly cover what it pays in NAV,
   fee included, leaving zero NAV change. Such a half now pays the with-change
   fee, overpaying by one change output's weight.
+- The maker of a swap quote pays the fee of the whole swap, with room for only
+  a few coins on the taker's side. `acceptquotewallet` used to build a swap
+  that paid with more coins anyway, and the network refused it with
+  `blsct-fee-below-min`. It now refuses before sending anything, and says what
+  to do. If your coins are too many, combine them first and accept the same
+  quote again while it has not expired (see `order_expiry` in `listquotes`):
+  - For NAV, use `consolidate`. It costs a fee paid from the same coins, so a
+    payment of nearly your whole balance may no longer be possible afterwards.
+  - For a token, send at least the amount the swap pays to your own address,
+    in one `sendtokentoblsctaddress`. A smaller send may spend only one coin
+    and combine nothing. The send needs NAV for its fee.
+
+  If the quote itself pays too little fee, choose another one (#848).
 
 ### Keys, seeds and wallet creation
 
@@ -833,6 +880,9 @@ BLSCT wallet
   watch-only, now fails with an error instead of aborting the node. Such a
   wallet is left behind when its creation does not complete; restore it from
   its mnemonic or seed, or from a backup.
+- A BLSCT wallet without a view key (created blank, or with private keys
+  disabled) watching a destination added with `importblsctdestination` could
+  stop the node, and several of its read RPCs failed. Both are fixed (#828).
 - Outputs past the recovery search bound (the 17th output of a transaction
   onward, or after 32 builds on the same inputs) now get random blinding keys
   and the wallet logs it, instead of silently deriving keys nothing can
@@ -892,6 +942,21 @@ Wallet
 - `sendall` with an explicit input the wallet does not hold now fails with
   "Input not found" instead of crashing the node (non-BLSCT chains only; on
   BLSCT networks `sendall` is refused) (#655).
+- New legacy wallets can no longer be created on chains that require BLSCT
+  transactions (mainnet, testnet, signet and blsctregtest). A new transparent
+  wallet is of no use there, because those chains reject transparent
+  transactions other than a coinbase. `createwallet` with `blsct=false` and
+  `descriptors=false`, and `navio-wallet create -legacy`, now return an error
+  and leave no files behind. Omit `blsct=false` or `-legacy` to create a BLSCT
+  wallet instead. Existing legacy wallets can still be loaded, backed up and
+  restored, and `navio-wallet createfromdump` still recreates one from a dump.
+  `regtest` is unaffected (#825).
+- On the same chains, a wallet file with neither keys nor wallet flags, which
+  an interrupted wallet creation can leave behind, is now refused by
+  `loadwallet` and `restorewallet`. It used to be silently turned into a new
+  legacy wallet. If such a file is one of the node's startup wallets, the node
+  does not start: remove or replace the file, or drop its `wallet=` setting.
+  Restore the wallet from its mnemonic or seed, or from a backup (#825).
 
 Updated RPCs
 ------------
@@ -978,6 +1043,13 @@ confidential transaction through `sendtoblsctaddress`.
   one created with private keys disabled and no audit key) now fails with
   `RPC_WALLET_BLANK` (-37) and a message naming the cause, as `getblsctseed`
   does. It used to fail with a generic error (-1) carrying an internal message.
+- On an audit-key (watch-only) BLSCT wallet, `decodeblsctrawtransaction` now
+  decodes a transaction paying that wallet, leaving `spending_key` out of its
+  outputs. It used to fail with a generic error (-1) carrying an internal
+  message. On such a wallet, `createblsctbalanceproof` and
+  `deriveblsctspendingkey` now fail with `RPC_WALLET_ERROR` (-4) and a message
+  saying it has no private spend key, instead of that same generic error
+  (#834).
 - `keypoolrefill` on a BLSCT wallet with `blsct=true` (the default) now checks
   the BLSCT subaddress pool it refilled rather than the transparent key pool,
   which a new BLSCT wallet does not have. A size above 0 no longer fails with
@@ -1035,6 +1107,14 @@ confidential transaction through `sendtoblsctaddress`.
   mix in the output ids of such outputs. A new `outputs` array lists the output
   ids received with the address. The two arrays may repeat entries and are not
   aligned with each other (#818).
+- `getreceivedbyaddress`, `getreceivedbylabel`, `listreceivedbyaddress` and
+  `listreceivedbylabel` now report NAV only. They counted received token and
+  NFT outputs as NAV, so receiving 7 units of a token was reported as
+  7.00000000 NAV. Token and NFT outputs no longer count towards amounts or
+  confirmations, and `listreceivedbyaddress` no longer lists them under
+  `txids` or `outputs`. An address or label that received only tokens or NFTs
+  no longer gets a row from `listreceivedbyaddress` or `listreceivedbylabel`
+  unless `include_empty` is set (#837).
 - `gettransaction` accepts the `txid` of such an entry as well as its `outid`.
   Looked up by `txid`, it reports what that transaction paid to this wallet:
   - It leaves out outputs the listings do not show as received, such as the
@@ -1043,8 +1123,12 @@ confidential transaction through `sendtoblsctaddress`.
     transaction id", as before.
 
   Its top-level `txid` is the transaction the matched outputs share, also when
-  looked up by `outid`. It falls back to the hash it was given only when their
-  rows record none (#818).
+  looked up by `outid`. It falls back to the hash it was given when their rows
+  record none, or when it would otherwise answer with a top-level `txid` that
+  `gettransaction` refuses when asked for it (such as the block transaction
+  holding the change of a send the staker merged into it) (#818, #833).
+- `gettransaction` with a `txid` of all zeros is an unknown transaction id. It
+  used to match the outputs that record no transaction (#833).
 - `simulaterawtransaction` now reports the correct `balance_change` for BLSCT
   transactions. It read each output's visible value, which is zero for a
   confidential output, so a wallet receiving a BLSCT payment saw no change and
@@ -1239,6 +1323,13 @@ New RPCs
   `txid`, `vout`, `blockhash`, `height` and `confirmations` of a confirmed
   output, whether a block in the active chain has spent it, and if so a
   `spentby` object with the spending `txid`, `vin`, `blockhash` and `height`.
+- `getstakinginfo` reports the state of proof of stake on confidential
+  (BLSCT) networks, and needs no wallet: whether the next block must be proof
+  of stake, the number of staked commitments, the target and difficulty of the
+  next proof-of-stake block, the minimum stake, and the targeted and measured
+  block spacing. Staked amounts are confidential, so it cannot report the
+  total amount staked, and the number of commitments is not a measure of
+  staking weight (#827).
 
 Removed RPCs
 ------------
@@ -1518,6 +1609,8 @@ Tests and other
   `debug.log` (#778, #817).
 - Output ids are now computed once per transaction and reused on the block,
   mempool and wallet paths (#484, #538).
+- `blsctregtest` accepts `-blsctlastpowheight=<n>` to move the last
+  proof-of-work height (#827).
 
 Credits
 =======
