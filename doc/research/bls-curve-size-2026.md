@@ -1,8 +1,10 @@
 # BLSCT curve size after the December 2026 ECC disclosures
 
 Status: research and proposal. **No consensus change in this document or the
-PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
-2026-12-08 (round 2: the curves with at least 128 bits under ∛n).
+PR that adds it.** Measurements were taken on 2026-12-07 (round 1),
+2026-12-08 (round 2: the curves with at least 128 bits under ∛n),
+2026-12-17 (round 3: quiet-host rerun) and 2026-12-22 (round 4: the in-tree
+BLS24-509 backend against blst).
 
 ## Summary
 
@@ -33,12 +35,14 @@ PR that adds it.** Measurements were taken on 2026-12-07 (round 1) and
   BLS48-575.
 - **Preferred contingency: BLS24-509.** r = 409 bits (136 under ∛n), a
   target group designed for the 192-bit level, and the lowest G1 cost of
-  the four: **about 2.25x** on the multi-scalar multiplications that
-  dominate range-proof and PoPS verification (quiet-host rerun, the same on
-  arm64 and x86-64; the in-tree backend measures 2.0–2.25x on range-proof
-  verification). Its costs are in G2 and the pairing (**about 4.1–4.4x**
-  projected, 4.7–5.9x measured on the in-tree backend)
-  and in G2 size (256 bytes). A block carries two aggregate signatures (the
+  the four: **about 2.25x** on G1 multi-scalar multiplications (quiet-host
+  rerun, the same on arm64 and x86-64). The in-tree backend (round 4)
+  measures **1.9–2.25x** on range-proof verification, which dominates
+  block validation, and 3.4–3.7x on PoPS set-membership verification,
+  which has no fixed-base tables yet. Its costs are in G2 and the pairing:
+  signature verification was projected at about 4.1–4.4x and measures
+  **4.7–5.9x** on the in-tree backend, the pairing alone 5.4–6.9x and G2
+  scalar multiplication (signing) 6.2–8.8x; and in G2 size (256 bytes). A block carries two aggregate signatures (the
   coinbase's and the merged user transaction's), so that is about +320
   bytes and two signature checks per block. BLSCT transactions get **about
   43% larger**.
@@ -275,9 +279,8 @@ Method changes from round 1:
   large: RELIC's BLS24-509 pairing measured 5.6, 22.2 and 10.0 ms in the
   three runs, and BLS12-381 on the 576-bit mcl build is up to 1.85x slower
   than on the 384-bit build (`fr_mul`), which is noise, not build cost.
-  The ordering of the curves is stable across runs; the individual ratios
-  are only indicative and need a rerun on a quiet host before a
-  decision rests on them.
+  The individual ratios are only indicative and need a rerun on a quiet
+  host before a decision rests on them.
 
 mcl, 576-bit build:
 
@@ -544,9 +547,11 @@ alike.
 3. **Keep BLS24-509 as a staged contingency.** Build a blst-style
    BLS24-509 backend behind the same templates, cross-checked against
    RELIC on random vectors, and run the full BLSCT test suite on it. This
-   PR's tool and numbers are the first step. Budget for G1 verification
-   costs about 2.0–2.25x higher, signature verification about 4.7–5.9x
-   (round 4, measured on the in-tree backend), and
+   PR's tool and numbers are the first step. Budget for range-proof
+   verification about 1.9–2.25x higher, PoPS set-membership verification
+   about 3.4–3.7x until its generators get fixed-base tables, signature
+   verification about 4.7–5.9x (round 4, measured on the in-tree backend),
+   and
    transactions about 43% larger. BN462 is the fallback if a BLS24
    backend proves too costly to build; BLS12-575 and BLS48-575 are not
    recommended.
@@ -610,13 +615,21 @@ own. They raise the readiness level (below).
 - `src/bls24` has had an external audit. Internal review and agreement
   with RELIC and an independent Python reference are necessary but not
   sufficient.
+- The BLS24-509 prover is constant time in its secrets. Its
+  multi-scalar multiplications over witness values and blinders
+  (`LazyPoints::Sum`) use `bls24::g1_msm_ct`, and the variable-time MSM
+  serves only verifiers (`LazyPoints::SumVartime`); the constant-time
+  harness (`bls24_ctime_tests` under valgrind, run in CI) covers
+  `g1_msm_ct`. The rest of the prover (amount bit decomposition,
+  Fiat-Shamir retries, the set-membership prover's index handling) has not
+  had a constant-time review and needs one.
 - The full BLSCT unit and functional suite passes with the BLS24-509
   backend selected.
 - Wallets can derive BLS24-509 keys from the existing seed, so users do
   not need a new backup.
 - Benchmarks on a quiet x86-64 host confirm the block-validation budget
-  (G1 about 2.0–2.25x, signatures about 4.7–5.9x, per round 4's
-  measurements of the in-tree backend)
+  (range proofs about 1.9–2.25x, PoPS about 3.4–3.7x, signatures about
+  4.7–5.9x, per round 4's measurements of the in-tree backend)
   at the current block weight limit.
 
 ## Sources
