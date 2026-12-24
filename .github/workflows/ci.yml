@@ -605,8 +605,8 @@ jobs:
           # 32-bit ARM hard-float cross via depends (arm-linux-gnueabihf).
           # Runner: ubuntu-24.04-arm (aarch64 host). No CMAKE_CROSSCOMPILING_EMULATOR:
           # armhf binaries run natively on most hosts, and under qemu-user binfmt
-          # emulation on hosts that cannot exec them (apparently cores without
-          # AArch32 at EL0; see "Ensure the host can execute armhf binaries").
+          # emulation on hosts that cannot exec them (cores without a 32-bit
+          # mode; see "Ensure the host can execute armhf binaries").
           # -DREDUCE_EXPORTS=ON mirrors --enable-reduce-exports from BITCOIN_CONFIG.
           # -DAPPEND_CXXFLAGS=-Wno-psabi mirrors CXXFLAGS=-Wno-psabi, silencing
           # ABI-change notes for parameter passing that changed in GCC 7.1.
@@ -935,8 +935,9 @@ jobs:
 
       - name: Ensure the host can execute armhf binaries
         # On some ubuntu-24.04-arm hosts every armhf exec fails with ENOEXEC
-        # ("Exec format error"), apparently because their cores lack AArch32 at
-        # EL0; the CPU implementer/part logged below is what would confirm it.
+        # ("Exec format error"): the pool includes Neoverse V3 machines (CPU
+        # part 0xd84), which have no 32-bit mode. The fallback below logs the
+        # CPU implementer/part.
         # Probe with the armhf dynamic loader libc6:armhf installs; if it cannot
         # run, register qemu-user-static's arm binfmt handler so the smoke and
         # unit test steps run the same binaries under emulation. Debian/Ubuntu
