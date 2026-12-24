@@ -13,6 +13,7 @@
 #include <blockfilter.h>
 #include <blsct/tokens/predicate_exec.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <common/settings.h>
@@ -483,6 +484,23 @@ std::shared_ptr<CWallet> LoadWallet(WalletContext& context, const std::string& n
     return LoadWalletInternal(context, name, load_on_start, options, status, error, warnings);
 }
 
+//! Whether these flags make a legacy wallet on a chain that requires BLSCT
+//! transactions, which takes no new one.
+static bool IsRefusedNewLegacyWallet(uint64_t wallet_flags)
+{
+    const bool legacy = !(wallet_flags & (WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_BLSCT));
+    return legacy && Params().GetConsensus().fBLSCT;
+}
+
+bool CheckNewWalletType(uint64_t wallet_creation_flags, bilingual_str& error)
+{
+    if (IsRefusedNewLegacyWallet(wallet_creation_flags)) {
+        error = Untranslated("Legacy wallets are not supported on this chain. Create a BLSCT wallet instead, by omitting blsct=false (createwallet) or -legacy (navio-wallet).");
+        return false;
+    }
+    return true;
+}
+
 std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string& name, const std::vector<unsigned char>& seed, const blsct::SeedType& type, std::optional<bool> load_on_start, DatabaseOptions& options, DatabaseStatus& status, bilingual_str& error, std::vector<bilingual_str>& warnings, const std::string& seedphrase_extension, const std::optional<int64_t>& creation_time)
 {
     uint64_t wallet_creation_flags = options.create_flags;
@@ -492,6 +510,11 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
     // refused on every later load, so do not create one.
     if (wallet_creation_flags & WALLET_FLAG_EXTERNAL_SIGNER) {
         error = Untranslated("Cannot create a wallet that uses an external signer, which this build no longer supports");
+        status = DatabaseStatus::FAILED_CREATE;
+        return nullptr;
+    }
+
+    if (!CheckNewWalletType(wallet_creation_flags, error)) {
         status = DatabaseStatus::FAILED_CREATE;
         return nullptr;
     }
@@ -4445,6 +4468,14 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET);
     if (fFirstRun) {
+        // CreateWallet has already refused a new legacy wallet on such a chain,
+        // so one that gets here is a file with neither keys nor flags, left by
+        // a creation that did not complete. Refuse before any key or flag is written.
+        if (IsRefusedNewLegacyWallet(walletInstance->m_wallet_flags | wallet_creation_flags)) {
+            error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"), walletFile);
+            return nullptr;
+        }
+
         // ensure this wallet.dat can only be opened by clients supporting HD with chain split and expects no default key
         walletInstance->SetMinVersion(FEATURE_LATEST);
 
