@@ -668,12 +668,19 @@ BOOST_AUTO_TEST_CASE(lazy_reduction_edges)
     BOOST_CHECK(Fp::one().half().dbl() == Fp::one());
 }
 
-BOOST_AUTO_TEST_CASE(asm_matches_portable)
+//! Skips asm_matches_portable, visibly, where it would compare the portable
+//! code with itself (no assembly in this build, or a CPU without ADX/BMI2).
+static boost::test_tools::assertion_result FpAsmEnabled(boost::unit_test::test_unit_id)
 {
-    // The assembly base-field routines (when this build and CPU use them)
-    // against the C++ ones: random values, 0, 1, p - 1 and wide values at
-    // the top of the redc domain [0, p R).
-    BOOST_TEST_MESSAGE("Fp assembly enabled: " << Fp::asm_enabled());
+    boost::test_tools::assertion_result r(Fp::asm_enabled());
+    r.message() << "Fp assembly not in use on this build/CPU";
+    return r;
+}
+
+BOOST_AUTO_TEST_CASE(asm_matches_portable, *boost::unit_test::precondition(FpAsmEnabled))
+{
+    // The assembly base-field routines against the C++ ones: random values,
+    // 0, 1, p - 1 and wide values at the top of the redc domain [0, p R).
     using W = detail::WideDefault;
     const Fp m1 = -Fp::one();
     std::vector<Fp> vals{Fp::zero(), Fp::one(), m1, m1 - Fp::one(), Fp::from_u64(2)};
