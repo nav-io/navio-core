@@ -246,9 +246,6 @@ void CheckLogWarnThenDebug(std::string_view message)
 BOOST_FIXTURE_TEST_CASE(logging_LogWarnThenDebug, LogSetup)
 {
     ResetLogger();
-    // Unlike upstream's, navio's LogSetup does not clear the categories that
-    // -debug enables, so disable NET: only the first call may log.
-    LogInstance().DisableCategory(BCLog::NET);
     CheckLogWarnThenDebug("first");
     CheckLogWarnThenDebug("suppressed");
     LogInstance().EnableCategory(BCLog::NET);

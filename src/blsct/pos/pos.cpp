@@ -5,6 +5,7 @@
 #include <blsct/pos/pos.h>
 #include <sync.h>
 
+#include <algorithm>
 #include <array>
 #include <mutex>
 #include <primitives/block.h>
@@ -16,6 +17,26 @@ const CBlockIndex* GetLastBlockIndex(const CBlockIndex* pindex, bool fProofOfSta
     while (pindex && pindex->pprev && (pindex->IsProofOfStake() != fProofOfStake))
         pindex = pindex->pprev;
     return pindex;
+}
+
+std::optional<PosSpacing> GetAveragePosSpacing(const CBlockIndex* tip, int window)
+{
+    const CBlockIndex* newest{nullptr};
+    const CBlockIndex* oldest{nullptr};
+    int gaps{0};
+    for (const CBlockIndex* index{tip}; index && gaps < window; index = index->pprev) {
+        if (!index->IsProofOfStake()) continue;
+        if (newest) {
+            ++gaps;
+        } else {
+            newest = index;
+        }
+        oldest = index;
+    }
+    if (gaps == 0) return std::nullopt;
+    // A block may be older than its parent, so the span can be negative.
+    const int64_t span{std::max<int64_t>(0, newest->GetBlockTime() - oldest->GetBlockTime())};
+    return PosSpacing{static_cast<double>(span) / gaps, gaps};
 }
 
 unsigned int GetNextTargetRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock, const Consensus::Params& params)
