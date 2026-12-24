@@ -629,16 +629,16 @@ various components is a goal, with any necessary locking done by the components
 
 ## Threads
 
-- Main thread (`naviod`) : Started from `main()` in `naviod.cpp`. Responsible
-  for starting up and shutting down the application.
+- Main thread (`naviod`) : Started from `main()` in `src/naviod.cpp`.
+  Responsible for starting up and shutting down the application.
 
-- [Init load (`b-initload`)](https://doxygen.bitcoincore.org/namespacenode.html#ab4305679079866f0f420f7dbf278381d)
-  : Performs various loading tasks that are part of init but shouldn't block the
-  node from being started: external block import, reindex, reindex-chainstate,
-  main chain activation, spawn indexes background sync threads and mempool load.
+- Init load in `src/init.cpp` (`b-initload`) : Performs various loading tasks
+  that are part of init but shouldn't block the node from being started:
+  external block import, reindex, reindex-chainstate, main chain activation,
+  spawn indexes background sync threads and mempool load.
 
-- [CCheckQueue::Loop (`b-scriptch.x`)](https://doxygen.bitcoincore.org/class_c_check_queue.html#a6e7fa51d3a25e7cb65446d4b50e6a987)
-  : Parallel script validation threads for transactions in blocks.
+- `CCheckQueue::Loop` in `src/checkqueue.h` (`b-scriptch.x`) : Parallel script
+  validation threads for transactions in blocks.
 
 - `ThreadHTTP` in `src/httpserver.cpp` (`b-http`) : Libevent thread to listen
   for RPC and REST connections.
@@ -646,38 +646,66 @@ various components is a goal, with any necessary locking done by the components
 - HTTP worker threads (`b-http_pool_N`) : Threads to service RPC and REST
   requests, running `ThreadPool::WorkerThread` in `src/util/threadpool.h`.
 
-- [Indexer threads (`b-txindex`, etc)](https://doxygen.bitcoincore.org/class_base_index.html#a96a7407421fbf877509248bbe64f8d87)
-  : One thread per indexer.
+- Indexer threads (`b-txindex`, etc.) : One thread per indexer, running
+  `BaseIndex::ThreadSync` in `src/index/base.cpp`.
 
-- [SchedulerThread (`b-scheduler`)](https://doxygen.bitcoincore.org/class_c_scheduler.html#a14d2800815da93577858ea078aed1fba)
-  : Does asynchronous background tasks like dumping wallet contents, dumping
-  addrman and running asynchronous validationinterface callbacks.
+- `CScheduler::serviceQueue` in `src/scheduler.cpp` (`b-scheduler`) : Does
+  asynchronous background tasks like dumping wallet contents, dumping addrman
+  and running asynchronous validationinterface callbacks.
 
 - `TorController::ThreadControl` in `src/torcontrol.cpp` (`b-torcontrol`) :
   Thread for tor connections.
 
+- BLSCT async verification threads (`blsct::AsyncVerifyExecutor::WorkerLoop` in
+  `src/blsct/pos/pos_async_verifier.cpp`):
+  - `GetPosAsyncVerifier` (`b-pos-verify`) : Persistent worker executing
+    asynchronous Proof-of-Stake set-membership verification dispatched from
+    `ConnectBlock`.
+
+  - `GetAggSigAsyncVerifier` (`b-aggsig-verify`) : Persistent worker executing
+    asynchronous BLSCT aggregate transaction signature verification dispatched
+    from `ConnectBlock`.
+
+- P2P messaging and transaction aggregation threads:
+  - `p2pmsg::WorkerPool::WorkerLoop` in `src/p2pmsg/worker_pool.cpp`
+    (`b-p2pmsgwrk.N`) : Worker pool threads handling asynchronous encrypted p2p
+    messaging jobs (size configured with `-onionworkers`).
+
+  - `p2pmsg::ArchiveScanner::ThreadLoop` in `src/p2pmsg/archive.cpp`
+    (`b-p2pmsgscan`) : Scans the on-disk envelope archive for matching messages
+    when `-p2pmsgarchive` is enabled.
+
+  - `aggregation::CandidatePuller` in `src/aggregation/pull.cpp` (`b-candpull`)
+    : Periodically broadcasts candidate pull requests (including PoW grinding)
+    to replenish the transaction aggregation candidate pool.
+
+  - `aggregation::CandidateServer` in `src/aggregation/pull.cpp`
+    (`b-candserve`) : Periodically answers queued candidate pull requests with
+    1:1-encrypted fee-0 cover candidates (including PoW grinding) when
+    `-servecandidates` is enabled.
+
 - Net threads:
-  - [ThreadMessageHandler (`b-msghand`)](https://doxygen.bitcoincore.org/class_c_connman.html#aacdbb7148575a31bb33bc345e2bf22a9)
-    : Application level message handling (sending and receiving). Almost all
+  - `CConnman::ThreadMessageHandler` in `src/net.cpp` (`b-msghand`) :
+    Application level message handling (sending and receiving). Almost all
     net_processing and validation logic runs on this thread.
 
-  - [ThreadDNSAddressSeed (`b-dnsseed`)](https://doxygen.bitcoincore.org/class_c_connman.html#aa7c6970ed98a4a7bafbc071d24897d13)
-    : Loads addresses of peers from the DNS.
+  - `CConnman::ThreadDNSAddressSeed` in `src/net.cpp` (`b-dnsseed`) : Loads
+    addresses of peers from the DNS.
 
-  - ThreadMapPort (`b-mapport`) : Universal plug-and-play startup/shutdown.
+  - `ThreadMapPort` in `src/mapport.cpp` (`b-mapport`) : Port mapping via PCP
+    with a NAT-PMP fallback (`-natpmp`).
 
-  - [ThreadSocketHandler (`b-net`)](https://doxygen.bitcoincore.org/class_c_connman.html#a765597cbfe99c083d8fa3d61bb464e34)
-    : Sends/Receives data from peers.
+  - `CConnman::ThreadSocketHandler` in `src/net.cpp` (`b-net`) : Sends/Receives
+    data from peers.
 
-  - [ThreadOpenAddedConnections (`b-addcon`)](https://doxygen.bitcoincore.org/class_c_connman.html#a0b787caf95e52a346a2b31a580d60a62)
-    : Opens network connections to added nodes.
+  - `CConnman::ThreadOpenAddedConnections` in `src/net.cpp` (`b-addcon`) :
+    Opens network connections to added nodes.
 
-  - [ThreadOpenConnections (`b-opencon`)](https://doxygen.bitcoincore.org/class_c_connman.html#a55e9feafc3bab78e5c9d408c207faa45)
-    : Initiates new connections to peers.
+  - `CConnman::ThreadOpenConnections` in `src/net.cpp` (`b-opencon`) :
+    Initiates new connections to peers.
 
-  - [ThreadI2PAcceptIncoming (`b-i2paccept`)](https://doxygen.bitcoincore.org/class_c_connman.html#a57787b4f9ac847d24065fbb0dd6e70f8)
-    : Listens for and accepts incoming I2P connections through the I2P SAM
-    proxy.
+  - `CConnman::ThreadI2PAcceptIncoming` in `src/net.cpp` (`b-i2paccept`) :
+    Listens for and accepts incoming I2P connections through the I2P SAM proxy.
 
 ## Ignoring IDE/editor files
 
