@@ -329,7 +329,7 @@ jobs:
         shell: cmd
         run: |
           cmake -B build -G Ninja ^
-            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
             -DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake ^
             -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
             -DVCPKG_MANIFEST_DIR=%VCPKG_MANIFEST_DIR% ^
@@ -339,7 +339,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: cmake --build build --config Release
+        run: cmake --build build --config RelWithDebInfo
 
       - name: Smoke test binaries
         shell: bash
@@ -399,7 +399,7 @@ jobs:
       - name: Collect hung naviod minidumps
         # test_node.py writes naviod_hang_<pid>.dmp into the node datadir when
         # a naviod never answers RPC. Gather them with the matching
-        # naviod.exe; the Release build makes no PDB to go with it.
+        # naviod.exe and its RelWithDebInfo PDB so stacks resolve offline.
         if: failure()
         run: |
           $dumps = Get-ChildItem -Path "$env:RUNNER_TEMP" -Recurse -Filter 'naviod_hang_*.dmp' -ErrorAction SilentlyContinue
@@ -407,6 +407,7 @@ jobs:
             $dest = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\hung-naviod"
             $dumps | ForEach-Object { Write-Host $_.FullName; Copy-Item -LiteralPath $_.FullName -Destination $dest }
             Copy-Item build\bin\naviod.exe $dest
+            if (Test-Path build\bin\naviod.pdb) { Copy-Item build\bin\naviod.pdb $dest }
           }
 
       - name: Upload hung naviod minidumps
