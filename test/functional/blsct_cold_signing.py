@@ -115,6 +115,8 @@ class BLSCTColdSigningTest(BitcoinTestFramework):
             funded_tx,
         )
 
+        self.check_audit_wallet_without_spend_key(watch, cold_master, cold_addr, recipient_addr)
+
         self.log.info("Part 4 (OFFLINE): sign without a blockchain copy")
         # Restore the same wallet from its mnemonic on the air-gapped node.
         offline.createwallet(wallet_name="cold_signer", blsct=True, mnemonic=mnemonic)
@@ -146,7 +148,37 @@ class BLSCTColdSigningTest(BitcoinTestFramework):
         assert_greater_than(recipient_after, recipient_before)
         assert_equal(recipient_after, recipient_before + Decimal(send_amount) / Decimal(1e8))
 
+        self.log.info("A wallet holding the spend key still proves its balance")
+        proof = recipient.createblsctbalanceproof(Decimal(send_amount) / Decimal(1e8))
+        assert_equal(recipient.verifyblsctbalanceproof(proof["proof"])["valid"], True)
+
         self.log.info("BLSCT cold-signing workflow test passed")
+
+    def check_audit_wallet_without_spend_key(self, watch, full, cold_addr, recipient_addr):
+        """The audit wallet owns outputs it cannot derive the spending key of."""
+        self.log.info("The audit wallet decodes a transaction paying it, without a spending key")
+        raw_tx = watch.createblsctrawtransaction([], [
+            {"address": cold_addr, "amount": 700_000, "memo": "to the audit wallet"},
+            {"address": recipient_addr, "amount": 300_000},
+        ])
+
+        watch_outputs = watch.decodeblsctrawtransaction(raw_tx)["outputs"]
+        full_outputs = full.decodeblsctrawtransaction(raw_tx)["outputs"]
+        assert_equal([o["amount_navoshi"] for o in watch_outputs], [700_000, 300_000])
+        for watched, owned in zip(watch_outputs, full_outputs):
+            for field in ("amount", "amount_navoshi", "gamma", "blinding_key", "outputHash"):
+                assert_equal(watched[field], owned[field])
+            assert "spending_key" not in watched
+        # Only the output paying this key pair gets one from the full wallet.
+        assert_equal(len(full_outputs[0]["spending_key"]), 64)
+        assert "spending_key" not in full_outputs[1]
+
+        self.log.info("Calls that need the private spend key say that it is missing")
+        no_spend_key = "no private spend key"
+        assert_raises_rpc_error(-4, no_spend_key, watch.createblsctbalanceproof, 1)
+        blinding_key = "5e" * 32
+        assert_raises_rpc_error(-4, no_spend_key, watch.deriveblsctspendingkey, blinding_key, cold_addr)
+        assert_equal(len(full.deriveblsctspendingkey(blinding_key, cold_addr)), 64)
 
 
 if __name__ == '__main__':

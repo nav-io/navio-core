@@ -214,6 +214,9 @@ public:
     //! Check if transaction is in mempool.
     virtual bool isInMempool(const uint256& txid) = 0;
 
+    //! Check if a mempool transaction spends the outpoint.
+    virtual bool isSpentInMempool(const COutPoint& outpoint) = 0;
+
     //! Check if a staked commitment point already exists in the active
     //! chain's staked-commitment set.
     virtual bool hasStakedCommitment(const BlstG1Point& commitment) = 0;

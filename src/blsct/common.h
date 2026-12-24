@@ -7,7 +7,9 @@
 
 #include <vector>
 #include <cstdint>
+#include <functional>
 #include <streams.h>
+#include <thread>
 
 namespace blsct {
 
@@ -50,6 +52,19 @@ public:
      * 0 is the default for standalone (C API) callers.
      */
     static size_t PoolThreads(size_t threads, size_t work_items);
+
+    /** How RunWorkers starts a thread; tests pass one that refuses. */
+    using ThreadSpawner = std::function<std::thread(std::function<void()>)>;
+    static std::thread SpawnThread(std::function<void()> fn);
+
+    /**
+     * Run `worker` on up to `threads` threads, the calling thread included,
+     * and join them. A refused spawn (std::system_error) only means fewer
+     * threads, so the workers must share their work, e.g. through an atomic
+     * counter, such that any number of them completes all of it. `worker` must
+     * not throw, which would terminate the process.
+     */
+    static void RunWorkers(size_t threads, const std::function<void()>& worker, const ThreadSpawner& spawn = SpawnThread);
 
     template <typename T>
     static std::vector<T> TrimPreceedingZeros(const std::vector<T>& vec);

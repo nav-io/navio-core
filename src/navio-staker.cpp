@@ -1093,7 +1093,7 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         if (fDelegated && operatorFeeBps > 0) {
             template_request += ", \"coinbasefeedest\": \"" + operatorAddress + "\", \"coinbasefeebps\": " + ToString(operatorFeeBps);
         }
-        template_request += "}";
+        template_request += '}';
 
         auto reply = ConnectAndCallRPC(rh.get(), "getblocktemplate", /* args=*/{template_request}, RpcWallet());
         const UniValue& result = reply.find_value("result");

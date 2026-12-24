@@ -629,9 +629,8 @@ various components is a goal, with any necessary locking done by the components
 
 ## Threads
 
-- [Main thread (`naviod`)](https://doxygen.bitcoincore.org/naviod_8cpp.html#a0ddf1224851353fc92bfbff6f499fa97)
-  : Started from `main()` in `naviod.cpp`. Responsible for starting up and
-  shutting down the application.
+- Main thread (`naviod`) : Started from `main()` in `naviod.cpp`. Responsible
+  for starting up and shutting down the application.
 
 - [Init load (`b-initload`)](https://doxygen.bitcoincore.org/namespacenode.html#ab4305679079866f0f420f7dbf278381d)
   : Performs various loading tasks that are part of init but shouldn't block the
@@ -641,11 +640,11 @@ various components is a goal, with any necessary locking done by the components
 - [CCheckQueue::Loop (`b-scriptch.x`)](https://doxygen.bitcoincore.org/class_c_check_queue.html#a6e7fa51d3a25e7cb65446d4b50e6a987)
   : Parallel script validation threads for transactions in blocks.
 
-- [ThreadHTTP (`b-http`)](https://doxygen.bitcoincore.org/httpserver_8cpp.html#abb9f6ea8819672bd9a62d3695070709c)
-  : Libevent thread to listen for RPC and REST connections.
+- `ThreadHTTP` in `src/httpserver.cpp` (`b-http`) : Libevent thread to listen
+  for RPC and REST connections.
 
-- [HTTP worker threads (`b-http_pool_N`)](https://doxygen.bitcoincore.org/httpserver_8cpp.html#aa6a7bc27265043bc0193220c5ae3a55f)
-  : Threads to service RPC and REST requests.
+- HTTP worker threads (`b-http_pool_N`) : Threads to service RPC and REST
+  requests, running `ThreadPool::WorkerThread` in `src/util/threadpool.h`.
 
 - [Indexer threads (`b-txindex`, etc)](https://doxygen.bitcoincore.org/class_base_index.html#a96a7407421fbf877509248bbe64f8d87)
   : One thread per indexer.
@@ -654,8 +653,8 @@ various components is a goal, with any necessary locking done by the components
   : Does asynchronous background tasks like dumping wallet contents, dumping
   addrman and running asynchronous validationinterface callbacks.
 
-- [TorControlThread (`b-torcontrol`)](https://doxygen.bitcoincore.org/torcontrol_8cpp.html#a52a3efff23634500bb42c6474f306091)
-  : Libevent thread for tor connections.
+- `TorController::ThreadControl` in `src/torcontrol.cpp` (`b-torcontrol`) :
+  Thread for tor connections.
 
 - Net threads:
   - [ThreadMessageHandler (`b-msghand`)](https://doxygen.bitcoincore.org/class_c_connman.html#aacdbb7148575a31bb33bc345e2bf22a9)
@@ -668,7 +667,7 @@ various components is a goal, with any necessary locking done by the components
   - ThreadMapPort (`b-mapport`) : Universal plug-and-play startup/shutdown.
 
   - [ThreadSocketHandler (`b-net`)](https://doxygen.bitcoincore.org/class_c_connman.html#a765597cbfe99c083d8fa3d61bb464e34)
-    : Sends/Receives data from peers on port 8333.
+    : Sends/Receives data from peers.
 
   - [ThreadOpenAddedConnections (`b-addcon`)](https://doxygen.bitcoincore.org/class_c_connman.html#a0b787caf95e52a346a2b31a580d60a62)
     : Opens network connections to added nodes.

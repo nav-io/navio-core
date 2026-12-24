@@ -9,7 +9,7 @@
 #include <blsct/arith/blst/blst_scalar.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
-#include <blsct/wallet/txfactory_global.h>
+#include <chainparams.h>
 #include <consensus/amount.h>
 #include <core_io.h>
 #include <ctokens/tokenid.h>
@@ -812,21 +812,27 @@ static RPCHelpMan getaggregationhint()
     return RPCHelpMan{
         "getaggregationhint",
         "\nReturn the parameters a wallet needs to size an aggregated send: how\n"
-        "many cover candidates are available and the per-candidate fee to add.\n",
+        "many cover candidates are available and the per-candidate fee to add.\n"
+        "\nA half-transaction for getp2pmsgaggregate must carry a fee of at least\n"
+        "blsct_default_fee for each byte of its own size (the `size` field of\n"
+        "decoderawtransaction; its `weight` is four times that), plus\n"
+        "extra_fee_per_candidate for each candidate that may be merged. Nothing\n"
+        "more is owed at 253 or more inputs or outputs. A candidate larger than\n"
+        "candidate_weight can still get the combined transaction refused.\n",
         {},
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::BOOL, "enabled", "Whether the candidate pool exists"},
             {RPCResult::Type::NUM, "available", /*optional=*/true, "Candidates currently in the pool"},
-            {RPCResult::Type::NUM, "candidate_weight", /*optional=*/true, "Assumed per-candidate weight for fee sizing"},
-            {RPCResult::Type::NUM, "blsct_default_fee", /*optional=*/true, "Per-weight fee rate"},
-            {RPCResult::Type::NUM, "extra_fee_per_candidate", /*optional=*/true, "candidate_weight * blsct_default_fee"},
+            {RPCResult::Type::NUM, "candidate_weight", /*optional=*/true, "Assumed size of one candidate in bytes"},
+            {RPCResult::Type::NUM, "blsct_default_fee", /*optional=*/true, "Fee per byte, in navoshis"},
+            {RPCResult::Type::NUM, "extra_fee_per_candidate", /*optional=*/true, "candidate_weight * blsct_default_fee, in navoshis"},
         }},
         RPCExamples{HelpExampleCli("getaggregationhint", "")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             node::NodeContext& node = EnsureAnyNodeContext(request.context);
             UniValue o(UniValue::VOBJ);
             if (!node.agg_pool) { o.pushKV("enabled", false); return o; }
-            const CAmount rate = BLSCT_DEFAULT_FEE;
+            const CAmount rate = Params().GetConsensus().nBLSCTDefaultFee;
             o.pushKV("enabled", true);
             o.pushKV("available", (uint64_t)node.agg_pool->Size());
             o.pushKV("candidate_weight", (int64_t)aggregation::CANDIDATE_WEIGHT_ESTIMATE);
@@ -844,7 +850,13 @@ static RPCHelpMan getp2pmsgaggregate()
         "\nAggregate a wallet-built BLSCT half-transaction with up to `max_candidates`\n"
         "fee-0 cover candidates from the node's pool, then broadcast it.\n"
         "The submitted half must already over-fund the fee to cover the combined\n"
-        "weight (see getaggregationhint). Used candidates are evicted from the pool.\n",
+        "size: on top of the fee for its own size, extra_fee_per_candidate for\n"
+        "each of up to `max_candidates` candidates (see getaggregationhint). That\n"
+        "also covers the input and output counts growing at 253 or more entries.\n"
+        "A candidate larger than candidate_weight can still get the combined\n"
+        "transaction refused. The picked candidates are dropped from the pool\n"
+        "whether the call succeeds or fails, so a retry uses others, if any are\n"
+        "left. `candidates_merged` tells how many were merged.\n",
         {
             {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The wallet's signed own half-transaction"},
             {"max_candidates", RPCArg::Type::NUM, RPCArg::Default{16}, "Maximum cover candidates to merge"},
@@ -1059,7 +1071,18 @@ static RPCHelpMan acceptquote()
         "acceptquote",
         "\nCombine the taker's signed half-transaction with a collected maker quote's\n"
         "half and broadcast the resulting swap. The taker half must already balance\n"
-        "the multi-TokenId sums and fund the fee for the combined weight.\n",
+        "the multi-TokenId sums.\n"
+        "\nA quote made by a node's replyquote or broadcastorder pays the fee for\n"
+        "the whole swap, with room for a taker half of up to candidate_weight bytes\n"
+        "(see getaggregationhint). For such a quote the taker half must have no fee\n"
+        "output above zero, or it is refused (more-than-one-fee-output). A taker\n"
+        "half no larger than candidate_weight always fits, and a larger one can be\n"
+        "refused (blsct-fee-below-min). For scale, a half that pays NAV, with one\n"
+        "received output and change, fits with up to 5 inputs.\n"
+        "\nA quote from sendquote or sendorder carries a half built elsewhere. It may\n"
+        "pay less of the fee or none of it. listquotes shows neither how a quote\n"
+        "was made nor what fee it pays. If a half that should fit is refused with\n"
+        "blsct-fee-below-min, the quote underpays: choose another.\n",
         {
             {"uuid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The request uuid"},
             {"quote_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The chosen quote id"},
@@ -1230,7 +1253,10 @@ static RPCHelpMan sendquote()
         "this node wraps them in a quote, authenticates it under its session\n"
         "identity, encrypts it to the requester's reply key and broadcasts it.\n"
         "If the uuid matches a pending matched request on this node (see\n"
-        "listpendingquoterequests) the pending entry is consumed.\n",
+        "listpendingquoterequests) the pending entry is consumed.\n"
+        "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
+        "the whole swap: blsct_default_fee for each byte of its own size plus\n"
+        "candidate_weight bytes for the taker half (see getaggregationhint).\n",
         {
             {"uuid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The RFQ request uuid being answered"},
             {"reply_key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The requester's reply session pubkey (from the RFQ request)"},
@@ -1300,7 +1326,10 @@ static RPCHelpMan sendorder()
         "`want_amount` of `want_token`; this node wraps it in a quote,\n"
         "authenticates it under its session identity, caches it locally and\n"
         "broadcasts it as an ORDER_ANN so peers can answer RFQs on the maker's\n"
-        "behalf while the maker is offline.\n",
+        "behalf while the maker is offline.\n"
+        "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
+        "the whole swap: blsct_default_fee for each byte of its own size plus\n"
+        "candidate_weight bytes for the taker half (see getaggregationhint).\n",
         {
             {"half_tx_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The maker's signed unbalanced half-transaction"},
             {"offer_token", RPCArg::Type::STR, RPCArg::Optional::NO, "Token the maker offers: the 64-hex token id, followed by \"#<subid>\" for an NFT; empty for NAV"},

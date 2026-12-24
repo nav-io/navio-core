@@ -38,7 +38,8 @@ size_t BlstUtil::DefaultThreads()
     return g_blst_default_threads.load();
 }
 
-BlstG1Point BlstUtil::MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads)
+BlstG1Point BlstUtil::MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads,
+                          const blsct::Common::ThreadSpawner& spawn)
 {
     if (n == 0) return BlstG1Point();
     if (threads == 0) threads = DefaultThreads();
@@ -100,11 +101,7 @@ BlstG1Point BlstUtil::MSM(const BlstG1Point* pts, const BlstScalar* scalars, siz
             blst_p1s_tile_pippenger(&tiles[k], ap, n, sp, kScalarBits, scratch.data(), bit0, window);
         }
     };
-    std::vector<std::thread> pool;
-    pool.reserve(threads - 1);
-    for (size_t t = 1; t < threads; ++t) pool.emplace_back(worker);
-    worker();
-    for (auto& th : pool) th.join();
+    blsct::Common::RunWorkers(threads, worker, spawn);
 
     BlstG1Point ret;
     for (size_t k = ny; k-- > 0;) {

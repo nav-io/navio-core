@@ -132,6 +132,9 @@ class MiningTest(BitcoinTestFramework):
             assert_equal(result_str_1, node.submitblock(hexdata=block.serialize().hex()))
             assert_equal(result_str_2, node.submitblock(hexdata=block.serialize().hex()))
 
+        self.log.info('getstakinginfo refuses a chain without proof of stake')
+        assert_raises_rpc_error(-1, 'This network does not use proof of stake', node.getstakinginfo)
+
         self.log.info('getmininginfo')
         mining_info = node.getmininginfo()
         assert_equal(mining_info['blocks'], 200)
