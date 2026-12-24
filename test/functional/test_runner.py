@@ -388,6 +388,7 @@ BASE_SCRIPTS = [
     'blsct_output_storage_conflict.py',
     'blsct_output_storage_removeprunedfunds.py',
     'blsct_output_storage_rpc_listing.py',
+    'blsct_output_storage_walletnotify.py',
     'blsct_token_output_storage.py',
     'blsct_token_verifychain.py',
     'blsct_token_replay.py',

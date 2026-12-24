@@ -1291,6 +1291,15 @@ RPCHelpMan gettransaction()
         // Output-storage fallback: the tx may exist only as mapOutputs entries
         // (BLSCT receive / staking reward that never became a CWalletTx).
         std::vector<std::pair<COutPoint, const CWalletOutput*>> matched;
+        // Whether a lookup by the row's transaction returns it. An output a
+        // CWalletTx holds is reported through that CWalletTx, such as the
+        // change of a send the staker merged into a block transaction, which
+        // is not a receive. The rest follows the listings, which leave out
+        // what OutputIsChange() calls change, and cover returns.
+        const auto received_by_tx = [&](const COutPoint& op, const CWalletOutput& wout) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
+            return pwallet->GetWalletTxFromOutpoint(op) == nullptr &&
+                   !OutputIsChange(*pwallet, *wout.out) && !wout.fCoverReturn;
+        };
         if (pwallet->IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
             for (const auto& [op, wout] : pwallet->mapOutputs) {
                 // The hash may name one output, as before m_txid was recorded.
@@ -1298,16 +1307,10 @@ RPCHelpMan gettransaction()
                     matched.emplace_back(op, &wout);
                     continue;
                 }
-                // Or the transaction carrying the outputs. Take only the rows
-                // the listings show as received by that transaction: an output
-                // a CWalletTx holds is reported through that CWalletTx, and
-                // change or a cover return belongs to a send of ours, such as
-                // the block transaction the staker merged it into, which is
-                // not a receive.
-                if (wout.m_txid != hash) continue;
-                if (pwallet->GetWalletTxFromOutpoint(op) != nullptr) continue;
-                if (OutputIsChange(*pwallet, *wout.out) || wout.fCoverReturn) continue;
-                matched.emplace_back(op, &wout);
+                // Or the transaction carrying the outputs. A null m_txid is
+                // a row that records none, not a transaction to look up.
+                if (wout.m_txid.IsNull() || wout.m_txid != hash) continue;
+                if (received_by_tx(op, wout)) matched.emplace_back(op, &wout);
             }
         }
         if (matched.empty()) {
@@ -1347,12 +1350,14 @@ RPCHelpMan gettransaction()
                 entry.pushKV("blocktime", block_time);
             }
         }
-        // Name the transaction the matched rows share when they record one,
-        // also for a lookup by outid; otherwise echo the hash asked for (an
-        // outid, for a row whose transaction is not recorded).
+        // Name the transaction the matched rows share when a lookup by it
+        // returns them, also for a lookup by outid; otherwise echo the hash
+        // asked for (an outid: of our change in a merged send, say, or of a
+        // row whose transaction is not recorded).
         uint256 shared_txid{matched.front().second->m_txid};
+        const bool in_wallet{pwallet->mapWallet.contains(shared_txid)};
         for (const auto& [op, pw] : matched) {
-            if (pw->m_txid != shared_txid) shared_txid.SetNull();
+            if (pw->m_txid != shared_txid || (!in_wallet && !received_by_tx(op, *pw))) shared_txid.SetNull();
         }
         entry.pushKV("txid", (shared_txid.IsNull() ? hash : shared_txid).GetHex());
         entry.pushKV("walletconflicts", UniValue(UniValue::VARR));

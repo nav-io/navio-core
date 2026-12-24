@@ -1498,7 +1498,10 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     std::string strCmd = m_notify_tx_changed_script;
 
     if (!strCmd.empty()) {
-        ReplaceAll(strCmd, "%s", outpoint.ToString());
+        // Not outpoint.ToString(): it is cut short and its parentheses are a
+        // shell syntax error.
+        const uint256 notify_id{wout.m_txid.IsNull() ? outpoint.hash.ToUint256() : wout.m_txid};
+        ReplaceAll(strCmd, "%s", notify_id.GetHex());
         if (auto* conf = wout.state<TxStateConfirmed>()) {
             ReplaceAll(strCmd, "%b", conf->confirmed_block_hash.GetHex());
             ReplaceAll(strCmd, "%h", ToString(conf->confirmed_block_height));
