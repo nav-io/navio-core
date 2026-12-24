@@ -345,11 +345,12 @@ How to read round 2:
   in degree-8 and degree-48 extensions: 15–19x for pairings and aggregate
   verification on quiet hosts (11–16x in this run). Its target-group margin (256-bit level) is far beyond what
   the threat calls for.
-- **BLS24-509's G2 cost is affordable.** Signature work is 4.1–4.4x. A
-  block verifies two aggregate signatures (coinbase and merged user
-  transaction), with one Miller loop per signed message; for a
+- **BLS24-509's G2 cost is affordable.** Signature verification is
+  projected at 4.1–4.4x here (round 4 measures 4.7–5.9x on the in-tree
+  backend). A block verifies two aggregate signatures (coinbase and merged
+  user transaction), with one Miller loop per signed message; for a
   128-message aggregate that is about 166 ms on RELIC against 46 ms for
-  BLS12-381, while the same block's range proofs dominate either way.
+  BLS12-381.
 
 ### Round 3: quiet-host rerun (2026-12-17)
 
