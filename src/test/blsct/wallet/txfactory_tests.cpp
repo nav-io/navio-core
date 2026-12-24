@@ -1155,6 +1155,16 @@ BOOST_FIXTURE_TEST_CASE(add_available_coins_amount_limit, TestingSetup)
 
     // MAX_MONEY returns everything.
     BOOST_CHECK_EQUAL(gather(MAX_MONEY).size(), 2U);
+
+    // An excluded coin is left out even when the wallet's search would have
+    // stopped at it, so the other one is found.
+    params.min_sum_amount = COIN;
+    const auto first = gather(MAX_MONEY);
+    BOOST_REQUIRE_EQUAL(first.size(), 1U);
+    std::vector<blsct::InputCandidates> rest;
+    blsct::TxFactory::AddAvailableCoins(wallet.get(), blsct_km, params, rest, MAX_MONEY, /*coin_control=*/nullptr, {first[0].outpoint});
+    BOOST_REQUIRE_EQUAL(rest.size(), 1U);
+    BOOST_CHECK(rest[0].outpoint != first[0].outpoint);
 }
 
 BOOST_AUTO_TEST_CASE(generate_keys_rejects_base_point_destination)

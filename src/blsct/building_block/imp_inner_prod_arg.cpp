@@ -116,9 +116,10 @@ std::vector<typename T::Scalar> ImpInnerProdArg::GenGeneratorExponents(
 
     for (size_t i = 1; i < num_rounds; ++i) {
         const size_t sl = 1ull << (i + 1);
-        for (long signed int s = sl - 1; s > 0; s -= 2) {
-            acc_xs[s] = acc_xs[s / 2] * xs[i];
-            acc_xs[s - 1] = acc_xs[s / 2] * x_invs[i];
+        // Downwards, so that each parent is read before a child overwrites it.
+        for (size_t parent = sl / 2; parent-- > 0;) {
+            acc_xs[2 * parent + 1] = acc_xs[parent] * xs[i];
+            acc_xs[2 * parent] = acc_xs[parent] * x_invs[i];
         }
     }
     return acc_xs;
