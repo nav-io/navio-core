@@ -761,6 +761,9 @@ bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const SubAddressIdentifi
     if (m_storage.HasEncryptionKeys() && m_storage.IsLocked())
         return false;
 
+    // Nothing to derive from, which callers handle the same way.
+    if (LacksSpendKeyByDesign()) return false;
+
     auto sk = GetSpendingKey();
 
     key = CalculatePrivateSpendingKey(out.blsctData.blindingKey, viewKey.GetScalar(), sk.GetScalar(), id.account, id.address);

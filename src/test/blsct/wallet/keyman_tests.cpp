@@ -290,6 +290,38 @@ BOOST_FIXTURE_TEST_CASE(locked_wallet_spending_key_unavailable_no_throw, Testing
     BOOST_CHECK(key_after.GetScalar() == key_before.GetScalar());
 }
 
+// "No spend key to derive from" means private keys disabled AND no HD seed:
+// either alone must not turn a derivation into a quiet "unavailable".
+BOOST_FIXTURE_TEST_CASE(only_audit_key_wallet_lacks_spend_key_by_design, TestingSetup)
+{
+    auto seeded = MakeBLSCTWallet(m_node.chain.get());
+    auto broken = std::make_unique<wallet::CWallet>(m_node.chain.get(), "", wallet::CreateMockableWalletDatabase());
+    broken->InitWalletFlags(wallet::WALLET_FLAG_BLSCT);
+    LOCK2(seeded->cs_wallet, broken->cs_wallet);
+
+    // A wallet created with private keys disabled by an older release holds a
+    // seed, and can still derive.
+    auto km = seeded->GetOrCreateBLSCTKeyMan();
+    const auto dest = std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value());
+    const CTxOut out = blsct::CreateOutput(dest, 42 * COIN, "").out;
+    seeded->SetWalletFlag(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    BOOST_CHECK(!km->LacksSpendKeyByDesign());
+    blsct::PrivateKey key;
+    BOOST_CHECK(km->GetSpendingKeyForOutput(out, key));
+
+    // Audit keys without the flag: the spend key should be there, so its
+    // absence stays loud.
+    std::vector<unsigned char> audit_key = km->GetPrivateViewKey().GetScalar().GetVch();
+    const std::vector<unsigned char> spend = km->GetPublicSpendingKey().GetVch();
+    audit_key.insert(audit_key.end(), spend.begin(), spend.end());
+    auto km_broken = broken->GetOrCreateBLSCTKeyMan();
+    BOOST_REQUIRE(km_broken->SetupGeneration(audit_key, blsct::IMPORT_VIEW_KEY));
+    BOOST_CHECK_THROW(km_broken->GetSpendingKeyForOutput(out, key), std::runtime_error);
+
+    broken->SetWalletFlag(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS);
+    BOOST_CHECK(!km_broken->GetSpendingKeyForOutput(out, key));
+}
+
 // O-5: the v1->v2 recovery fallback. An output whose range proof was built
 // under the v2 transcript must still recover its amount through
 // KeyMan::RecoverOutputs, which tries v1 first and retries the misses under v2.
