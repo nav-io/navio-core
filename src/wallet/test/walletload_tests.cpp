@@ -3,11 +3,13 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/eip_2333/bls12_381_keygen.h>
+#include <blsct/wallet/hdchain.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
 #include <wallet/test/util.h>
 #include <wallet/wallet.h>
+#include <wallet/walletdb.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -519,6 +521,60 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_verif_crypted_blsct, TestingSetup)
         std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
         BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::CORRUPT);
         BOOST_CHECK(found);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(wallet_load_blsct_unsupported_curve, TestingSetup)
+{
+    // A BLSCT HD chain tagged with a curve this build does not support was
+    // written by a newer version: the wallet must load as TOO_NEW, also when
+    // the chain's key records (that curve's sizes) sit next to it and would
+    // fail to parse as BLS12-381 on their own.
+    MockableData records;
+    blsct::HDChain chain;
+    {
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", CreateMockableWalletDatabase()));
+        wallet->InitWalletFlags(wallet::WALLET_FLAG_BLSCT);
+        LOCK(wallet->cs_wallet);
+        BOOST_REQUIRE(wallet->GetOrCreateBLSCTKeyMan()->SetupGeneration({}, blsct::IMPORT_MASTER_KEY, true));
+        chain = wallet->GetBLSCTKeyMan()->GetHDChain();
+        wallet->Flush();
+        records = GetMockableDatabase(*wallet).m_records;
+    }
+    BOOST_REQUIRE(HasAnyRecordOfType(*CreateMockableWalletDatabase(records), DBKeys::BLSCTHDCHAIN));
+
+    // A blsctkey record sized for BLS24-509 (64-byte G1 public key, 52-byte scalar).
+    const auto write_bls24_key = [](WalletDatabase& db) {
+        auto batch = db.MakeBatch();
+        BOOST_REQUIRE(batch->Write(std::make_pair(DBKeys::BLSCTKEY, std::vector<unsigned char>(64, 0xa5)),
+                                   std::make_pair(std::vector<unsigned char>(52, 0x5a), uint256{})));
+    };
+    const auto tag_chain = [&](WalletDatabase& db) {
+        blsct::HDChain tagged{chain};
+        tagged.nVersion = blsct::HDChain::VERSION_HD_CURVE_TAG;
+        tagged.curve = blsct::CurveId::BLS24_509;
+        BOOST_REQUIRE(db.MakeBatch()->Write(DBKeys::BLSCTHDCHAIN, tagged));
+    };
+
+    {
+        // Sanity: on a BLS12-381 chain the foreign key record is corruption.
+        auto db = CreateMockableWalletDatabase(records);
+        write_bls24_key(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::CORRUPT);
+    }
+    {
+        auto db = CreateMockableWalletDatabase(records);
+        tag_chain(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::TOO_NEW);
+    }
+    {
+        auto db = CreateMockableWalletDatabase(records);
+        tag_chain(*db);
+        write_bls24_key(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::TOO_NEW);
     }
 }
 
