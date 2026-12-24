@@ -143,7 +143,7 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
 
     std::vector<InputCandidates> inputCandidates;
 
-    TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments);
+    TxFactory::AddAvailableCoins(wallet, blsct_km, transactionData.token_id, transactionData.type, inputCandidates, transactionData.nAmount, transactionData.fConsolidateStakedCommitments, transactionData.excludedInputs);
 
     auto changeType = transactionData.type == CreateTransactionType::STAKED_COMMITMENT_UNSTAKE ? STAKING_ACCOUNT : CHANGE_ACCOUNT;
 
@@ -165,12 +165,16 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
         [blsct_km](const Outid& anchor) { return blsct_km->ReserveBlindingGeneration(anchor); });
 }
 
-void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const wallet::CoinFilterParams& coins_params, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const wallet::CCoinControl* coin_control)
+void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const wallet::CoinFilterParams& coins_params, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const wallet::CCoinControl* coin_control, const std::set<COutPoint>& excluded_inputs)
 {
     AssertLockHeld(wallet->cs_wallet);
 
     bool is_blsct_storage = wallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE);
-    auto availableCoins = is_blsct_storage ? AvailableBlsctCoins(*wallet, coin_control, coins_params) : AvailableCoins(*wallet, coin_control, std::nullopt, coins_params);
+    wallet::CoinFilterParams params{coins_params};
+    // Gathering stops once it reaches min_sum_amount, which would count the
+    // coins left out below and could end it with nothing else to take.
+    if (!excluded_inputs.empty()) params.min_sum_amount = MAX_MONEY;
+    auto availableCoins = is_blsct_storage ? AvailableBlsctCoins(*wallet, coin_control, params) : AvailableCoins(*wallet, coin_control, std::nullopt, params);
 
     // Recover every candidate first, then select largest-value-first below.
     // Selecting in wallet order would pile in many small outputs (e.g. the
@@ -180,6 +184,10 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // Largest-first keeps the input count, and therefore the tx size, minimal.
     std::vector<InputCandidates> gathered;
     for (const wallet::COutput& output : availableCoins.All()) {
+        // Before the value limit below counts it, so another coin takes its
+        // place.
+        if (excluded_inputs.contains(COutPoint(output.outpoint.hash))) continue;
+
         CTxOut out;
         range_proof::RecoveredData<Blst> recoveredInfo;
 
@@ -274,7 +282,7 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     }
 }
 
-void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const TokenId& token_id, const CreateTransactionType& type, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const bool& consolidateStakedCommitments)
+void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const TokenId& token_id, const CreateTransactionType& type, std::vector<InputCandidates>& inputCandidates, const CAmount& nAmountLimit, const bool& consolidateStakedCommitments, const std::set<COutPoint>& excluded_inputs)
 {
     AssertLockHeld(wallet->cs_wallet);
 
@@ -296,7 +304,7 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // (dropped on a restart, or evicted when another mint filled the supply
     // cap) the wallet kept counting them as spent by it.
     if (type != CreateTransactionType::TX_MINT_TOKEN) {
-        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, nAmountLimit + COIN);
+        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, nAmountLimit + COIN, /*coin_control=*/nullptr, excluded_inputs);
     }
 
     // Whether this transaction must pull in the wallet's existing staked
@@ -328,24 +336,24 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         coins_params.min_sum_amount = MAX_MONEY;
         coins_params.skip_locked = false;
 
-        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, stakeCoinLimit);
+        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, stakeCoinLimit, /*coin_control=*/nullptr, excluded_inputs);
     }
 
     if ((type == CreateTransactionType::NORMAL && !token_id.IsNull()) || type == CreateTransactionType::TX_MINT_TOKEN) {
         coins_params.token_id.SetNull();
         coins_params.min_sum_amount = COIN;
-        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN);
+        AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN, /*coin_control=*/nullptr, excluded_inputs);
     }
 }
 
-std::optional<BuiltTransaction> TxFactory::CreateConsolidationTransaction(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const blsct::DoublePublicKey& destination, const size_t& maxInputs, const CAmount& nBLSCTDefaultFee, const CAmount& additionalFee)
+std::optional<BuiltTransaction> TxFactory::CreateConsolidationTransaction(wallet::CWallet* wallet, blsct::KeyMan* blsct_km, const blsct::DoublePublicKey& destination, const size_t& maxInputs, const CAmount& nBLSCTDefaultFee, const CAmount& additionalFee, const std::set<COutPoint>& excluded_inputs)
 {
     AssertLockHeld(wallet->cs_wallet);
 
     // Gather every spendable native-token (non-staked) coin, then merge the
     // SMALLEST ones first -- that is what reduces the output count fastest.
     std::vector<InputCandidates> candidates;
-    AddAvailableCoins(wallet, blsct_km, TokenId(), CreateTransactionType::NORMAL, candidates, MAX_MONEY);
+    AddAvailableCoins(wallet, blsct_km, TokenId(), CreateTransactionType::NORMAL, candidates, MAX_MONEY, /*consolidateStakedCommitments=*/true, excluded_inputs);
 
     std::erase_if(candidates, [&](const InputCandidates& c) {
         return c.is_staked_commitment || !c.token_id.IsNull();

@@ -101,6 +101,10 @@ struct CreateTransactionData {
     // transaction, without ever leaving the staking set.
     std::set<std::string> redelegateFromIds{};
 
+    // Coins the wallet's coin gathering must leave out, whatever it believes
+    // about them: a mempool transaction it has not heard of yet spends them.
+    std::set<COutPoint> excludedInputs{};
+
     Scalar tokenKey;
     std::map<std::string, std::string> nftMetadata;
 
