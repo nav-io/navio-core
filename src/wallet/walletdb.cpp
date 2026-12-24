@@ -1003,6 +1003,11 @@ static DBErrors LoadLegacyWalletRecords(CWallet* pwallet, DatabaseBatch& batch, 
         return err.find(blsct::REJECT_BAD_CURVE_VERSION) != std::string::npos ? DBErrors::TOO_NEW : DBErrors::CORRUPT;
     });
     result = std::max(result, blsct_hd_chain_res.m_result);
+    // The chain's other BLSCT records (keys, sub-addresses, outputs) hold
+    // that curve's encodings, which fail to parse as BLS12-381 and would
+    // report CORRUPT -- and CORRUPT outranks TOO_NEW in std::max. Stop here
+    // so the wallet loads as TOO_NEW, as for an unknown descriptor.
+    if (blsct_hd_chain_res.m_result == DBErrors::TOO_NEW) return result;
 
     LoadResult blsct_mnemonic_res = LoadRecords(pwallet, batch, DBKeys::BLSCTMNEMONIC,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
@@ -1799,6 +1804,10 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
         // Load legacy wallet keys
         result = std::max(LoadLegacyWalletRecords(pwallet, *m_batch, last_client), result);
+        // A BLSCT HD chain on a curve this build does not support: the
+        // remaining records belong to that curve too, so loading them would
+        // only turn TOO_NEW into a misleading CORRUPT.
+        if (result == DBErrors::TOO_NEW) return result;
 
         // Load descriptors
         result = std::max(LoadDescriptorWalletRecords(pwallet, *m_batch, last_client), result);
