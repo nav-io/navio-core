@@ -52,7 +52,7 @@ namespace {
 struct GiHiTables {
     bls24::G1FixedBases tab;
     size_t prefix{0};
-    bls24::G1 gi0, hi0; //!< first generators, to recognise the set
+    std::vector<bls24::G1> bases; //!< Gi[0..prefix) then Hi[0..prefix), to recognise the set
 };
 } // namespace
 
@@ -76,8 +76,7 @@ std::optional<Bls24G1Point> Bls24Util::FixedBaseGiHiImpl(const Elements<Bls24G1P
             for (size_t i = 0; i < t->prefix; ++i) bases.push_back(hi[i].GetUnderlying());
             t->tab = bls24::G1FixedBases(bases);
             if (t->tab.size() != bases.size()) return;
-            t->gi0 = bases[0];
-            t->hi0 = bases[t->prefix];
+            t->bases = std::move(bases);
             tables = std::move(t);
         } catch (const std::exception&) {
             tables.reset();
@@ -85,7 +84,12 @@ std::optional<Bls24G1Point> Bls24Util::FixedBaseGiHiImpl(const Elements<Bls24G1P
     });
     if (!tables || mn == 0 || mn > tables->prefix) return std::nullopt;
     if (gs.Size() < mn || hs.Size() < mn || gi.Size() < mn || hi.Size() < mn) return std::nullopt;
-    if (!(gi[0].GetUnderlying() == tables->gi0) || !(hi[0].GetUnderlying() == tables->hi0)) return std::nullopt;
+    // Every generator this sum uses must be the one its table was built
+    // from (2 mn point comparisons, well under 1% of a verification).
+    for (size_t i = 0; i < mn; ++i) {
+        if (!(gi[i].GetUnderlying() == tables->bases[i]) ||
+            !(hi[i].GetUnderlying() == tables->bases[tables->prefix + i])) return std::nullopt;
+    }
     std::vector<size_t> idx;
     std::vector<bls24::Fr> ks;
     idx.reserve(2 * mn);

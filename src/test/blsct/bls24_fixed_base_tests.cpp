@@ -43,6 +43,7 @@ BOOST_AUTO_TEST_CASE(gi_hi_tables_match_msm)
             pts.push_back(hi[i]);
             ks.push_back(hs[i]);
         }
+        BOOST_CHECK(*fixed == Bls24Util::MSMVartime(pts.data(), ks.data(), pts.size()));
         BOOST_CHECK(*fixed == Bls24Util::MSM(pts.data(), ks.data(), pts.size()));
     }
     // beyond the tabled prefix the caller must take the generic MSM
@@ -69,6 +70,20 @@ BOOST_AUTO_TEST_CASE(gi_hi_tables_match_msm)
             hs.Add(Scalar::Rand());
         }
         BOOST_CHECK(!Bls24Util::FixedBaseGiHi(other, gs, hs, 4).has_value());
+    }
+    // so is one that matches the tabled generators except at a later index
+    // (not just at Gi[0] / Hi[0])
+    for (const bool change_hi : {false, true}) {
+        Elements<Point> gi2 = gens.GetGiSubset(8), hi2 = gens.GetHiSubset(8);
+        (change_hi ? hi2 : gi2)[change_hi ? 5 : 2] = Point::GetBasePoint() * Scalar(7);
+        const range_proof::Generators<Bls24> other(gens.G, gens.H, &gi2, &hi2);
+        Elements<Scalar> gs, hs;
+        for (size_t i = 0; i < 8; ++i) {
+            gs.Add(Scalar::Rand());
+            hs.Add(Scalar::Rand());
+        }
+        BOOST_CHECK(!Bls24Util::FixedBaseGiHi(other, gs, hs, 8).has_value());
+        BOOST_CHECK(Bls24Util::FixedBaseGiHi(other, gs, hs, change_hi ? 5 : 2).has_value());
     }
 }
 
