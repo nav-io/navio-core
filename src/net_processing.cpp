@@ -2301,12 +2301,14 @@ void PeerManagerImpl::BlockChecked(const CBlock& block, const BlockValidationSta
             MaybeSetPeerAsAnnouncingHeaderAndIDs(it->second.first);
         }
     }
-    // A copy of a block whose posProof failed was not stored, or was dropped
+    // A copy of a block whose posProof failed, or did not match the phi its
+    // coinbase commits to, was not stored, or was dropped
     // (ChainstateManager::DiscardBlockData). FindNextBlocksToDownload only
     // walks forward from each peer's pindexLastCommonBlock, so move any that
     // passed the block back to its parent, or the block is never requested
     // again from those peers.
-    if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED && state.GetRejectReason() == "bad-blsct-pos-proof") {
+    if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED &&
+        (state.GetRejectReason() == "bad-blsct-pos-proof" || state.GetRejectReason() == "bad-blsct-pos-phi-commitment")) {
         const CBlockIndex* pindex = m_chainman.m_blockman.LookupBlockIndex(hash);
         if (pindex && pindex->pprev) {
             for (auto& [_, node_state] : m_node_states) {

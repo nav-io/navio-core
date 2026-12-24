@@ -41,6 +41,23 @@ static std::optional<int> ReadBLSCTProofV2Height(const ArgsManager& args)
     return static_cast<int>(height);
 }
 
+// Parse the optional -posphicommitheight value (blsctregtest only), as strictly
+// as -blsctlastpowheight. Returns nullopt when unset; throws on a negated,
+// non-numeric or out-of-range value.
+static std::optional<int> ReadPoSPhiCommitmentHeight(const ArgsManager& args)
+{
+    if (!args.IsArgSet("-posphicommitheight")) return std::nullopt;
+    if (args.IsArgNegated("-posphicommitheight")) {
+        throw std::runtime_error("-posphicommitheight needs a height and cannot be negated.");
+    }
+    const std::string value{args.GetArg("-posphicommitheight", "")};
+    int32_t height;
+    if (!ParseInt32(value, &height) || height < 0) {
+        throw std::runtime_error(strprintf("Invalid height value (%s) for -posphicommitheight=<n>.", value));
+    }
+    return height;
+}
+
 void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& options)
 {
     if (args.IsArgSet("-signetseednode")) {
@@ -129,6 +146,7 @@ void ReadBLSCTRegTestArgs(const ArgsManager& args, CChainParams::BLSCTRegTestOpt
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
 
     options.blsct_proof_v2_height = ReadBLSCTProofV2Height(args);
+    options.pos_phi_commitment_height = ReadPoSPhiCommitmentHeight(args);
 
     if (args.IsArgSet("-blsctlastpowheight")) {
         if (args.IsArgNegated("-blsctlastpowheight")) {

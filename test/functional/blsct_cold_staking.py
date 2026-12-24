@@ -573,7 +573,7 @@ class NavioBlsctColdStakingTest(BitcoinTestFramework):
         operator_addr = owner.getnewaddress(label="", address_type="blsct")
 
         template = node.getblocktemplate({
-            "rules": [""],
+            "rules": ["phicommit"],
             "coinbasedest": owner_addr,
             "coinbasefeedest": operator_addr,
             "coinbasefeebps": 500,
@@ -582,12 +582,12 @@ class NavioBlsctColdStakingTest(BitcoinTestFramework):
 
         assert_raises_rpc_error(-8, "coinbasefeebps must be in [0, 10000]",
                                 node.getblocktemplate,
-                                {"rules": [""], "coinbasedest": owner_addr,
+                                {"rules": ["phicommit"], "coinbasedest": owner_addr,
                                  "coinbasefeedest": operator_addr,
                                  "coinbasefeebps": 10001})
         assert_raises_rpc_error(-8, "coinbasefeedest requires coinbasefeebps",
                                 node.getblocktemplate,
-                                {"rules": [""], "coinbasedest": owner_addr,
+                                {"rules": ["phicommit"], "coinbasedest": owner_addr,
                                  "coinbasefeedest": operator_addr})
 
     def test_delegated_block_production(self, node, owner, operator_priv, reward_address):

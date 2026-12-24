@@ -156,6 +156,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         consensus.fBLSCT = true;
         consensus.fPoPSHardened = true;
         consensus.nPoPSKernelV2Height = 0; // active from genesis
+        // Dormant: the activation height is scheduled separately, once stakers
+        // have upgraded (see Params::nPoSPhiCommitmentHeight).
+        consensus.nPoSPhiCommitmentHeight = std::numeric_limits<int>::max();
         consensus.nPePoSMinStakeAmount = 10000 * COIN;
         consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
         consensus.nStakedCommitmentLimit = 16;
@@ -328,6 +331,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         consensus.fBLSCT = true;
         consensus.fPoPSHardened = true;
         consensus.nPoPSKernelV2Height = 22000; // migrate existing testnet chain to V2 kernel
+        // Dormant: the activation height is scheduled separately, once stakers
+        // have upgraded (see Params::nPoSPhiCommitmentHeight).
+        consensus.nPoSPhiCommitmentHeight = std::numeric_limits<int>::max();
         consensus.nPePoSMinStakeAmount = 10000 * COIN;
         consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
         consensus.nStakedCommitmentLimit = 16;
@@ -459,6 +465,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             consensus.fBLSCT = true;
             consensus.fPoPSHardened = true;
             consensus.nPoPSKernelV2Height = 0; // active from genesis
+            // Dormant: the activation height is scheduled separately, once
+            // stakers have upgraded (see Params::nPoSPhiCommitmentHeight).
+            consensus.nPoSPhiCommitmentHeight = std::numeric_limits<int>::max();
             consensus.nPePoSMinStakeAmount = 10000 * COIN;
             consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
             consensus.nStakedCommitmentLimit = 16;
@@ -548,6 +557,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             consensus.fBLSCT = false;
             consensus.fPoPSHardened = true;
             consensus.nPoPSKernelV2Height = 0; // active from genesis
+            // Inert here: the rule only applies with fBLSCT, which is false on
+            // regtest. blsctregtest is where it is exercised.
+            consensus.nPoSPhiCommitmentHeight = std::numeric_limits<int>::max();
             consensus.nPePoSMinStakeAmount = 10000 * COIN;
             consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
             consensus.nStakedCommitmentLimit = 16;
@@ -687,6 +699,10 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             consensus.fBLSCT = true;
             consensus.fPoPSHardened = true;
             consensus.nPoPSKernelV2Height = 0; // active from genesis
+            // Active from genesis so every staked block in the functional
+            // suite carries the commitment; -posphicommitheight=N moves it so
+            // a test can cross the activation mid-chain.
+            consensus.nPoSPhiCommitmentHeight = opts.pos_phi_commitment_height.value_or(0);
             consensus.nPePoSMinStakeAmount = 100 * COIN;
             consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
             consensus.nStakedCommitmentLimit = 16;

@@ -1089,8 +1089,11 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         CBlock proposal;
 
         // getblocktemplate refuses a signet node's template unless the
-        // request says it understands the signet rule; other chains ignore it.
-        std::string template_request = "{\"rules\": [\"signet\"], \"coinbasedest\": \"" + coinbaseDest + "\"";
+        // request says it understands the signet rule, and refuses any
+        // template whose block must commit to the proof's phi unless it says
+        // it understands phicommit (see pops_phi_commitment below). A rule the
+        // node does not require is ignored.
+        std::string template_request = "{\"rules\": [\"signet\", \"phicommit\"], \"coinbasedest\": \"" + coinbaseDest + "\"";
         if (fDelegated && operatorFeeBps > 0) {
             template_request += ", \"coinbasefeedest\": \"" + operatorAddress + "\", \"coinbasefeebps\": " + ToString(operatorFeeBps);
         }

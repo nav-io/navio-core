@@ -204,6 +204,25 @@ struct Params {
      */
     int nPoPSKernelV2Height{0};
     /**
+     * Block height from which the coinbase of a proof-of-stake block must
+     * commit to the set-membership image point `phi` of the block's posProof
+     * (see blsct::PosPhiCommitmentScript). The block hash does not cover
+     * posProof, while the V2 kernel hash, which is stored in the block index
+     * and feeds the stake modifier, is computed from `phi`; the commitment
+     * makes the block hash fix `phi`, and with it the kernel hash. Only
+     * enforced at heights where the V2 kernel is also active
+     * (nPoPSKernelV2Height), because only there is `phi` independent of the
+     * block's transactions. Set to std::numeric_limits<int>::max() to keep it
+     * dormant until an activation height is chosen.
+     *
+     * Blocks that are already connected are not checked again on upgrade. A
+     * node that connected blocks above this height before it enforced the
+     * rule (an older version, or a different height) keeps them in its active
+     * chain; restarting with -reindex-chainstate reconnects them under the
+     * rule (ConnectBlock checks it too).
+     */
+    int nPoSPhiCommitmentHeight{std::numeric_limits<int>::max()};
+    /**
      * Hard finality checkpoints. (height -> expected block hash).
      * Any fork whose block at a listed height has a different hash is
      * rejected, regardless of accumulated work. Populated per-release from

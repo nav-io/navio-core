@@ -167,6 +167,9 @@ public:
         // -blsctlastpowheight=N, so tests can get past the switch to proof of
         // stake.
         std::optional<int> last_pow_height{};
+        // Override for Consensus::Params::nPoSPhiCommitmentHeight, via
+        // -posphicommitheight=N. Unset keeps it active from genesis.
+        std::optional<int> pos_phi_commitment_height{};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

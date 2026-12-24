@@ -320,4 +320,10 @@ uint256 CalculateKernelHash(const CBlockIndex* pindexPrev, const CBlock& block, 
         block.nTime,
         params.fPoPSHardened);
 }
+
+bool PosPhiCommitmentRequired(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    const int height = pindexPrev->nHeight + 1;
+    return height >= params.nPoSPhiCommitmentHeight && height >= params.nPoPSKernelV2Height;
+}
 } // namespace blsct

@@ -2527,6 +2527,44 @@ static bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nS
     return true;
 }
 
+/** Enforce the coinbase commitment to the PoS proof's phi
+ *  (Consensus::Params::nPoSPhiCommitmentHeight, see blsct::CheckPosPhiCommitment).
+ *
+ *  The coinbase is covered by the block hash, so a coinbase with no commitment,
+ *  or with more than one, is wrong in every copy of the block: BLOCK_CONSENSUS.
+ *  posProof is not covered by the block hash, so a proof whose phi differs from
+ *  the committed one condemns only this copy of the body, as a failing proof
+ *  does: BLOCK_MUTATED, which leaves the hash unmarked and the body unstored
+ *  (or, in ConnectBlock, drops the stored body) so the copy that matches the
+ *  commitment is still accepted.
+ *
+ *  Cheap (one hash), and depends only on the block and pindexPrev, so it runs in
+ *  ContextualCheckBlock, before the block is stored or its proof is verified,
+ *  and again in ConnectBlock for blocks that reach it without that check
+ *  (-reindex-chainstate, or a body stored by an earlier version). */
+static bool CheckPosPhiCommitment(const CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& params, BlockValidationState& state)
+{
+    if (!params.fBLSCT || !block.IsProofOfStake() || pindexPrev == nullptr ||
+        !blsct::PosPhiCommitmentRequired(pindexPrev, params)) {
+        return true;
+    }
+    switch (blsct::CheckPosPhiCommitment(*block.vtx[0], block.posProof.setMemProof.phi)) {
+    case blsct::PosPhiCommitmentResult::OK:
+        return true;
+    case blsct::PosPhiCommitmentResult::MISSING:
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-pos-phi-commitment-missing",
+                             "proof-of-stake coinbase does not commit to the proof's phi");
+    case blsct::PosPhiCommitmentResult::MULTIPLE:
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-pos-phi-commitment-multiple",
+                             "proof-of-stake coinbase has more than one phi commitment");
+    case blsct::PosPhiCommitmentResult::MISMATCH:
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blsct-pos-phi-commitment",
+                             "proof's phi does not match the coinbase commitment");
+    } // no default case, so the compiler can warn about missing cases
+    Assert(false);
+    return false;
+}
+
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins.
  *  Validity checks that depend on the UTXO set are also done; ConnectBlock()
  *  can fail if those validity checks fail (among other reasons). */
@@ -2635,6 +2673,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (params.GetConsensus().fBLSCT && params.GetConsensus().BLSCTCurveAtHeight(pindex->nHeight) != blsct::DEFAULT_CURVE) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, blsct::REJECT_BAD_CURVE_VERSION,
                              "BLSCT curve at this height is not supported by this version");
+    }
+
+    // ContextualCheckBlock already ran this for blocks accepted by this
+    // version, but not for blocks connected without it; see
+    // CheckPosPhiCommitment. It must hold before the kernel hash, which is
+    // computed from phi, is stored below. Like the proof itself, skipped for
+    // block templates (fCheckPOS false), which have no proof yet.
+    if (fCheckPOS && !CheckPosPhiCommitment(block, pindex->pprev, params.GetConsensus(), state)) {
+        return error("%s: %s", __func__, state.ToString());
     }
 
     uint256 pos_kernel_hash;
@@ -3782,7 +3829,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
             if (state.IsInvalid()) {
                 InvalidBlockFound(pindexNew, state);
                 if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
-                    m_chainman.DiscardBlockData(pindexNew);
+                    m_chainman.DiscardBlockData(pindexNew, state.GetRejectReason());
                 }
             }
             return error("%s: ConnectBlock %s failed, %s", __func__, pindexNew->GetBlockHash().ToString(), state.ToString());
@@ -4562,12 +4609,12 @@ static bool PosProofExceedsBlockLimits(const CBlock& block)
     return over && !over_without_proof;
 }
 
-void ChainstateManager::DiscardBlockData(CBlockIndex* pindex)
+void ChainstateManager::DiscardBlockData(CBlockIndex* pindex, const std::string& reason)
 {
     AssertLockHeld(cs_main);
     assert(pindex);
-    LogPrintf("Discarding the stored copy of block %s: its proof of stake does not verify. It will be downloaded again.\n",
-              pindex->GetBlockHash().ToString());
+    LogPrintf("Discarding the stored copy of block %s (%s): its proof of stake does not match the block. It will be downloaded again.\n",
+              pindex->GetBlockHash().ToString(), reason);
 
     // Erase from the candidate sets before touching nSequenceId:
     // CBlockIndexWorkComparator orders by nChainWork, then nSequenceId, then
@@ -4944,7 +4991,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
  *  in ConnectBlock().
  *  Note that -reindex-chainstate skips the validation that happens here!
  */
-static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev)
+static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev, bool check_pos_proof = true)
 {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
 
@@ -4997,6 +5044,11 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         // posProof is not covered by the block hash either.
         return state.Invalid(PosProofExceedsBlockLimits(block) ? BlockValidationResult::BLOCK_MUTATED : BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
+    }
+
+    // Part of the proof-of-stake check: a block template has no proof yet.
+    if (check_pos_proof && !CheckPosPhiCommitment(block, pindexPrev, chainman.GetConsensus(), state)) {
+        return false;
     }
 
     return true;
@@ -5390,7 +5442,7 @@ bool TestBlockValidity(BlockValidationState& state,
         return error("%s: Consensus::ContextualCheckBlockHeader: %s", __func__, state.ToString());
     if (!CheckBlock(block, state, chainparams.GetConsensus(), fCheckPOW, fCheckMerkleRoot))
         return error("%s: Consensus::CheckBlock: %s", __func__, state.ToString());
-    if (!ContextualCheckBlock(block, state, chainstate.m_chainman, pindexPrev))
+    if (!ContextualCheckBlock(block, state, chainstate.m_chainman, pindexPrev, /*check_pos_proof=*/fCheckPOW))
         return error("%s: Consensus::ContextualCheckBlock: %s", __func__, state.ToString());
     if (!chainstate.ConnectBlock(block, state, &indexDummy, viewNew, true, fCheckPOW)) {
         return false;
