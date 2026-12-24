@@ -39,7 +39,13 @@ struct LazyPoints {
         const Elements<typename T::Scalar>& ss
     );
 
+    // Σ exp * base in constant time with respect to the exponents. Use this
+    // whenever any exponent may be secret (proving).
     Point Sum() const;
+
+    // Same result as Sum(), via the faster variable-time Pippenger MSM. Only
+    // for public exponents and bases (verification).
+    Point SumVartime() const;
 
     LazyPoints<T> operator+(const LazyPoints<T>& rhs) const;
     LazyPoints<T> operator+(const LazyPoint<T>& rhs) const;

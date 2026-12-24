@@ -552,7 +552,8 @@ bool RangeProofLogic<T>::VerifyProofs(
             lp.Add(LazyPoint<T>(pt.proof.Vs[i] - (gens.G * pt.proof.min_value), vs_exp[i]));
         }
 
-        Point total = lp.Sum();
+        // Verification: every base and exponent is public.
+        Point total = lp.SumVartime();
         if (used_fixed_base) total = total + fixed_base_sum;
         if (!total.IsZero()) {
             abort_flag.store(true); // Signal abort if verification fails

@@ -53,24 +53,42 @@ struct BlstUtil {
     static BlstG1Point MSMConstTime(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0,
                                     const blsct::Common::ThreadSpawner& spawn = blsct::Common::SpawnThread);
 
-    // Process-wide thread count used by MultiplyLazyPoints when `threads`
+    // Process-wide thread count used by MultiplyLazyPoints(Vartime) when `threads`
     // is 0: 1 == single-threaded (the default), 0 == hardware_concurrency().
     static void SetDefaultThreads(size_t threads);
     static size_t DefaultThreads();
 
-    // using template to avoid circular dependency problem with Blst class
+    // using template to avoid circular dependency problem with Blst class.
+    // Constant-time (MSMConstTime): the default, for provers.
     template <typename T>
     static BlstG1Point MultiplyLazyPoints(const std::vector<LazyPoint<T>>& points)
     {
         std::vector<BlstG1Point> bases;
+        std::vector<BlstScalar> exps; // BlstScalar wipes itself on destruction
+        SplitLazyPoints(points, bases, exps);
+        return MSMConstTime(bases.data(), exps.data(), bases.size(), 0);
+    }
+
+    // Variable-time (Pippenger, MSM): only for public scalars (verifiers).
+    template <typename T>
+    static BlstG1Point MultiplyLazyPointsVartime(const std::vector<LazyPoint<T>>& points)
+    {
+        std::vector<BlstG1Point> bases;
         std::vector<BlstScalar> exps;
+        SplitLazyPoints(points, bases, exps);
+        return MSM(bases.data(), exps.data(), bases.size(), 0);
+    }
+
+private:
+    template <typename T>
+    static void SplitLazyPoints(const std::vector<LazyPoint<T>>& points, std::vector<BlstG1Point>& bases, std::vector<BlstScalar>& exps)
+    {
         bases.reserve(points.size());
         exps.reserve(points.size());
         for (const auto& point : points) {
             bases.push_back(point.m_base);
             exps.push_back(point.m_exp);
         }
-        return MSM(bases.data(), exps.data(), bases.size(), 0);
     }
 };
 

@@ -75,6 +75,16 @@ struct Tester {
 
         BOOST_CHECK((ps3.Sum()) == (ps2.Sum()));
     }
+
+    static void TestSumVartimeMatchesSum() {
+        for (const size_t n : {0, 1, 7, 40}) {
+            LazyPoints<T> ps;
+            for (size_t i = 0; i < n; ++i) {
+                ps.Add(Point::Rand(), i == 0 ? Scalar(0) : Scalar::Rand());
+            }
+            BOOST_CHECK(ps.Sum() == ps.SumVartime());
+        }
+    }
 };
 
 BOOST_FIXTURE_TEST_SUITE(lazy_points_tests, BasicTestingSetup)
@@ -97,6 +107,11 @@ BOOST_AUTO_TEST_CASE(test_lazy_points_add_lazy_points_to_lazy_points)
 BOOST_AUTO_TEST_CASE(test_lazy_points_add_lazy_points_to_lazy_point)
 {
     Tester<Blst>::TestAddLazyPointsToLazyPoint();
+}
+
+BOOST_AUTO_TEST_CASE(test_lazy_points_sum_vartime_matches_sum)
+{
+    Tester<Blst>::TestSumVartimeMatchesSum();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
