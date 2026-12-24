@@ -4729,7 +4729,7 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
             std::string nonce_hex = request.params[1].get_str();
             std::vector<unsigned char> nonce_bytes = ParseHex(nonce_hex);
             if (nonce_bytes.size() != blsct::PublicKey::SIZE) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "Nonce must be 48 bytes (96 hex characters)");
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Nonce must be %d bytes (%d hex characters)", blsct::PublicKey::SIZE, 2 * blsct::PublicKey::SIZE));
             }
             blsct::PublicKey nonce_pubkey(nonce_bytes);
             if (!nonce_pubkey.IsValid()) {
@@ -4934,8 +4934,8 @@ static RPCHelpMan verifyblsmessage()
             std::vector<unsigned char> public_key_bytes;
             try {
                 public_key_bytes = ParseHex(public_key_hex);
-                if (public_key_bytes.size() != 48) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Public key must be 48 bytes (96 hex characters)");
+                if (public_key_bytes.size() != blsct::PublicKey::SIZE) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Public key must be %d bytes (%d hex characters)", blsct::PublicKey::SIZE, 2 * blsct::PublicKey::SIZE));
                 }
             } catch (const std::exception& e) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid public key hex string: %s", e.what()));
@@ -4945,8 +4945,8 @@ static RPCHelpMan verifyblsmessage()
             std::vector<unsigned char> signature_bytes;
             try {
                 signature_bytes = ParseHex(signature_hex);
-                if (signature_bytes.size() != 96) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "Signature must be 96 bytes (192 hex characters)");
+                if (signature_bytes.size() != static_cast<size_t>(blsct::Signature::SERIALIZATION_SIZE)) {
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Signature must be %d bytes (%d hex characters)", blsct::Signature::SERIALIZATION_SIZE, 2 * blsct::Signature::SERIALIZATION_SIZE));
                 }
             } catch (const std::exception& e) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("Invalid signature hex string: %s", e.what()));

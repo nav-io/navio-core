@@ -41,7 +41,7 @@ struct DelegationRequest {
 };
 
 //! Size of a compressed G1 point (ephemeral and delegate public keys).
-constexpr size_t DELEGATION_POINT_SIZE = 48;
+constexpr size_t DELEGATION_POINT_SIZE = BlstG1Point::SERIALIZATION_SIZE;
 
 //! Returns true if the vector looks like a stake-delegation payload
 //! (magic + version prefix). Cheap filter before attempting decryption.

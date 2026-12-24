@@ -77,8 +77,9 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
 
         const auto deployment_name{arg.substr(0, found)};
         if (deployment_name == "bls24") {
-            // Consensus::Params::nBLS24_509Height is a placeholder: there is
-            // no BLS24-509 backend, so it cannot be activated, even on regtest.
+            // Consensus::Params::nBLS24_509Height is a placeholder: no
+            // consensus code runs on BLS24-509 (its backend is test-only), so
+            // it cannot be activated, even on regtest.
             throw std::runtime_error(strprintf("Invalid name (%s) for -testactivationheight=name@height: the BLS24-509 curve switch is reserved and cannot be activated in this version.", arg));
         }
         if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
@@ -144,8 +145,9 @@ void ReadBLSCTRegTestArgs(const ArgsManager& args, CChainParams::BLSCTRegTestOpt
 
         const auto deployment_name{arg.substr(0, found)};
         if (deployment_name == "bls24") {
-            // Consensus::Params::nBLS24_509Height is a placeholder: there is
-            // no BLS24-509 backend, so it cannot be activated, even on regtest.
+            // Consensus::Params::nBLS24_509Height is a placeholder: no
+            // consensus code runs on BLS24-509 (its backend is test-only), so
+            // it cannot be activated, even on regtest.
             throw std::runtime_error(strprintf("Invalid name (%s) for -testactivationheight=name@height: the BLS24-509 curve switch is reserved and cannot be activated in this version.", arg));
         }
         if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
