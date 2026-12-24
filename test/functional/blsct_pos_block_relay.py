@@ -186,13 +186,25 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.sync_all()
         for i in range(self.num_nodes - 1):
             self.disconnect_nodes(i, i + 1)
-        parent = node.getbestblockhash()
+        height_before = node.getblockcount()
+        parent = node.getblockhash(height_before)
         dest = wallet.getnewaddress(label="staker", address_type="blsct")
-        b1_hash, b1_hex = stake_one_block(self, node, "w", dest)
-        b2_hash, b2_hex = stake_one_block(self, node, "w", dest)
-        b3_hash, b3_hex = stake_one_block(self, node, "w", dest)
+        while node.getblockcount() < height_before + 3:
+            stake_one_block(self, node, "w", dest)
+        # Read B1, B2, B3 by height rather than as the tip: navio-staker can
+        # stake an extra block before it stops.
+        b1_hash = node.getblockhash(height_before + 1)
+        b1_hex = node.getblock(b1_hash, 0)
+        b2_hash = node.getblockhash(height_before + 2)
+        b2_hex = node.getblock(b2_hash, 0)
+        b3_hash = node.getblockhash(height_before + 3)
+        b3_hex = node.getblock(b3_hash, 0)
+        for b_hex in (b1_hex, b2_hex, b3_hex):
+            assert from_hex(CBlock(), b_hex).IsProofOfStake()
+        assert_equal(from_hex(CBlock(), b1_hex).hashPrevBlock, int(parent, 16))
         assert_equal(from_hex(CBlock(), b2_hex).hashPrevBlock, int(b1_hash, 16))
         assert_equal(from_hex(CBlock(), b3_hex).hashPrevBlock, int(b2_hash, 16))
+        tip = node.getbestblockhash()
         for victim in self.nodes[1:]:
             assert_equal(victim.getbestblockhash(), parent)
 
@@ -245,13 +257,15 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         assert_equal(victim.getbestblockhash(), b1_hash)
         self.assert_not_invalid(victim, b2_hash)
         self.connect_nodes(3, 0)
-        self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
+        self.wait_until(lambda: victim.getbestblockhash() == tip)
+        assert_equal(victim.getblockhash(height_before + 3), b3_hash)
 
         self.log.info("A stored copy whose set-membership proof fails is dropped on connect, and the real block is downloaded")
         victim = self.nodes[4]
         self.store_altered_b2(victim, b1_hex, b2_hex, b2_hash, b3_hex, "omega")
         self.connect_nodes(4, 0)
-        self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
+        self.wait_until(lambda: victim.getbestblockhash() == tip)
+        assert_equal(victim.getblockhash(height_before + 3), b3_hash)
 
         self.log.info("A peer already past a discarded block is asked for it again")
         victim = self.nodes[5]
@@ -264,7 +278,8 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         assert_equal(victim.getbestblockhash(), own_hash)
         with victim.assert_debug_log([f"Discarding the stored copy of block {b1_hash}"]):
             self.connect_nodes(5, 0)
-            self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
+            self.wait_until(lambda: victim.getbestblockhash() == tip)
+        assert_equal(victim.getblockhash(height_before + 3), b3_hash)
 
         self.log.info("All nodes agree on the chain")
         for i in range(1, self.num_nodes - 1):

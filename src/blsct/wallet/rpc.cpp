@@ -211,9 +211,11 @@ static std::optional<BuiltTransaction> BuildUnconflicted(wallet::CWallet& wallet
         for (const CTxIn& in : res->tx.vin) {
             if (!wallet.chain().isSpentInMempool(in.prevout) || !excluded.insert(in.prevout).second) continue;
             rebuild = true;
-            // A stake operation can succeed without a commitment it left out,
-            // so say so. Never log other coins: that could tell which of them
-            // back a served cover candidate.
+            // Only reached on the conflict path, so the per-input findCoins
+            // lookup never runs on a normal send. A stake operation can succeed
+            // without a commitment it left out, so say so. Never log other
+            // coins: that could tell which of them back a served cover
+            // candidate.
             std::map<COutPoint, Coin> coins;
             coins[in.prevout];
             wallet.chain().findCoins(coins);
@@ -636,7 +638,7 @@ static void EnsureSpendKeyAvailable(const wallet::CWallet& wallet)
     // A wallet without a key manager is left to the RPC's own checks.
     const blsct::KeyMan* blsct_km = wallet.GetBLSCTKeyMan();
     if (blsct_km && blsct_km->LacksSpendKeyByDesign()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "This is a watch-only / audit-key wallet with no private spend key. Use the wallet that holds the spend key.");
+        throw JSONRPCError(RPC_WALLET_ERROR, "This wallet has no private spend key. Use the wallet that holds the spend key.");
     }
 }
 
@@ -5182,9 +5184,7 @@ RPCHelpMan deriveblsctspendingkey()
         "\nDerive the private spending key for an HTLC/atomic-swap output.\n"
         "Given the blinding key used when creating the output and a BLSCT address owned by this wallet,\n"
         "returns the private spending key needed to spend via the corresponding script branch.\n"
-        "\nNOTE: this RPC only works correctly with the wallet's top-level (default) BLSCT address.\n"
-        "Sub-addresses use a different spend-key point (D = sk + H(vk,i,j)·G) and will not derive\n"
-        "the correct spending key with this call.\n" +
+        "Works for any BLSCT address (including sub-addresses) owned by this wallet.\n" +
             wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"blinding_key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte blinding key (hex) used when creating the HTLC output"},

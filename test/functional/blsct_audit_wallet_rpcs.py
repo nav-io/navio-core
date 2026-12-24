@@ -20,7 +20,7 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
-NO_SPEND_KEY = ("This is a watch-only / audit-key wallet with no private spend key. "
+NO_SPEND_KEY = ("This wallet has no private spend key. "
                 "Use the wallet that holds the spend key.")
 NEEDS_UNLOCK = "Please enter the wallet passphrase with walletpassphrase first"
 ONLY_BLSCT = "Only BLSCT wallets are supported by this command"

@@ -100,4 +100,20 @@ BOOST_AUTO_TEST_CASE(newest_block_older_than_the_oldest)
     CheckSpacing(chain.Spacing(10), 0, 1);
 }
 
+BOOST_AUTO_TEST_CASE(scan_is_bounded)
+{
+    // Window 2 bounds the walk to 20 blocks; a PoS block buried deeper than
+    // that behind PoW blocks is not reached.
+    std::vector<Block> blocks;
+    blocks.reserve(25);
+    blocks.push_back({true, 100});
+    for (int i = 0; i < 22; ++i) {
+        blocks.push_back({false, static_cast<uint32_t>(200 + i * 10)});
+    }
+    blocks.push_back({true, 1000});
+    const Chain chain{blocks};
+    BOOST_CHECK(!chain.Spacing(2));
+    CheckSpacing(chain.Spacing(3), 900, 1);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
