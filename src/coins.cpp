@@ -12,7 +12,7 @@
 #include <util/trace.h>
 
 #include <future>
-#include <thread>
+#include <system_error>
 
 bool CCoinsView::GetCoin(const COutPoint& outpoint, Coin& coin) const { return false; }
 bool CCoinsView::GetToken(const uint256& tokenId, blsct::TokenEntry& token) const { return false; }
@@ -308,7 +308,12 @@ bool GetCoinReadOnly(const CCoinsView* v, const COutPoint& outpoint, Coin& coin)
 }
 } // namespace
 
-void CCoinsViewCache::BatchPrefetch(const std::vector<COutPoint>& outpoints, size_t threads) const
+std::future<void> CCoinsViewCache::SpawnPrefetchWorker(std::function<void()> fn)
+{
+    return std::async(std::launch::async, std::move(fn));
+}
+
+void CCoinsViewCache::BatchPrefetch(const std::vector<COutPoint>& outpoints, size_t threads, const PrefetchSpawner& spawn) const
 {
     if (outpoints.empty()) return;
 
@@ -323,11 +328,11 @@ void CCoinsViewCache::BatchPrefetch(const std::vector<COutPoint>& outpoints, siz
     if (to_fetch.empty()) return;
 
     const size_t n = to_fetch.size();
-    // At most `threads` workers (the caller's -par budget), and at most 4:
-    // benched at 2252 inputs, 4 threads hit ~413 ms vs 8 threads at ~430 ms
-    // on an 8-core host. Diminishing returns past 4
+    // At most `threads` readers (the caller's -par budget), this thread
+    // included, and at most 4: benched at 2252 inputs, 4 threads hit ~413 ms
+    // vs 8 threads at ~430 ms on an 8-core host. Diminishing returns past 4
     // because LevelDB is page-cache bound and Coin deserialisation has
-    // fixed per-item cost; beyond 4 workers the per-thread partition gets
+    // fixed per-item cost; beyond 4 readers the per-thread partition gets
     // small enough that std::async dispatch overhead eats the gain. Plus
     // smaller parallelism leaves cores for the concurrently running PoS
     // verify future + script check queue.
@@ -354,20 +359,32 @@ void CCoinsViewCache::BatchPrefetch(const std::vector<COutPoint>& outpoints, siz
         }
     };
 
-    if (num_threads == 1) {
-        fetch_range(0, n);
-    } else {
-        std::vector<std::future<void>> futures;
-        futures.reserve(num_threads);
-        const size_t chunk = (n + num_threads - 1) / num_threads;
-        for (size_t t = 0; t < num_threads; ++t) {
-            const size_t lo = t * chunk;
-            const size_t hi = std::min(n, lo + chunk);
-            if (lo >= hi) break;
-            futures.push_back(std::async(std::launch::async, fetch_range, lo, hi));
+    const size_t chunk = (n + num_threads - 1) / num_threads;
+    auto fetch_chunk = [&](size_t t) {
+        fetch_range(t * chunk, std::min(n, (t + 1) * chunk));
+    };
+
+    // Declared after everything the workers use: if this thread's own reads
+    // throw, the futures are destroyed first, which waits for the workers.
+    std::vector<std::future<void>> futures;
+    futures.reserve(num_threads - 1);
+    size_t t = 1;
+    for (; t < num_threads; ++t) {
+        // Prefetching is only an optimisation, and a std::system_error
+        // escaping here would propagate out of ConnectBlock; run with the
+        // workers we did get instead.
+        try {
+            futures.push_back(spawn([&fetch_chunk, t] { fetch_chunk(t); }));
+        } catch (const std::system_error&) {
+            break;
         }
-        for (auto& f : futures) f.get();
     }
+    // This thread reads chunk 0 and every chunk that got no worker.
+    fetch_chunk(0);
+    for (; t < num_threads; ++t) {
+        fetch_chunk(t);
+    }
+    for (auto& f : futures) f.get();
 
     // Populate cacheCoins serially: emplace mutates the map which is not
     // thread-safe. cachedCoinsUsage only changes here so no lock needed.
