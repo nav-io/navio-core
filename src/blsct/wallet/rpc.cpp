@@ -2955,7 +2955,9 @@ RPCHelpMan consolidate()
             {"max_txs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum number of consolidation transactions to create this call (default 1)."},
             {"max_inputs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum outputs to merge per transaction (default and hard cap: the per-transaction input limit)."},
         },
-        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in)."}}},
+        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in). "
+                                                                                              "A staker combines a block's transactions into one, so the id that confirms can differ, and getrawtransaction then does not find this one. "
+                                                                                              "The new coin each transaction pays back keeps its output id: listblsctunspent shows it once confirmed (or with minconf 0), and gettxfromoutputhash takes that outid and returns the transaction holding it."}}},
         RPCExamples{
             HelpExampleCli("consolidate", "5") + HelpExampleRpc("consolidate", "5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
