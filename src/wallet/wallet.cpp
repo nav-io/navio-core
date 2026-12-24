@@ -2216,9 +2216,10 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
     }
 
     auto try_updating_state = [](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
-        // If the orig tx was not in block/mempool, none of its spends can be.
-        assert(!wtx.isConfirmed());
-        assert(!wtx.InMempool());
+        // A spend of an output of a block tx can be live although the block tx
+        // is not: after a reorg, a send it merged creates that output too. Such
+        // a spend, and what follows from it, is not this tx's to abandon.
+        if (wtx.isConfirmed() || wtx.InMempool()) return TxUpdate::UNCHANGED;
         // If already conflicted or abandoned, no need to set abandoned
         if (!wtx.isConflicted() && !wtx.isAbandoned()) {
             wtx.m_state = TxStateInactive{/*abandoned=*/true};
@@ -2254,6 +2255,10 @@ void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, c
         return;
 
     auto try_updating_state = [&](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        // As in AbandonTransaction(): what is live is not conflicted by way of
+        // an output another live tx creates too. hashTx is what the block does
+        // conflict, whatever the wallet still records of it in the mempool.
+        if (wtx.GetHash() != hashTx && (wtx.InMempool() || wtx.isConfirmed())) return TxUpdate::UNCHANGED;
         if (conflictconfirms < GetTxDepthInMainChain(wtx)) {
             // Block is 'more conflicted' than current confirm; update.
             // Mark transaction as conflicted with this block.

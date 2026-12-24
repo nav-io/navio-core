@@ -151,6 +151,7 @@ BASE_SCRIPTS = [
     'rpc_txoutproof.py',
     'wallet_listreceivedby.py',
     'wallet_abandonconflict.py',
+    'wallet_blsct_abandon_reorg.py',
     'feature_reindex.py',
     'feature_reindex_readonly.py',
     'wallet_labels.py',
