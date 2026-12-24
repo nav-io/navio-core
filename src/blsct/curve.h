@@ -35,7 +35,7 @@ namespace blsct {
 //! wallet HD-chain curve tag) and must never be renumbered.
 enum class CurveId : uint8_t {
     BLS12_381 = 0, //!< The only curve BLSCT runs on today.
-    BLS24_509 = 1, //!< Reserved contingency curve (doc/research/bls-curve-size-2026.md). Not supported.
+    BLS24_509 = 1, //!< Reserved contingency curve (see doc/design/blsct-curve-agility.md). Not supported.
 };
 
 //! Number of CurveId values; reserved ids beyond this are unknown.
@@ -96,7 +96,7 @@ struct CurveTraits<CurveId::BLS12_381> {
 
 /**
  * BLS24-509 (k = 24, 509-bit p, 409-bit r; the curve RELIC calls B24_P509).
- * RESERVED: sizes are those of the research doc (G1 64, G2 256, Fr 52
+ * RESERVED: sizes are those of the BLS24-509 parameters (G1 64, G2 256, Fr 52
  * bytes); the DSTs and generator salt are provisional placeholders that
  * only exist so nothing can collide with BLS12-381's. Fix them, together
  * with the hash-to-curve suites, when the backend exists.
