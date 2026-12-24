@@ -363,6 +363,7 @@ BASE_SCRIPTS = [
     'blsct_same_block_multi_send.py',
     'mempool_blsct_aggregate_confirm.py',
     'blsct_send_outputhash.py',
+    'blsct_send_mempool_spent.py',
     'blsct_aggregated_spend_no_phantom.py',
     'blsct_keypool_restore.py',
     'blsct_rescan_blockfilter.py',
