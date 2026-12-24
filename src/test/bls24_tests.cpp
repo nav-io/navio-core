@@ -850,6 +850,47 @@ BOOST_AUTO_TEST_CASE(vartime_paths_match_reference)
         BOOST_CHECK(*g2_msm_vartime(qs, ks_q) == want2);
     }
 
+    // Equal and opposite points under different scalars. Scalars k and k + 1
+    // split into GLV/GLS sub-scalars that agree in all but the lowest window
+    // (bar a rare carry), so in the Pippenger windows the two terms land in
+    // the same bucket: equal points must double there, opposite ones cancel
+    // and leave the bucket empty for the next point. (Equal scalars would be
+    // merged before the buckets, see merge_equal_scalars, so they cannot
+    // exercise this.) The terms come first, before the random filler, so
+    // each pair meets in otherwise empty buckets; the filler makes the MSM
+    // large enough for the batch-affine buckets (kAffineMin terms).
+    for (int rep = 0; rep < 4; ++rep) {
+        std::vector<G1> ps;
+        std::vector<G2> qs;
+        std::vector<Fr> ks;
+        G1 want1 = G1::infinity();
+        G2 want2 = G2::infinity();
+        const auto push = [&](const G1& p, const G2& q, const Fr& k) {
+            ps.push_back(p);
+            qs.push_back(q);
+            ks.push_back(k);
+            want1 += p.mul_generic(k);
+            want2 += q.mul_generic(k);
+        };
+        const Fr one = Fr::one();
+        const G1 p0 = g1.mul(rand_fr()), p1 = g1.mul(rand_fr()), p2 = g1.mul(rand_fr());
+        const G2 q0 = g2.mul(rand_fr()), q1 = g2.mul(rand_fr()), q2 = g2.mul(rand_fr());
+        const Fr k0 = rand_fr(), k1 = rand_fr(), k2 = rand_fr();
+        push(p0, q0, k0);
+        push(p0, q0, k0 + one); // doubling
+        push(p1, q1, k1);
+        push(-p1, -q1, k1 + one); // cancellation
+        push(p2, q2, k2);
+        push(-p2, -q2, k2 + one);       // cancellation ...
+        push(p2, q2, k2 + one + one);   // ... then the emptied bucket is reused
+        push(-p2, -q2, k2 + one + one + one);
+        for (int i = 0; i < 120; ++i) push(g1.mul(rand_fr()), g2.mul(rand_fr()), rand_fr());
+        BOOST_CHECK(*g1_msm_vartime(ps, ks) == want1);
+        BOOST_CHECK(*g2_msm_vartime(qs, ks) == want2);
+        // The constant-time MSM gives the same sum.
+        BOOST_CHECK(*g1_msm_ct(ps, ks) == want1);
+    }
+
     // Subgroup checks against [r]P == 0 on cofactor-torsion points [r]R,
     // and cofactor clearing against the complete-formula versions.
     for (int i = 0; i < 6; ++i) {
