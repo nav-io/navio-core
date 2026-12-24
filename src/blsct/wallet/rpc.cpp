@@ -905,8 +905,8 @@ static RPCHelpMan acceptquotewallet()
             // spent and its change is trusted without waiting for the mempool
             // sync callback. The received output is funded only by the
             // maker's inputs, so it stays out of the own-half set and
-            // untrusted until the swap confirms (see
-            // doc/release-notes-aggregated-send-trust.md). Our own fee is
+            // untrusted until the swap confirms (see CachedTxIsTrusted and
+            // #511). Our own fee is
             // what our half's fee outputs carry: nothing today, since the
             // maker's half funds the whole fee.
             const CTxDestination recv_dest{taker_recv.GetKeys()};

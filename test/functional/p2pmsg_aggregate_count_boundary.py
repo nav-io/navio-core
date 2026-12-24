@@ -80,6 +80,12 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.sync_blocks()
         assert txid not in self.nodes[0].getrawmempool(), "boundary aggregate did not confirm"
 
+    def mine_in_batches(self, node, count, address, batch_size=50):
+        while count > 0:
+            batch = min(batch_size, count)
+            self.generatetoblsctaddress(node, batch, address)
+            count -= batch
+
     def run_test(self):
         n0, n1 = self.nodes
         n0.createwallet(wallet_name="w0", blsct=True, storage_output=True)
@@ -95,14 +101,11 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.sync_blocks()
         # w2 holds exactly OWN_INPUTS coins, so a send of nearly all of it has
         # an own half of OWN_INPUTS inputs and nothing left to select. w0's
-        # blocks below mature them.
-        self.generatetoblsctaddress(n0, OWN_INPUTS, w2.getnewaddress(label="", address_type="blsct"))
+        # blocks below mature them. Mining is batched: one call for hundreds of
+        # BLSCT blocks can outlast the RPC timeout on a loaded CI runner.
+        self.mine_in_batches(n0, OWN_INPUTS, w2.getnewaddress(label="", address_type="blsct"))
         self.miner0 = w0.getnewaddress(label="", address_type="blsct")
-        remaining = 3 * OWN_INPUTS + 110
-        while remaining > 0:
-            batch = min(50, remaining)
-            self.generatetoblsctaddress(n0, batch, self.miner0)
-            remaining -= batch
+        self.mine_in_batches(n0, 3 * OWN_INPUTS + 110, self.miner0)
         self.sync_blocks()
         amounts = {Decimal(str(u["amount"])) for u in w0.listblsctunspent()}
         assert_equal(len(amounts), 1)
