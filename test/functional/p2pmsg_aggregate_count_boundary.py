@@ -12,9 +12,11 @@ below the consensus fee floor, the broadcast is rejected, the candidate is
 evicted and the wallet falls back to a plain transaction.
 
 Each aggregating wallet path is driven across the boundary: a default
-aggregated send, aggregatesend and consolidate. Finally an aggregatesend whose
-own half can fund the merge but not the count bytes on top is refused before
-anything is broadcast.
+aggregated send, aggregatesend and consolidate. aggregatesend is driven across
+it while a mempool transaction the wallet has forgotten spends one of the coins
+it would pick, so the rebuild for the count fee must leave that coin out too.
+Finally an aggregatesend whose own half can fund the merge but not the count
+bytes on top is refused before anything is broadcast.
 """
 
 from decimal import Decimal
@@ -80,6 +82,12 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.sync_blocks()
         assert txid not in self.nodes[0].getrawmempool(), "boundary aggregate did not confirm"
 
+    def mine_in_batches(self, node, count, address, batch_size=50):
+        while count > 0:
+            batch = min(batch_size, count)
+            self.generatetoblsctaddress(node, batch, address)
+            count -= batch
+
     def run_test(self):
         n0, n1 = self.nodes
         n0.createwallet(wallet_name="w0", blsct=True, storage_output=True)
@@ -95,14 +103,11 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.sync_blocks()
         # w2 holds exactly OWN_INPUTS coins, so a send of nearly all of it has
         # an own half of OWN_INPUTS inputs and nothing left to select. w0's
-        # blocks below mature them.
-        self.generatetoblsctaddress(n0, OWN_INPUTS, w2.getnewaddress(label="", address_type="blsct"))
+        # blocks below mature them. Mining is batched: one call for hundreds of
+        # BLSCT blocks can outlast the RPC timeout on a loaded CI runner.
+        self.mine_in_batches(n0, OWN_INPUTS, w2.getnewaddress(label="", address_type="blsct"))
         self.miner0 = w0.getnewaddress(label="", address_type="blsct")
-        remaining = 3 * OWN_INPUTS + 110
-        while remaining > 0:
-            batch = min(50, remaining)
-            self.generatetoblsctaddress(n0, batch, self.miner0)
-            remaining -= batch
+        self.mine_in_batches(n0, 3 * OWN_INPUTS + 110, self.miner0)
         self.sync_blocks()
         amounts = {Decimal(str(u["amount"])) for u in w0.listblsctunspent()}
         assert_equal(len(amounts), 1)
@@ -118,9 +123,20 @@ class P2PMsgAggregateCountBoundaryTest(BitcoinTestFramework):
         self.assert_merged_across_boundary(n0.getrawmempool()[0], cand_inputs)
         self.log.info("default aggregated send paid for its 3-byte input count")
 
+        # Equal coins sort the same way each time, so this send takes a coin
+        # the aggregatesend below would otherwise take.
+        before = set(n0.getrawmempool())
+        w0.sendtoblsctaddress(dest, 1)
+        forgotten, = set(n0.getrawmempool()) - before
+        n0.syncwithvalidationinterfacequeue()
+        taken = {vin["outid"] for vin in n0.getrawtransaction(forgotten, True)["vin"]}
+        w0.removeprunedfunds(forgotten)
+
         cand_inputs = self.serve_candidate()
         res = w0.aggregatesend(dest, amount, 16)
         assert_equal(res["candidates_merged"], 1)
+        assert forgotten in n0.getrawmempool()
+        assert not taken & {vin["outid"] for vin in n0.getrawtransaction(res["txid"], True)["vin"]}
         # The fee this boundary aggregate paid, and its size, for the
         # unfundable count fee case at the end.
         boundary_fee = n0.getmempoolentry(res["txid"])["fees"]["base"]

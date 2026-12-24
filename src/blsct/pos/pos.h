@@ -8,12 +8,22 @@
 #include <blsct/pos/helpers.h>
 #include <chain.h>
 
+#include <optional>
+
 namespace node {
 class BlockManager;
 }
 
 namespace blsct {
 const CBlockIndex* GetLastBlockIndex(const CBlockIndex* pindex, bool fProofOfStake);
+struct PosSpacing {
+    double average; //!< seconds
+    int gaps;       //!< number of gaps between proof-of-stake blocks averaged
+};
+// Average time between the most recent proof-of-stake blocks up to tip, over
+// at most window gaps. Proof-of-work blocks are skipped. Empty when there are
+// fewer than two proof-of-stake blocks.
+std::optional<PosSpacing> GetAveragePosSpacing(const CBlockIndex* tip, int window);
 unsigned int GetNextTargetRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock, const Consensus::Params& params);
 unsigned int CalculateNextTargetRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params& params);
 bool GetLastStakeModifier(const CBlockIndex* pindex, uint64_t& nStakeModifier, int64_t& nModifierTime) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
