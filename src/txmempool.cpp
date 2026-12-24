@@ -11,6 +11,7 @@
 #include <consensus/consensus.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
+#include <kernel/block_components.h>
 #include <logging.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
@@ -802,33 +803,10 @@ void CTxMemPool::removeStakedCommitmentConflicts(const CTransaction& tx)
     }
 }
 
-namespace {
-/** True if the block (given as the set of outids it spends and creates)
- * spends every input of tx and creates every one of its non-fee outputs.
- * Fee outputs are excluded because aggregation folds them into a single fee
- * output (see blsct::AggregateTransactions). A tx with no non-fee output is
- * never considered contained: its inputs alone do not identify it. */
-bool IsContainedIn(const CTransaction& tx,
-                   const std::unordered_set<uint256, SaltedTxidHasher>& block_spent,
-                   const std::unordered_set<uint256, SaltedTxidHasher>& block_created)
-{
-    for (const CTxIn& in : tx.vin) {
-        if (!block_spent.contains(in.prevout.hash)) return false;
-    }
-    bool has_output{false};
-    for (size_t i = 0; i < tx.vout.size(); ++i) {
-        if (tx.vout[i].IsFee()) continue;
-        if (!block_created.contains(tx.GetOutputId(i))) return false;
-        has_output = true;
-    }
-    return has_output;
-}
-} // namespace
-
 /**
  * Called when a block is connected. Removes from mempool.
  */
-void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigned int nBlockHeight)
+std::vector<CTransactionRef> CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigned int nBlockHeight)
 {
     AssertLockHeld(cs);
     std::vector<RemovedMempoolTransactionInfo> txs_removed_for_block;
@@ -841,7 +819,8 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     // its inputs and creates every one of its outputs. Remove those as BLOCK,
     // keeping their in-mempool descendants, before removeConflicts() would
     // evict them (and their descendants) for sharing inputs with the block.
-    for (const CTransactionRef& ptx : GetContainedInBlock(vtx)) {
+    const std::vector<CTransactionRef> contained{GetContainedInBlock(vtx)};
+    for (const CTransactionRef& ptx : contained) {
         txiter it = mapTx.find(ptx->GetHash());
         if (it == mapTx.end()) continue;
         setEntries stage;
@@ -867,19 +846,15 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
     GetMainSignals().MempoolTransactionsRemovedForBlock(txs_removed_for_block, nBlockHeight);
     lastRollingFeeUpdate = GetTime();
     blockSinceLastRollingFeeBump = true;
+    return contained;
 }
 
 std::vector<CTransactionRef> CTxMemPool::GetContainedInBlock(const std::vector<CTransactionRef>& vtx) const
 {
     AssertLockHeld(cs);
     std::unordered_set<uint256, SaltedTxidHasher> block_txids;
-    std::unordered_set<uint256, SaltedTxidHasher> block_spent;
-    std::unordered_set<uint256, SaltedTxidHasher> block_created;
-    for (const auto& tx : vtx) {
-        block_txids.insert(tx->GetHash());
-        for (const CTxIn& in : tx->vin) block_spent.insert(in.prevout.hash);
-        for (const Outid& outid : tx->GetOutputIds()) block_created.insert(outid);
-    }
+    for (const auto& tx : vtx) block_txids.insert(tx->GetHash());
+    const BlockOutids block_outids{vtx};
 
     // Candidates are the mempool spenders of the block's inputs that are not
     // themselves block transactions (those are removed by txid).
@@ -892,7 +867,7 @@ std::vector<CTransactionRef> CTxMemPool::GetContainedInBlock(const std::vector<C
             const CTransaction& candidate = *spender->second;
             if (block_txids.contains(candidate.GetHash())) continue;
             if (!seen.insert(candidate.GetHash()).second) continue;
-            if (!IsContainedIn(candidate, block_spent, block_created)) continue;
+            if (!block_outids.Contains(candidate)) continue;
             txiter it = mapTx.find(candidate.GetHash());
             if (it != mapTx.end()) contained.push_back(it);
         }
@@ -908,6 +883,26 @@ std::vector<CTransactionRef> CTxMemPool::GetContainedInBlock(const std::vector<C
     std::vector<CTransactionRef> ret;
     ret.reserve(contained.size());
     for (txiter it : contained) ret.push_back(it->GetSharedTx());
+    return ret;
+}
+
+std::vector<CTransactionRef> CTxMemPool::GetFeeOnlyInBlock(const std::vector<CTransactionRef>& vtx) const
+{
+    AssertLockHeld(cs);
+    const BlockOutids block_outids{vtx};
+    std::vector<CTransactionRef> ret;
+    std::unordered_set<uint256, SaltedTxidHasher> seen;
+    for (const auto& tx : vtx) {
+        for (const CTxIn& in : tx->vin) {
+            auto spender = mapNextTx.find(in.prevout);
+            if (spender == mapNextTx.end()) continue;
+            const CTransaction& candidate = *spender->second;
+            if (!seen.insert(candidate.GetHash()).second) continue;
+            if (!std::all_of(candidate.vout.begin(), candidate.vout.end(), [](const CTxOut& out) { return out.IsFee(); })) continue;
+            if (!block_outids.SpendsInputsOf(candidate)) continue;
+            if (auto it = mapTx.find(candidate.GetHash()); it != mapTx.end()) ret.push_back(it->GetSharedTx());
+        }
+    }
     return ret;
 }
 

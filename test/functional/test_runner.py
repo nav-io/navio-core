@@ -365,6 +365,7 @@ BASE_SCRIPTS = [
     'blsct_same_block_multi_send.py',
     'mempool_blsct_aggregate_confirm.py',
     'mempool_blsct_persist_reorg.py',
+    'mempool_blsct_reorg.py',
     'p2p_blsct_tx_relay.py',
     'blsct_send_outputhash.py',
     'blsct_send_mempool_spent.py',
