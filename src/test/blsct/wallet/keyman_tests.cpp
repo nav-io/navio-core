@@ -3,9 +3,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/wallet/hdchain.h>
+#include <blsct/wallet/helpers.h>
 #include <blsct/wallet/rpc.h>
 #include <blsct/wallet/txfactory.h>
 #include <blsct/wallet/verification.h>
+#include <test/blsct/refusing_spawner.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
@@ -643,6 +645,23 @@ BOOST_FIXTURE_TEST_CASE(audit_key_import_rejects_invalid_keys, TestingSetup)
 
     // View key zero.
     BOOST_CHECK(!import(std::vector<unsigned char>(view_vch.size(), 0), spend_vch));
+}
+
+BOOST_FIXTURE_TEST_CASE(view_tag_batch_refused_spawns, BasicTestingSetup)
+{
+    constexpr size_t threads{4};
+    const auto viewKey = BlstScalar::Rand();
+    std::vector<BlstG1Point> blindingKeys;
+    std::vector<uint64_t> serial;
+    for (size_t i = 0; i < 2 * blsct::kViewTagBatchSerialThreshold; ++i) {
+        blindingKeys.push_back(BlstG1Point::Rand());
+        serial.push_back(blsct::CalculateViewTag(blindingKeys.back(), viewKey));
+    }
+    for (const size_t allowed : {0, 2}) {
+        size_t attempts{0};
+        BOOST_CHECK(blsct::CalculateViewTagBatch(blindingKeys, viewKey, threads, RefusingSpawner(allowed, attempts)) == serial);
+        BOOST_CHECK_EQUAL(attempts, allowed + 1);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

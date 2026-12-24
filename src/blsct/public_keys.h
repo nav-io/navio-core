@@ -5,6 +5,7 @@
 #ifndef NAVIO_BLSCT_PUBLIC_KEYS_H
 #define NAVIO_BLSCT_PUBLIC_KEYS_H
 
+#include <blsct/common.h>
 #include <blsct/public_key.h>
 
 #include <span>
@@ -37,11 +38,12 @@ public:
 
     // Message augmentation scheme. `threads` caps the pairing worker pool;
     // 0 means std::thread::hardware_concurrency().
-    bool VerifyBatch(const std::vector<PublicKey::Message>& msgs, const Signature& sig, const bool& fVerifyTx = false, size_t threads = 0) const;
+    bool VerifyBatch(const std::vector<PublicKey::Message>& msgs, const Signature& sig, const bool& fVerifyTx = false, size_t threads = 0,
+                     const Common::ThreadSpawner& spawn = Common::SpawnThread) const;
 
 private:
     // Core operations
-    bool CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs, const Signature& sig, size_t threads) const;
+    bool CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs, const Signature& sig, size_t threads, const Common::ThreadSpawner& spawn) const;
 
     std::span<const PublicKey> m_pks;
 };

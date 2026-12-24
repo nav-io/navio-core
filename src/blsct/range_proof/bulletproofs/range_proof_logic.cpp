@@ -18,8 +18,6 @@
 #include <exception>
 #include <optional>
 #include <stdexcept>
-#include <system_error>
-#include <thread>
 #include <variant>
 #include <vector>
 
@@ -358,20 +356,7 @@ bool RangeProofLogic<T>::VerifyProofs(
                 do_one(idx);
             }
         };
-        std::vector<std::thread> pool;
-        pool.reserve(nthreads - 1);
-        for (size_t t = 1; t < nthreads; ++t) {
-            // A std::system_error escaping here would destroy `pool` with
-            // joinable threads and std::terminate; run with the workers we
-            // did get instead, which the shared counter lets drain every index.
-            try {
-                pool.emplace_back(worker);
-            } catch (const std::system_error&) {
-                break;
-            }
-        }
-        worker();
-        for (auto& th : pool) th.join();
+        blsct::Common::RunWorkers(nthreads, worker);
     }
 
     for (size_t idx = 0; idx < n; ++idx) {
