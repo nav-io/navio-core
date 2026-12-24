@@ -1460,7 +1460,8 @@ bool KeyMan::ExtractSpendingKeyFromScript(const CScript& script, blsct::PublicKe
     std::vector<unsigned char> vch;
     std::vector<unsigned char> lastData; // Keep track of the last data pushed
 
-    if (script.size() != 50) return false;
+    // <push PublicKey::SIZE> <pubkey> OP_BLSCHECKSIG
+    if (script.size() != blsct::PublicKey::SIZE + 2) return false;
 
     while (pc < script.end()) {
         if (!script.GetOp(pc, opcode, vch)) {
@@ -1469,7 +1470,7 @@ bool KeyMan::ExtractSpendingKeyFromScript(const CScript& script, blsct::PublicKe
 
         if (opcode == OP_BLSCHECKSIG) {
             // We found OP_BLSCHECKSIG, the public key should be the last data pushed before this opcode
-            if (lastData.size() == 48) { // BLS public keys are 48 bytes
+            if (lastData.size() == blsct::PublicKey::SIZE) {
                 return spendingKey.SetVch(lastData);
             }
             return false;
