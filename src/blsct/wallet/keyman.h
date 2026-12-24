@@ -5,6 +5,7 @@
 #ifndef NAVIO_BLSCT_WALLET_KEYMAN_H
 #define NAVIO_BLSCT_WALLET_KEYMAN_H
 
+#include <blsct/common.h>
 #include <blsct/double_public_key.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
@@ -350,6 +351,22 @@ public:
         size_t sub_addresses;
     };
     DerivationCacheSizes GetDerivationCacheSizes() const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! An output's keys, for WarmDerivationCache().
+    struct OutputKeys {
+        BlstG1Point blinding_key;
+        //! Zero when the output has none (no hash id is derived then).
+        BlstG1Point spending_key;
+        uint16_t view_tag;
+    };
+    //! Fills the derivation cache for these outputs on up to `threads`
+    //! threads, so the first balance and listing calls after a wallet loads
+    //! do not derive them one by one. As elsewhere, only outputs whose view
+    //! tag matches are cached, and only those get a hash id derived. A thread
+    //! that cannot be started just leaves its share to the others (see
+    //! Common::RunWorkers()). Returns how many outputs were cached, or nullopt
+    //! without a view key.
+    std::optional<size_t> WarmDerivationCache(const std::vector<OutputKeys>& outputs, size_t threads,
+                                              const Common::ThreadSpawner& spawn = Common::SpawnThread) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     CTxDestination GetDestination(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     blsct::PrivateKey GetMasterSeedKey() const;
 

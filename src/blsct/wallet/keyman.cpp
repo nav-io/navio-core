@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blsct/common.h>
 #include <blsct/eip_2333/bls12_381_keygen.h>
 #include <blsct/wallet/keyman.h>
 #include <hash.h>
@@ -11,6 +12,10 @@
 #include <wallet/walletdb.h>
 
 #include <random.h>
+
+#include <atomic>
+#include <span>
+#include <thread>
 
 namespace blsct {
 bool KeyMan::IsHDEnabled() const
@@ -514,6 +519,66 @@ BlstG1Point KeyMan::CachedNonce(const BlstG1Point& blindingKey, std::optional<ui
     if (cache.key_epoch != epoch) return nonce;
     if (cache.nonces.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.nonces.emplace(std::move(key), nonce);
     return nonce;
+}
+
+std::optional<size_t> KeyMan::WarmDerivationCache(const std::vector<OutputKeys>& outputs, size_t threads, const Common::ThreadSpawner& spawn) const
+{
+    if (!fViewKeyDefined || !viewKey.IsValid()) return std::nullopt;
+    if (outputs.empty()) return 0;
+    const uint64_t epoch = GetKeyEpoch();
+    const BlstScalar view = viewKey.GetScalar();
+
+    struct Derived {
+        std::vector<unsigned char> blinding;
+        BlstG1Point nonce;
+        std::vector<unsigned char> hash_id_key;
+        CKeyID hash_id;
+        bool ok{false};
+    };
+    std::vector<Derived> out(outputs.size());
+
+    // A worker never throws (a malformed key just stays uncached), as
+    // RunWorkers() requires, and any number of them covers every output.
+    std::atomic<size_t> next{0};
+    auto worker = [&]() noexcept {
+        for (;;) {
+            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= outputs.size()) return;
+            try {
+                const OutputKeys& keys = outputs[i];
+                Derived& d = out[i];
+                d.nonce = CalculateNonce(keys.blinding_key, view);
+                BlstG1Point::BatchNormalize(std::span<BlstG1Point>{&d.nonce, 1});
+                // Not ours (bar a 2^-16 chance): cache nothing, as
+                // CachedNonce() would not.
+                if (keys.view_tag != static_cast<uint16_t>(ViewTagFromNonce(d.nonce))) continue;
+                d.blinding = keys.blinding_key.GetVch();
+                if (!keys.spending_key.IsZero()) {
+                    d.hash_id_key = d.nonce.GetVch();
+                    const std::vector<unsigned char> sp = keys.spending_key.GetVch();
+                    d.hash_id_key.insert(d.hash_id_key.end(), sp.begin(), sp.end());
+                    d.hash_id = CalculateHashId(d.nonce, keys.spending_key);
+                }
+                d.ok = true;
+            } catch (...) {
+            }
+        }
+    };
+    Common::RunWorkers(Common::PoolThreads(threads, outputs.size()), worker, spawn);
+
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.key_epoch != epoch) return 0; // keys changed meanwhile
+    size_t cached{0};
+    for (auto& d : out) {
+        if (!d.ok) continue;
+        ++cached;
+        if (cache.nonces.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.nonces.emplace(std::move(d.blinding), d.nonce);
+        if (!d.hash_id_key.empty() && cache.hash_ids.size() < MAX_DERIVATION_CACHE_ENTRIES) {
+            cache.hash_ids.emplace(std::move(d.hash_id_key), d.hash_id);
+        }
+    }
+    return cached;
 }
 
 CKeyID KeyMan::CachedHashId(const BlstG1Point& nonce, const BlstG1Point& spendingKey, std::optional<uint16_t> view_tag) const

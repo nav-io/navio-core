@@ -4661,6 +4661,35 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     walletInstance->m_spend_zero_conf_change = args.GetBoolArg("-spendzeroconfchange", DEFAULT_SPEND_ZEROCONF_CHANGE);
     walletInstance->m_signal_rbf = args.GetBoolArg("-walletrbf", DEFAULT_WALLET_RBF);
 
+    // Derive every output's ownership keys once, in parallel, instead of one
+    // by one on the first balance or listing call (20 s on a wallet with
+    // 40k transactions).
+    if (auto* blsct_km = walletInstance->GetBLSCTKeyMan()) {
+        LOCK(walletInstance->cs_wallet);
+        std::vector<blsct::KeyMan::OutputKeys> outputs;
+        auto add = [&](const CTxOut& out) {
+            if (!out.HasBLSCTKeys() || out.blsctData.blindingKey.IsZero()) return;
+            BlstG1Point spending = out.blsctData.spendingKey;
+            if (spending.IsZero()) {
+                blsct::PublicKey extracted;
+                if (blsct_km->ExtractSpendingKeyFromScript(out.scriptPubKey, extracted)) spending = extracted.GetG1Point();
+            }
+            outputs.push_back({out.blsctData.blindingKey, spending, out.blsctData.viewTag});
+        };
+        for (const auto& [_, wtx] : walletInstance->mapWallet) {
+            for (const CTxOut& out : wtx.tx->vout) add(out);
+        }
+        // Outputs of a transaction in mapWallet were added above.
+        for (const auto& [outpoint, wout] : walletInstance->mapOutputs) {
+            if (walletInstance->GetWalletTxFromOutpoint(outpoint) == nullptr) add(*wout.out);
+        }
+        const auto warm_start{SteadyClock::now()};
+        if (const auto cached = blsct_km->WarmDerivationCache(outputs, walletInstance->m_par_threads)) {
+            walletInstance->WalletLogPrintf("Derived ownership keys of %u of %u outputs in %dms\n", *cached, outputs.size(),
+                                            Ticks<std::chrono::milliseconds>(SteadyClock::now() - warm_start));
+        }
+    }
+
     walletInstance->WalletLogPrintf("Wallet completed loading in %15dms\n", Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 
     // Try to top up keypool. No-op if the wallet is locked.
