@@ -8,6 +8,7 @@
 
 #include <blsct/arith/blst/blst_init.h>
 #include <blsct/pos/helpers.h>
+#include <blsct/pos/proof.h>
 #include <blsct/range_proof/generators.h>
 #include <blsct/set_mem_proof/set_mem_proof_limits.h>
 #include <blsct/tokens/predicate_parser.h>
@@ -1196,6 +1197,37 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
         proposal.hashPrevBlock = uint256S(result.find_value("previousblockhash").get_str());
         proposal.vtx = UniValueArrayToTransactions(result.find_value("transactions").get_array());
 
+        // From nPoSPhiCommitmentHeight the coinbase must commit to the phi of
+        // the proof built below. phi depends only on the commitment opening
+        // (m, f) and eta_phi, which (V2) comes from the previous block alone,
+        // so it is known before the proof; the proof's Fiat-Shamir randomness
+        // covers the transactions, so recompute it over the changed coinbase.
+        // A node that predates the rule does not report it and does not
+        // enforce it.
+        const UniValue& pops_phi_commitment_val = result.find_value("pops_phi_commitment");
+        const bool phi_commitment = pops_phi_commitment_val.isBool() && pops_phi_commitment_val.get_bool();
+        std::optional<BlstG1Point> committed_phi;
+        if (phi_commitment) {
+            if (!bind_phi) {
+                LogPrintf("%s: [%s] node reports pops_phi_commitment without pops_bind_phi; gate misconfiguration. Refusing to stake.\n", __func__, walletName);
+                return std::nullopt;
+            }
+            if (proposal.vtx.empty() || !proposal.vtx[0]->IsCoinBase()) {
+                LogPrintf("%s: [%s] getblocktemplate returned no coinbase; cannot commit to phi. Not staking.\n", __func__, walletName);
+                return std::nullopt;
+            }
+            if (std::any_of(proposal.vtx[0]->vout.begin(), proposal.vtx[0]->vout.end(),
+                            [](const CTxOut& out) { return blsct::IsPosPhiCommitmentScript(out.scriptPubKey); })) {
+                LogPrintf("%s: [%s] getblocktemplate coinbase already carries a phi commitment. Not staking.\n", __func__, walletName);
+                return std::nullopt;
+            }
+            committed_phi = blsct::ProofOfStake::CalculatePhi(m, f, eta_phi);
+            CMutableTransaction coinbase{*proposal.vtx[0]};
+            blsct::AddPosPhiCommitment(coinbase, *committed_phi);
+            proposal.vtx[0] = MakeTransactionRef(std::move(coinbase));
+            eta_fiat_shamir = blsct::CalculateSetMemProofRandomnessV2(proposal.hashPrevBlock, modifier, proposal.vtx);
+        }
+
         const UniValue& signet_challenge = result.find_value("signet_challenge");
         if (signet_challenge.isNull()) {
             proposal.hashMerkleRoot = BlockMerkleRoot(proposal);
@@ -1237,6 +1269,10 @@ std::optional<CBlock> GetBlockProposal(const std::unique_ptr<BaseRequestHandler>
             kernel_hash = blsct::CalculateKernelHashWithChainWork(prev_time, modifier, prev_chainwork, proposal.nTime, proposal.posProof.setMemProof.phi, hardened);
         } else {
             kernel_hash = blsct::CalculateKernelHashWithChainWork(prev_time, modifier, prev_chainwork, proposal.nTime, hardened);
+        }
+        if (committed_phi && !(proposal.posProof.setMemProof.phi == *committed_phi)) {
+            LogPrintf("%s: [%s] proof phi does not match the coinbase commitment. Not staking.\n", __func__, walletName);
+            return std::nullopt;
         }
         auto valid = blsct::ProofOfStake(proposal.posProof).Verify(staked_elements, eta_fiat_shamir, eta_phi, kernel_hash, next_target, /*stats=*/nullptr, transcript_v2);
 
