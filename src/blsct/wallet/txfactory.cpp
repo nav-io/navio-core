@@ -342,7 +342,13 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
 
     if ((type == CreateTransactionType::NORMAL && !token_id.IsNull()) || type == CreateTransactionType::TX_MINT_TOKEN) {
         coins_params.token_id.SetNull();
-        coins_params.min_sum_amount = COIN;
+        // Surface all spendable native coins, not just enough to reach COIN in
+        // wallet-iteration order: the inner AddAvailableCoins filters out any
+        // output it cannot derive a spending key for and then selects
+        // largest-first up to the COIN limit. Stopping AvailableCoins early at
+        // min_sum_amount = COIN could return only a skipped coin (leaving zero
+        // inputs) or small outputs ahead of a large one.
+        coins_params.min_sum_amount = MAX_MONEY;
         AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN, /*coin_control=*/nullptr, excluded_inputs);
     }
 }

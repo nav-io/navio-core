@@ -943,7 +943,17 @@ wallet::isminetype KeyMan::IsMineMode(const CTxOut& txout, const std::optional<B
     }
 
     if (IsMine(txout.blsctData.spendingKey, txout.blsctData.viewTag, expectedNonce)) {
-        return spendable_kind();
+        if (txout.scriptPubKey.IsSpendable() || txout.IsStakedCommitment()) {
+            return spendable_kind();
+        }
+        // Custom scriptPubKey (e.g. a dual-auth HTLC or hash-locked output
+        // carrying a non-zero spendingKey): the wallet owns the blinded key
+        // and can decrypt the amount, but the standard spend path emits an
+        // empty scriptSig (and GetHashId returns null for non-spendable
+        // scripts), so it cannot spend this output automatically. Classify it
+        // as watch-only so AvailableBlsctCoins/AvailableCoins and getbalance
+        // do not treat it as a standard spendable coin.
+        return wallet::ISMINE_WATCH_ONLY;
     }
     // Real BLSCT output that we don't own as a subaddress, but whose
     // scriptPubKey was imported as watch-only.
