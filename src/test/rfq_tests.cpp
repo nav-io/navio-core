@@ -8,12 +8,14 @@
 #include <rfq/quote.h>
 #include <rfq/request.h>
 
+#include <blsct/private_key.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <streams.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
+#include <util/time.h>
 #include <validationinterface.h>
 
 #include <algorithm>
@@ -526,6 +528,118 @@ BOOST_AUTO_TEST_CASE(matcher_registry_claim_reopened_uuid)
         ClaimGuard guard{reg, r.uuid, b->token};
     }
     BOOST_CHECK(reg.ClaimQuote(r.uuid, q.quote_id).has_value());
+}
+
+BOOST_AUTO_TEST_CASE(matcher_registry_claim_pending_match)
+{
+    SetMockTime(1000);
+    MatcherRegistry reg;
+    RfqRequest r = MakeReq(TokA(), TokB(), 1000, 2000);
+    // A request with an invalid reply key is ignored.
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+    r.reply_key = blsct::PrivateKey(BlstScalar::Rand(true)).GetPublicKey();
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(!reg.ClaimPendingMatch(uint256(uint64_t{7})).has_value());
+
+    // While claimed, no second reply gets the match and it is not listed.
+    const auto first = reg.ClaimPendingMatch(r.uuid);
+    BOOST_REQUIRE(first.has_value());
+    BOOST_CHECK_EQUAL(first->match.fill, 1000);
+    BOOST_CHECK(!reg.ClaimPendingMatch(r.uuid).has_value());
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+
+    // A failed reply hands it back.
+    {
+        ClaimGuard failed{reg, r.uuid, first->token};
+    }
+    BOOST_CHECK_EQUAL(reg.ListPendingMatches().size(), 1u);
+    const auto second = reg.ClaimPendingMatch(r.uuid);
+    BOOST_REQUIRE(second.has_value());
+
+    // Neither a stale token nor an accept's claim on the same uuid touches it.
+    RfqQuote q = MakeQuote(1000, 95);
+    q.uuid = r.uuid;
+    q.quote_id = uint256(uint64_t{1});
+    BOOST_REQUIRE(reg.OpenRequest(r));
+    BOOST_REQUIRE(reg.AddQuote(q));
+    const auto accept = reg.ClaimQuote(r.uuid, q.quote_id);
+    BOOST_REQUIRE(accept.has_value());
+    reg.ReleaseClaim(r.uuid, first->token);
+    reg.ReleaseClaim(r.uuid, accept->token);
+    BOOST_CHECK(!reg.ClaimPendingMatch(r.uuid).has_value());
+    reg.FinishClaim(r.uuid, first->token);
+    reg.ReleaseClaim(r.uuid, second->token);
+    BOOST_CHECK_EQUAL(reg.ListPendingMatches().size(), 1u);
+
+    // A sent reply drops it.
+    const auto third = reg.ClaimPendingMatch(r.uuid);
+    BOOST_REQUIRE(third.has_value());
+    ClaimGuard sent{reg, r.uuid, third->token};
+    sent.Finish();
+    BOOST_CHECK(!reg.TakePendingMatch(r.uuid).has_value());
+
+    // An expired match is neither listed nor claimed.
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    SetMockTime(2000);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+    BOOST_CHECK(!reg.ClaimPendingMatch(r.uuid).has_value());
+    SetMockTime(0);
+}
+
+BOOST_AUTO_TEST_CASE(matcher_registry_pending_full)
+{
+    SetMockTime(1000);
+    MatcherRegistry reg;
+    RfqRequest r = MakeReq(TokA(), TokB(), 1000, 3000);
+    r.reply_key = blsct::PrivateKey(BlstScalar::Rand(true)).GetPublicKey();
+    const auto add = [&](uint64_t i, int64_t expiry) {
+        r.uuid = uint256(i);
+        r.expiry = expiry;
+        reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    };
+    const auto listed = [&](uint64_t i) {
+        const auto pending = reg.ListPendingMatches();
+        return std::any_of(pending.begin(), pending.end(), [&](const auto& pm) { return pm.req.uuid == uint256(i); });
+    };
+    const auto fail_reply = [&](uint64_t i) {
+        const auto claim = reg.ClaimPendingMatch(uint256(i));
+        BOOST_REQUIRE(claim.has_value());
+        reg.ReleaseClaim(uint256(i), claim->token);
+    };
+    for (uint64_t i = 1; i <= MAX_PENDING_MATCHES; ++i) {
+        add(i, i == 2 ? 2000 : i == 3 ? 2500 : 3000);
+    }
+    const uint64_t first_new = MAX_PENDING_MATCHES + 1;
+
+    // With no failed reply among them, a new request is refused.
+    add(first_new, 3000);
+    BOOST_CHECK(!listed(first_new));
+
+    // Fail replies to three, and claim the soonest to expire again.
+    for (const uint64_t i : {1, 2, 3}) fail_reply(i);
+    const auto held = reg.ClaimPendingMatch(uint256(uint64_t{2}));
+    BOOST_REQUIRE(held.has_value());
+
+    // A request already listed makes no room.
+    add(4, 3000);
+    BOOST_CHECK(listed(3));
+
+    // A new one replaces the unclaimed failed match that expires first.
+    add(first_new, 3000);
+    BOOST_CHECK(listed(first_new));
+    BOOST_CHECK(!listed(3));
+    BOOST_CHECK(listed(1));
+    add(first_new + 1, 3000);
+    BOOST_CHECK(listed(first_new + 1));
+    BOOST_CHECK(!listed(1));
+
+    // A claimed match is never replaced.
+    add(first_new + 2, 3000);
+    BOOST_CHECK(!listed(first_new + 2));
+    reg.ReleaseClaim(uint256(uint64_t{2}), held->token);
+    BOOST_CHECK(listed(2));
+    SetMockTime(0);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

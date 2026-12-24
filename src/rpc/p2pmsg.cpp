@@ -1213,7 +1213,8 @@ static RPCHelpMan listpendingquoterequests()
     return RPCHelpMan{
         "listpendingquoterequests",
         "\nList inbound RFQ requests that matched one of this node's local swap\n"
-        "intents and are awaiting a wallet reply (see replyquote).\n",
+        "intents and are awaiting a wallet reply (see replyquote). Expired requests\n"
+        "and those being answered are left out.\n",
         {},
         RPCResult{RPCResult::Type::ARR, "", "", {{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "uuid", "The request uuid"},
@@ -1254,6 +1255,8 @@ static RPCHelpMan sendquote()
         "identity, encrypts it to the requester's reply key and broadcasts it.\n"
         "If the uuid matches a pending matched request on this node (see\n"
         "listpendingquoterequests) the pending entry is consumed.\n"
+        "It is consumed even while a replyquote for it is in progress, so two\n"
+        "quotes can go out for one request.\n"
         "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
         "the whole swap: blsct_default_fee for each byte of its own size plus\n"
         "candidate_weight bytes for the taker half (see getaggregationhint).\n",
