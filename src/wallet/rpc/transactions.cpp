@@ -119,6 +119,8 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
 
         for (size_t i = 0; i < wtx.tx->vout.size(); i++) {
             const CTxOut& txout = wtx.tx->vout[i];
+            // Only NAV is reported: a token amount or an NFT is not NAV.
+            if (!txout.tokenId.IsNull()) continue;
             CTxDestination address;
             if (txout.HasBLSCTKeys()) {
                 address = blsct_km->GetDestination(txout);
@@ -165,6 +167,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
     // change returns to us are covered by the wtx path).
     if (wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
         for (const auto& [outpoint, wout] : wallet.mapOutputs) {
+            if (!wout.out->tokenId.IsNull()) continue;
             if (wallet.GetWalletTxFromOutpoint(outpoint) != nullptr) continue;
 
             const int nDepth = wallet.GetOutputDepthInMainChain(wout);
@@ -280,7 +283,8 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
 RPCHelpMan listreceivedbyaddress()
 {
     return RPCHelpMan{"listreceivedbyaddress",
-                "\nList balances by receiving address.\n",
+                "\nList balances by receiving address.\n"
+                "Only " + CURRENCY_UNIT + " is reported: token and NFT outputs are left out of amounts, confirmations, txids and outputs.\n",
                 {
                     {"minconf", RPCArg::Type::NUM, RPCArg::Default{1}, "The minimum number of confirmations before payments are included."},
                     {"include_empty", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether to include addresses that haven't received any payments."},
@@ -340,7 +344,8 @@ RPCHelpMan listreceivedbyaddress()
 RPCHelpMan listreceivedbylabel()
 {
     return RPCHelpMan{"listreceivedbylabel",
-                "\nList received transactions by label.\n",
+                "\nList received transactions by label.\n"
+                "Only " + CURRENCY_UNIT + " is reported: token and NFT outputs are left out of amounts and confirmations.\n",
                 {
                     {"minconf", RPCArg::Type::NUM, RPCArg::Default{1}, "The minimum number of confirmations before payments are included."},
                     {"include_empty", RPCArg::Type::BOOL, RPCArg::Default{false}, "Whether to include labels that haven't received any payments."},
@@ -353,7 +358,7 @@ RPCHelpMan listreceivedbylabel()
                         {RPCResult::Type::OBJ, "", "",
                         {
                             {RPCResult::Type::BOOL, "involvesWatchonly", /*optional=*/true, "Only returns true if imported addresses were involved in transaction"},
-                            {RPCResult::Type::STR_AMOUNT, "amount", "The total amount received by addresses with this label"},
+                            {RPCResult::Type::STR_AMOUNT, "amount", "The total amount in " + CURRENCY_UNIT + " received by addresses with this label"},
                             {RPCResult::Type::NUM, "confirmations", "The number of confirmations of the most recent transaction included"},
                             {RPCResult::Type::STR, "label", "The label of the receiving address. The default label is \"\""},
                         }},
