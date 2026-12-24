@@ -59,7 +59,8 @@ BOOST_FIXTURE_TEST_CASE(ismine_test, TestingSetup)
     auto hashId = blsct_km->GetHashId(out.out);
     blsct::SubAddress subAddressId;
 
-    BOOST_CHECK(blsct_km->GetSubAddress(hashId, subAddressId));
+    BOOST_REQUIRE(hashId.has_value());
+    BOOST_CHECK(blsct_km->GetSubAddress(*hashId, subAddressId));
 
     auto result = blsct_km->RecoverOutputs({out.out});
 

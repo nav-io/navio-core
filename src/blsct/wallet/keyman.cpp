@@ -562,10 +562,10 @@ bool KeyMan::Encrypt(const wallet::CKeyingMaterial& master_key, wallet::WalletBa
 
 CTxDestination KeyMan::GetDestination(const CTxOut& txout) const
 {
-    auto hashId = GetHashId(txout);
+    const auto hashId = GetHashId(txout);
     blsct::SubAddress subAdd;
     CTxDestination ret;
-    if (!GetSubAddress(hashId, subAdd)) {
+    if (!hashId || !GetSubAddress(*hashId, subAdd)) {
         ret = CNoDestination();
     } else {
         ret = CTxDestination(subAdd.GetKeys());
@@ -573,10 +573,9 @@ CTxDestination KeyMan::GetDestination(const CTxOut& txout) const
     return ret;
 }
 
-CKeyID KeyMan::GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const
+std::optional<CKeyID> KeyMan::GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const
 {
-    if (!fViewKeyDefined || !viewKey.IsValid())
-        throw std::runtime_error(strprintf("%s: the wallet has no view key available", __func__));
+    if (!HaveViewKey()) return std::nullopt;
 
     return CalculateHashId(blindingKey.GetG1Point(), spendingKey.GetG1Point(), viewKey.GetScalar());
 };
@@ -736,9 +735,9 @@ blsct::PrivateKey KeyMan::GetSpendingKey() const
 
 bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, blsct::PrivateKey& key) const
 {
-    auto hashId = GetHashId(out);
+    const auto hashId = GetHashId(out);
 
-    return GetSpendingKeyForOutput(out, hashId, key);
+    return hashId && GetSpendingKeyForOutput(out, *hashId, key);
 }
 
 bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& hashId, blsct::PrivateKey& key) const
@@ -753,7 +752,7 @@ bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& hashId, bl
 
 bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const SubAddressIdentifier& id, blsct::PrivateKey& key) const
 {
-    if (!fViewKeyDefined || !viewKey.IsValid())
+    if (!HaveViewKey())
         throw std::runtime_error(strprintf("%s: the wallet has no view key available", __func__));
 
     // A locked encrypted wallet cannot decrypt the spend key; report the key
@@ -829,7 +828,7 @@ bulletproofs_plus::AmountRecoveryResult<Blst> RecoverWithTranscriptFallback(
 
 bulletproofs_plus::AmountRecoveryResult<Arith> KeyMan::RecoverOutputs(const std::vector<CTxOut>& outs, size_t threads)
 {
-    if (!fViewKeyDefined || !viewKey.IsValid())
+    if (!HaveViewKey())
         return bulletproofs_plus::AmountRecoveryResult<Arith>::failure();
 
     bulletproofs_plus::RangeProofLogic<Arith> rp;
@@ -961,9 +960,8 @@ bool KeyMan::IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag
     if (!expectedNonce) return false;
     if (viewTag != static_cast<uint16_t>(ViewTagFromNonce(*expectedNonce))) return false;
 
-    // The hash id comes from the cached nonce: no view key access, no second
-    // scalar multiplication, and no GetHashId throw path for callers without
-    // a view key.
+    // The hash id comes from the cached nonce: no view key access and no
+    // second scalar multiplication.
     const CKeyID hashId = CalculateHashId(*expectedNonce, spendingKey.GetG1Point());
 
     {
@@ -1312,7 +1310,7 @@ util::Result<CTxDestination> KeyMan::GetNewDestination(const int64_t& account)
 std::optional<BlstG1Point> KeyMan::GetExpectedNonce(const CTxOut& txout) const
 {
     try {
-        if (!fViewKeyDefined || !viewKey.IsValid()) return std::nullopt;
+        if (!HaveViewKey()) return std::nullopt;
         if (!txout.HasBLSCTKeys()) return std::nullopt;
         if (txout.blsctData.blindingKey.IsZero()) return std::nullopt;
         return CalculateNonce(txout.blsctData.blindingKey, viewKey.GetScalar());
@@ -1435,10 +1433,10 @@ std::optional<wallet::WalletDestination> KeyMan::MarkUnusedSubAddress(const CTxO
 
 bool KeyMan::OutputIsChange(const CTxOut& out) const
 {
-    auto id = GetHashId(out);
+    const auto id = GetHashId(out);
     blsct::SubAddressIdentifier subAddId;
 
-    if (GetSubAddressId(id, subAddId)) {
+    if (id && GetSubAddressId(*id, subAddId)) {
         return subAddId.account == CHANGE_ACCOUNT;
     }
 

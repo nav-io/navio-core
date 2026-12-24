@@ -245,7 +245,8 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
             // Same lookup as GetSpendingKeyForOutput(out, key), keeping the
             // subaddress id for callers that pay the coin back to it.
             SubAddressIdentifier subaddress;
-            if (!blsct_km->GetSubAddressId(blsct_km->GetHashId(out), subaddress)) {
+            const auto hash_id = blsct_km->GetHashId(out);
+            if (!hash_id || !blsct_km->GetSubAddressId(*hash_id, subaddress)) {
                 continue;
             }
             blsct::PrivateKey spending_key;
