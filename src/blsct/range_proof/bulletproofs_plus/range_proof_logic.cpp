@@ -94,7 +94,10 @@ typename T::Point RangeProofLogic<T>::Compute_A_hat(
     lp.Add(g, g_exp);
     lp.Add(Vs, v_exp);
 
-    return lp.Sum();
+    // Every input here is public: A and Vs are published in the proof, the
+    // generators are fixed, and the scalars derive only from the transcript
+    // challenges y and z and the public powers of two in d.
+    return lp.SumVartime();
 }
 
 template <typename T>
