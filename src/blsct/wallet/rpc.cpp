@@ -8,6 +8,7 @@
 #include <blsct/wallet/helpers.h>
 #include <blsct/wallet/keyman.h>
 #include <blsct/wallet/rpc.h>
+#include <blsct/wallet/txfactory_global.h>
 #include <blsct/wallet/unsigned_transaction.h>
 #include <blsct/common.h>
 #include <blsct/public_key.h>
@@ -25,6 +26,7 @@
 #include <script/script.h>
 #include <script/solver.h>
 #include <univalue.h>
+#include <util/moneystr.h>
 #include <util/strencodings.h>
 #include <util/transaction_identifier.h>
 #include <validation.h>
@@ -831,6 +833,11 @@ static RPCHelpMan acceptquotewallet()
         "its coins, receiving the quoted fill of the buy token), combines it with\n"
         "the maker's half, and broadcasts the atomic swap. The maker's quote half\n"
         "is expected to over-fund the combined fee.\n\n"
+        "A quote from replyquote or broadcastorder pays the fee for the whole swap,\n"
+        "with room for a taker half of up to candidate_weight bytes (see\n"
+        "getaggregationhint). Each coin spent adds to that half. A swap that would\n"
+        "carry less than the minimum fee is refused before it is broadcast, and the\n"
+        "error says whether to combine coins first or to choose another quote.\n\n"
         "max_pay / min_recv are slippage bounds: the accept is rejected unless the\n"
         "quote charges at most max_pay of the sell token and delivers at least\n"
         "min_recv of the buy token.\n",
@@ -947,6 +954,31 @@ static RPCHelpMan acceptquotewallet()
             if (!combined) throw JSONRPCError(RPC_VERIFY_ERROR, "combine failed");
 
             CTransactionRef tx = MakeTransactionRef(std::move(*combined));
+
+            // The consensus minimum fee, checked here because the mempool's
+            // refusal does not tell the taker what to do about it. Only the
+            // whole swap counts: a maker may pay more or less than the usual.
+            const CAmount rate = Params().GetConsensus().nBLSCTDefaultFee;
+            const CAmount fee = tx->GetBLSCTFee();
+            const CAmount needed = blsct::GetTransactionWeight(*tx) * rate;
+            if (fee < needed) {
+                // Combining coins helps only if a half of the usual size
+                // would have been paid for. Merged, our half adds less than
+                // its own size, so compare what it adds.
+                const int64_t added = blsct::GetTransactionWeight(*tx) - blsct::GetTransactionWeight(*quote.half_tx);
+                const int64_t excess = added - aggregation::CANDIDATE_WEIGHT_ESTIMATE;
+                if (fee >= needed - excess * rate) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, strprintf(
+                        "This wallet's half adds %d bytes to the swap, spending %u coins, more than the %d bytes a quote normally pays the fee for. "
+                        "Combine your coins first, then accept again. For NAV use consolidate. For a token, send yourself at least the amount the swap pays "
+                        "in one sendtokentoblsctaddress, which needs NAV for its fee",
+                        added, taker_tx->vin.size(), aggregation::CANDIDATE_WEIGHT_ESTIMATE));
+                }
+                throw JSONRPCError(RPC_VERIFY_ERROR, strprintf(
+                    "The quote does not pay enough fee for this swap (it pays %s NAV, %s NAV is needed): choose another quote",
+                    FormatMoney(fee), FormatMoney(needed)));
+            }
+
             std::string err_string;
             if (!pwallet->chain().broadcastTransaction(tx, pwallet->m_default_max_tx_fee, /*relay=*/true, err_string))
                 throw JSONRPCError(RPC_TRANSACTION_ERROR, err_string);
