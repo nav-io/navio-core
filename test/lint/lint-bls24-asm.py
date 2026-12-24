@@ -19,8 +19,8 @@ HEADER = "src/bls24/asm_arith.h"
 
 
 def main():
-    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
-    generated = subprocess.check_output([sys.executable, str(root / GENERATOR)], text=True)
+    root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding="utf8").strip())
+    generated = subprocess.check_output([sys.executable, str(root / GENERATOR)], encoding="utf8")
     committed = (root / HEADER).read_text(encoding="utf8")
     if generated != committed:
         print(f"{HEADER} does not match the output of {GENERATOR}.")
