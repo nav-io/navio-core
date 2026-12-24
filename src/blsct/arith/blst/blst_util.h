@@ -7,6 +7,7 @@
 
 #include <blsct/arith/blst/blst_g1point.h>
 #include <blsct/arith/blst/blst_scalar.h>
+#include <blsct/common.h>
 
 #include <atomic>
 #include <cstddef>
@@ -32,7 +33,8 @@ struct BlstUtil {
     //   0  -> DefaultThreads() (see below).
     // The result is identical for every thread count (EC addition is
     // associative/commutative), which is what consensus needs.
-    static BlstG1Point MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0);
+    static BlstG1Point MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0,
+                           const blsct::Common::ThreadSpawner& spawn = blsct::Common::SpawnThread);
 
     // Process-wide thread count used by MultiplyLazyPoints when `threads`
     // is 0: 1 == single-threaded (the default), 0 == hardware_concurrency().

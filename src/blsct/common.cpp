@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <system_error>
 #include <thread>
 #include <tinyformat.h>
+#include <utility>
 
 std::vector<uint8_t> blsct::Common::DataStreamToVector(const DataStream& st)
 {
@@ -31,6 +33,29 @@ size_t blsct::Common::PoolThreads(size_t threads, size_t work_items)
 {
     if (threads == 0) threads = std::thread::hardware_concurrency();
     return std::max<size_t>(1, std::min(threads, work_items));
+}
+
+std::thread blsct::Common::SpawnThread(std::function<void()> fn)
+{
+    return std::thread(std::move(fn));
+}
+
+void blsct::Common::RunWorkers(size_t threads, const std::function<void()>& worker, const ThreadSpawner& spawn)
+{
+    std::vector<std::thread> pool;
+    if (threads > 1) pool.reserve(threads - 1);
+    for (size_t t = 1; t < threads; ++t) {
+        // Letting this escape would destroy `pool` with joinable threads and
+        // std::terminate.
+        try {
+            pool.emplace_back(spawn(worker));
+        } catch (const std::system_error&) {
+            break;
+        }
+    }
+    worker();
+    for (auto& th : pool)
+        th.join();
 }
 
 template <typename T>

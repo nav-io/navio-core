@@ -7,7 +7,6 @@
 #include <blsct/wallet/helpers.h>
 
 #include <atomic>
-#include <thread>
 
 namespace blsct {
 uint64_t ViewTagFromNonce(const BlstG1Point& nonce)
@@ -25,7 +24,8 @@ uint64_t CalculateViewTag(const BlstG1Point& blindingKey, const BlstScalar& view
 
 std::vector<uint64_t> CalculateViewTagBatch(const std::vector<BlstG1Point>& blindingKeys,
                                             const BlstScalar& viewKey,
-                                            size_t threads)
+                                            size_t threads,
+                                            const Common::ThreadSpawner& spawn)
 {
     const size_t n = blindingKeys.size();
     std::vector<uint64_t> tags(n);
@@ -48,13 +48,7 @@ std::vector<uint64_t> CalculateViewTagBatch(const std::vector<BlstG1Point>& blin
         }
     };
 
-    std::vector<std::thread> pool;
-    pool.reserve(threads - 1);
-    for (size_t t = 1; t < threads; ++t) {
-        pool.emplace_back(worker);
-    }
-    worker();
-    for (auto& th : pool) th.join();
+    Common::RunWorkers(threads, worker, spawn);
 
     return tags;
 }

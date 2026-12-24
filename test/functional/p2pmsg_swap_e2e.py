@@ -84,8 +84,6 @@ class P2PMsgSwapE2ETest(BitcoinTestFramework):
         # "Not enough of the pay token".
         maker.minttoken(tid, maker_addr, 3)
         self.gb(maker_n, maker_addr, 1)
-        mined_txs = maker_n.getblock(maker_n.getbestblockhash(), 2)["tx"]
-        spent_tx_hex = next(tx["hex"] for tx in mined_txs if "coinbase" not in tx["vin"][0])
         maker.minttoken(tid, maker_addr, 2)
         self.gb(maker_n, maker_addr, 2)
         self.sync_all()
@@ -110,15 +108,18 @@ class P2PMsgSwapE2ETest(BitcoinTestFramework):
         self.wait_until(lambda: len(taker.listquotes(uuid)) >= 1, timeout=30)
         quote = taker.listquotes(uuid)[0]
 
-        # A quote whose half cannot be broadcast (it re-spends the confirmed
-        # mint tx) fails the accept late, after the request was claimed. The
-        # failure must hand the request back: retrying the same quote reaches
-        # the broadcast again rather than "unknown quote", and the genuine
-        # quote below can still be accepted.
+        # A quote whose half cannot be broadcast fails the accept late, after
+        # the request was claimed: its half carries far more fee than a swap
+        # needs, but does not balance against the taker's. The failure must
+        # hand the request back: retrying the same quote reaches the broadcast
+        # again rather than "unknown quote", and the genuine quote below can
+        # still be accepted.
+        raw = maker.createblsctrawtransaction([], [{"address": maker_addr, "amount": 1000}])
+        bad_half = maker.signblsctrawtransaction(maker.fundblsctrawtransaction(raw, None, False, 10000000))
         bad_quote_id = "%064x" % 1
-        assert taker_n.addrfqquote(uuid, bad_quote_id, quote["fill"], quote["sell_cost"], spent_tx_hex)
+        assert taker_n.addrfqquote(uuid, bad_quote_id, quote["fill"], quote["sell_cost"], bad_half)
         for _ in range(2):
-            assert_raises_rpc_error(-25, None, taker.acceptquotewallet, uuid, bad_quote_id,
+            assert_raises_rpc_error(-25, "failed-signature-check", taker.acceptquotewallet, uuid, bad_quote_id,
                                     quote["sell_cost"], quote["fill"])
             assert_equal(len(taker.listquotes(uuid)), 2)
         # The raw acceptquote claims the request the same way: its failure
