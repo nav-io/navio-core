@@ -545,6 +545,7 @@ void SetupServerArgs(ArgsManager& argsman)
     argsman.AddArg("-blocksdir=<dir>", "Specify directory to hold blocks subdirectory for *.dat files (default: <datadir>)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-fastprune", "Use smaller block files and lower minimum prune height for testing purposes", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
     argsman.AddArg("-blsctproofv2height=<n>", "Set the BLSCT proof transcript v2 activation height. testnet/blsctregtest take it directly; mainnet honors it defer-only (only a value greater than the buried height) and otherwise ignores it. CONSENSUS-FORKING where it takes effect: every node on the network must use the same effective value.", ArgsManager::ALLOW_ANY, OptionsCategory::DEBUG_TEST);
+    argsman.AddArg("-blsctlastpowheight=<n>", "Set the last proof-of-work height (blsctregtest only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::DEBUG_TEST);
 #if HAVE_SYSTEM
     argsman.AddArg("-blocknotify=<cmd>", "Execute command when the best block changes (%s in cmd is replaced by block hash)", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #endif
@@ -1225,10 +1226,10 @@ static std::optional<uint16_t> WsUrlPort(const std::string& url)
 {
     std::string rest;
     uint16_t default_port;
-    if (url.rfind("wss://", 0) == 0) {
+    if (url.starts_with("wss://")) {
         rest = url.substr(6);
         default_port = 443;
-    } else if (url.rfind("ws://", 0) == 0) {
+    } else if (url.starts_with("ws://")) {
         rest = url.substr(5);
         default_port = 80;
     } else {

@@ -11,6 +11,7 @@
 #include <blsct/arith/blst/blst_util.h>
 #include <boost/test/unit_test.hpp>
 #include <set>
+#include <test/blsct/refusing_spawner.h>
 #include <streams.h>
 
 BOOST_FIXTURE_TEST_SUITE(blst_integration_tests, BasicTestingSetup)
@@ -566,6 +567,25 @@ BOOST_AUTO_TEST_CASE(test_msm_tiled_matches_single_and_naive)
             const auto tiled = BlstUtil::MSM(pts.data(), scalars.data(), n, threads);
             BOOST_CHECK_MESSAGE(tiled == naive, "n=" << n << " threads=" << threads);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_msm_tiled_survives_refused_spawns)
+{
+    constexpr size_t n{64};
+    constexpr size_t threads{4};
+    std::vector<BlstG1Point> pts;
+    std::vector<BlstScalar> scalars;
+    for (size_t i = 0; i < n; ++i) {
+        pts.push_back(BlstG1Point::Rand());
+        scalars.push_back(BlstScalar::Rand());
+    }
+    const auto single = BlstUtil::MSM(pts.data(), scalars.data(), n, 1);
+    for (const size_t allowed : {0, 2}) {
+        size_t attempts{0};
+        const auto tiled = BlstUtil::MSM(pts.data(), scalars.data(), n, threads, RefusingSpawner(allowed, attempts));
+        BOOST_CHECK(tiled == single);
+        BOOST_CHECK_EQUAL(attempts, allowed + 1);
     }
 }
 
