@@ -163,6 +163,10 @@ public:
         // Override for the BLSCT proof transcript v2 activation height on
         // blsctregtest, via -blsctproofv2height=N. Unset leaves it dormant.
         std::optional<int> blsct_proof_v2_height{};
+        // Override for the last proof-of-work height on blsctregtest, via
+        // -blsctlastpowheight=N, so tests can get past the switch to proof of
+        // stake.
+        std::optional<int> last_pow_height{};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

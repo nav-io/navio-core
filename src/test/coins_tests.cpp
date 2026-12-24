@@ -6,6 +6,7 @@
 #include <clientversion.h>
 #include <coins.h>
 #include <streams.h>
+#include <sync.h>
 #include <test/util/poolresourcetester.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
@@ -13,8 +14,13 @@
 #include <uint256.h>
 #include <undo.h>
 #include <util/strencodings.h>
+#include <util/time.h>
 
+#include <algorithm>
 #include <map>
+#include <set>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include <boost/test/unit_test.hpp>
@@ -102,6 +108,144 @@ public:
     CCoinsMap& map() const { return cacheCoins; }
     size_t& usage() const { return cachedCoinsUsage; }
 };
+
+//! A failed read, of a type no refused spawn can be mistaken for.
+struct PrefetchReadError : std::runtime_error {
+    PrefetchReadError() : std::runtime_error{"read error"} {}
+};
+
+//! Backing view for the BatchPrefetch tests, safe to read from several threads.
+//! It records who read what. An empty coin in `coins` is reported as found.
+class CCoinsViewPrefetchTest : public CCoinsView
+{
+public:
+    std::map<COutPoint, Coin> coins;
+    //! Outpoints whose read throws, as a failing database does.
+    std::set<COutPoint> broken;
+    std::chrono::milliseconds delay{0};
+    mutable Mutex mutex;
+    mutable std::map<COutPoint, int> reads GUARDED_BY(mutex);
+    mutable std::set<std::thread::id> readers GUARDED_BY(mutex);
+
+    bool GetCoin(const COutPoint& outpoint, Coin& coin) const override EXCLUSIVE_LOCKS_REQUIRED(!mutex)
+    {
+        if (delay.count() > 0) UninterruptibleSleep(delay);
+        {
+            LOCK(mutex);
+            ++reads[outpoint];
+            readers.insert(std::this_thread::get_id());
+        }
+        if (broken.contains(outpoint)) throw PrefetchReadError{};
+        const auto it = coins.find(outpoint);
+        if (it == coins.end()) return false;
+        coin = it->second;
+        return true;
+    }
+};
+
+Coin PrefetchTestCoin(int height)
+{
+    return Coin{CTxOut{height, CScript{} << g_insecure_rand_ctx.randbytes(40)}, height, false};
+}
+
+//! A cache over CCoinsViewPrefetchTest, optionally with a second cache between
+//! them, holding outpoints in every state BatchPrefetch can meet.
+struct PrefetchSetup {
+    CCoinsViewPrefetchTest leaf;
+    CCoinsViewCacheTest middle{&leaf};
+    CCoinsViewCacheTest cache;
+    std::vector<COutPoint> outpoints;
+    //! Outpoints that neither cache resolves, so the leaf has to be read.
+    std::set<COutPoint> leaf_reads;
+
+    PrefetchSetup(size_t count, bool with_middle) : cache{with_middle ? static_cast<CCoinsView*>(&middle) : &leaf}
+    {
+        for (size_t i = 0; i < count; ++i) {
+            const COutPoint outpoint{InsecureRand256()};
+            const int height = i + 1;
+            outpoints.push_back(outpoint);
+            switch (i % 6) {
+            case 0: // unspent in the leaf
+                leaf.coins.emplace(outpoint, PrefetchTestCoin(height));
+                leaf_reads.insert(outpoint);
+                break;
+            case 1: // missing
+                leaf_reads.insert(outpoint);
+                break;
+            case 2: // already cached, unspent
+                cache.AddCoin(outpoint, PrefetchTestCoin(height), /*possible_overwrite=*/true);
+                break;
+            case 3: // already cached, spent
+                cache.AddCoin(outpoint, PrefetchTestCoin(height), /*possible_overwrite=*/true);
+                BOOST_REQUIRE(cache.SpendCoin(outpoint));
+                break;
+            case 4: // held by the cache in between, or else unspent in the leaf
+                if (with_middle) {
+                    middle.AddCoin(outpoint, PrefetchTestCoin(height), /*possible_overwrite=*/true);
+                } else {
+                    leaf.coins.emplace(outpoint, PrefetchTestCoin(height));
+                    leaf_reads.insert(outpoint);
+                }
+                break;
+            case 5: // spent in the cache in between, or else an empty leaf entry
+                if (with_middle) {
+                    leaf.coins.emplace(outpoint, PrefetchTestCoin(height));
+                    middle.AddCoin(outpoint, PrefetchTestCoin(height), /*possible_overwrite=*/true);
+                    BOOST_REQUIRE(middle.SpendCoin(outpoint));
+                } else {
+                    leaf.coins.emplace(outpoint, Coin{});
+                    leaf_reads.insert(outpoint);
+                }
+                break;
+            }
+        }
+    }
+
+    //! The reads of the leaf so far, which must be one for each of leaf_reads.
+    void CheckEachReadOnce()
+    {
+        LOCK(leaf.mutex);
+        BOOST_CHECK_EQUAL(leaf.reads.size(), leaf_reads.size());
+        for (const auto& [outpoint, count] : leaf.reads) {
+            BOOST_CHECK(leaf_reads.contains(outpoint));
+            BOOST_CHECK_EQUAL(count, 1);
+        }
+    }
+};
+
+//! The cache must hold exactly what one lookup per outpoint, without a
+//! prefetch, leaves in it.
+void CheckSameAsLookups(PrefetchSetup& prefetched, PrefetchSetup& looked_up)
+{
+    // Both setups were built alike, apart from their random outpoints.
+    for (const COutPoint& outpoint : looked_up.outpoints) looked_up.cache.HaveCoin(outpoint);
+
+    prefetched.cache.SelfTest();
+    BOOST_CHECK_EQUAL(prefetched.cache.map().size(), looked_up.cache.map().size());
+    BOOST_CHECK_EQUAL(prefetched.cache.usage(), looked_up.cache.usage());
+    for (size_t i = 0; i < prefetched.outpoints.size(); ++i) {
+        const auto got = prefetched.cache.map().find(prefetched.outpoints[i]);
+        const auto want = looked_up.cache.map().find(looked_up.outpoints[i]);
+        const bool cached{want != looked_up.cache.map().end()};
+        BOOST_REQUIRE_EQUAL(got != prefetched.cache.map().end(), cached);
+        if (!cached) continue;
+        BOOST_CHECK_EQUAL(got->second.flags, want->second.flags);
+        BOOST_CHECK_EQUAL(got->second.coin.IsSpent(), want->second.coin.IsSpent());
+        BOOST_CHECK_EQUAL(got->second.coin.nHeight, want->second.coin.nHeight);
+    }
+}
+
+//! Starts `allowed` workers and refuses every later one, as an exhausted system
+//! does. `attempts` counts the calls.
+CCoinsViewCache::PrefetchSpawner RefusingSpawner(size_t allowed, size_t& attempts)
+{
+    return [allowed, &attempts](std::function<void()> fn) {
+        if (attempts++ >= allowed) {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        }
+        return CCoinsViewCache::SpawnPrefetchWorker(std::move(fn));
+    };
+}
 
 } // namespace
 
@@ -1263,6 +1407,87 @@ BOOST_AUTO_TEST_CASE(ccoins_fetched_token_keeps_parent_dirty)
     blsct::TokenEntry got;
     BOOST_REQUIRE(base.GetToken(id, got));
     BOOST_CHECK_EQUAL(got.nSupply, 20);
+}
+
+BOOST_AUTO_TEST_CASE(ccoins_batch_prefetch)
+{
+    // Enough to be read in parallel, and too few for that.
+    for (const size_t count : {size_t{600}, size_t{60}}) {
+        for (const bool with_middle : {false, true}) {
+            for (const size_t threads : {0, 1, 2, 3, 4, 16}) {
+                // No worker refused, the first one, a later one.
+                for (const size_t allowed : {size_t{16}, size_t{0}, size_t{1}}) {
+                    BOOST_TEST_CONTEXT("count=" << count << " with_middle=" << with_middle << " threads=" << threads << " allowed=" << allowed)
+                    {
+                        PrefetchSetup prefetched{count, with_middle};
+                        PrefetchSetup looked_up{count, with_middle};
+                        WITH_LOCK(prefetched.leaf.mutex, prefetched.leaf.reads.clear(); prefetched.leaf.readers.clear());
+
+                        size_t attempts{0};
+                        prefetched.cache.BatchPrefetch(prefetched.outpoints, threads, RefusingSpawner(allowed, attempts));
+
+                        // The calling thread is one of the readers, so one
+                        // worker fewer than there are readers is asked for,
+                        // and none after a refusal.
+                        const size_t readers{count == 600 ? std::clamp<size_t>(threads, 1, 4) : 1};
+                        BOOST_CHECK_EQUAL(attempts, std::min(readers - 1, allowed == 16 ? readers : allowed + 1));
+                        {
+                            LOCK(prefetched.leaf.mutex);
+                            BOOST_CHECK(prefetched.leaf.readers.contains(std::this_thread::get_id()));
+                            BOOST_CHECK_LE(prefetched.leaf.readers.size(), std::min(readers - 1, allowed) + 1);
+                        }
+                        prefetched.CheckEachReadOnce();
+                        CheckSameAsLookups(prefetched, looked_up);
+                    }
+                }
+            }
+        }
+    }
+
+    // The default way of starting workers.
+    PrefetchSetup prefetched{600, /*with_middle=*/true};
+    PrefetchSetup looked_up{600, /*with_middle=*/true};
+    WITH_LOCK(prefetched.leaf.mutex, prefetched.leaf.reads.clear(); prefetched.leaf.readers.clear());
+    prefetched.cache.BatchPrefetch(prefetched.outpoints, /*threads=*/4);
+    WITH_LOCK(prefetched.leaf.mutex, BOOST_CHECK_GT(prefetched.leaf.readers.size(), 1U));
+    prefetched.CheckEachReadOnce();
+    CheckSameAsLookups(prefetched, looked_up);
+}
+
+BOOST_AUTO_TEST_CASE(ccoins_batch_prefetch_read_error)
+{
+    constexpr size_t count{256};
+    constexpr size_t threads{4};
+    // A failing read in the calling thread's own chunk, in a worker's, and in
+    // one the calling thread took over from a refused worker.
+    for (const size_t broken : {size_t{0}, count - 1}) {
+        for (const size_t allowed : {threads, size_t{1}}) {
+            BOOST_TEST_CONTEXT("broken=" << broken << " allowed=" << allowed)
+            {
+                CCoinsViewPrefetchTest leaf;
+                CCoinsViewCacheTest cache{&leaf};
+                std::vector<COutPoint> outpoints;
+                outpoints.reserve(count);
+                for (size_t i = 0; i < count; ++i) outpoints.emplace_back(InsecureRand256());
+                leaf.broken.insert(outpoints[broken]);
+                // Keeps the workers busy while the calling thread fails.
+                leaf.delay = std::chrono::milliseconds{1};
+
+                size_t attempts{0};
+                BOOST_CHECK_THROW(cache.BatchPrefetch(outpoints, threads, RefusingSpawner(allowed, attempts)), PrefetchReadError);
+
+                // Every worker that was started has finished its chunk.
+                const size_t chunk{count / threads};
+                const size_t workers{std::min(allowed, threads - 1)};
+                LOCK(leaf.mutex);
+                for (size_t i = chunk; i < (workers + 1) * chunk; ++i) {
+                    if (i / chunk == broken / chunk) continue;
+                    BOOST_REQUIRE(leaf.reads.contains(outpoints[i]));
+                }
+                BOOST_CHECK_EQUAL(cache.map().size(), 0U);
+            }
+        }
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

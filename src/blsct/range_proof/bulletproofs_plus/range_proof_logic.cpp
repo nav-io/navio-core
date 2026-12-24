@@ -22,8 +22,6 @@
 #include <bit>
 #include <exception>
 #include <future>
-#include <system_error>
-#include <thread>
 #include <type_traits>
 #include <tinyformat.h>
 
@@ -609,21 +607,7 @@ bool RangeProofLogic<T>::VerifyProofs(
                 do_one(idx);
             }
         };
-        std::vector<std::thread> pool;
-        pool.reserve(nthreads - 1);
-        for (size_t t = 1; t < nthreads; ++t) {
-            // Spawning can fail under resource pressure (std::system_error).
-            // Letting it escape would destroy `pool` with joinable threads and
-            // std::terminate; instead run with the workers we did get -- the
-            // shared counter means this thread and those drain every index.
-            try {
-                pool.emplace_back(worker);
-            } catch (const std::system_error&) {
-                break;
-            }
-        }
-        worker();
-        for (auto& th : pool) th.join();
+        blsct::Common::RunWorkers(nthreads, worker);
     }
 
     for (auto& e : errors) {
@@ -786,21 +770,7 @@ AmountRecoveryResult<T> RangeProofLogic<T>::RecoverAmounts(
                 do_one(i);
             }
         };
-        std::vector<std::thread> pool;
-        pool.reserve(nthreads - 1);
-        for (size_t t = 1; t < nthreads; ++t) {
-            // Same spawn-failure fallback as VerifyProofs: a std::system_error
-            // escaping here would destroy `pool` with joinable threads and
-            // std::terminate, while the shared counter lets the workers we did
-            // get drain every index.
-            try {
-                pool.emplace_back(worker);
-            } catch (const std::system_error&) {
-                break;
-            }
-        }
-        worker();
-        for (auto& th : pool) th.join();
+        blsct::Common::RunWorkers(nthreads, worker);
     }
 
     // Assemble in request order, reproducing the serial loop's short-circuit:

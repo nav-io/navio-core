@@ -697,7 +697,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             // the activation mid-chain and exercise the v1->v2 cutover.
             consensus.nBLSCTProofV2Height = opts.blsct_proof_v2_height.value_or(0);
             consensus.nBLS24_509Height = std::numeric_limits<int>::max(); // placeholder: never active (BLS24-509 backend is test-only)
-            consensus.nLastPOWHeight = 25000;
+            consensus.nLastPOWHeight = opts.last_pow_height.value_or(25000);
             consensus.MinBIP9WarningHeight = 0;
             consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
             consensus.posLimit = uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");

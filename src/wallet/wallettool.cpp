@@ -238,6 +238,11 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
             options.require_format = DatabaseFormat::SQLITE;
         }
 
+        bilingual_str type_error;
+        if (!CheckNewWalletType(options.create_flags, type_error)) {
+            tfm::format(std::cerr, "%s\n", type_error.original);
+            return false;
+        }
 
         std::string seed = args.GetArg("-seed", "");
         std::string mnemonic_str = args.GetArg("-mnemonic", "");

@@ -351,7 +351,7 @@ static RPCHelpMan createwallet()
 {
     return RPCHelpMan{
         "createwallet",
-        "\nCreates and loads a new wallet. By default this creates a BLSCT wallet, navio's standard wallet type; pass blsct=false to create a legacy/descriptor wallet instead.\n",
+        "\nCreates and loads a new wallet. By default this creates a BLSCT wallet, navio's standard wallet type; pass blsct=false to create a descriptor wallet instead, or blsct=false with descriptors=false for a legacy wallet. A chain that requires BLSCT transactions (mainnet, testnet, signet, blsctregtest) creates no new legacy wallet; existing ones still load.\n",
         {
             {"wallet_name", RPCArg::Type::STR, RPCArg::Optional::NO, "The name for the new wallet. If this is a path, the wallet will be created at the path location."},
             {"disable_private_keys", RPCArg::Type::BOOL, RPCArg::Default{false}, "Disable the possibility of private keys (only watchonlys are possible in this mode). For a BLSCT wallet, only an audit key may be passed as 'seed'; without one the wallet holds no keys."},
@@ -361,7 +361,7 @@ static RPCHelpMan createwallet()
             {"descriptors", RPCArg::Type::BOOL, RPCArg::Default{true}, "Create a native descriptor wallet. The wallet will use descriptors internally to handle address creation. Ignored while 'blsct' is true (the default); explicitly setting both 'descriptors' and 'blsct' to true is an error. Set 'blsct' to false to create a descriptor wallet."},
             {"load_on_startup", RPCArg::Type::BOOL, RPCArg::Optional::OMITTED, "Save wallet name to persistent settings and load on startup. True to add wallet to startup list, false to remove, null to leave unchanged."},
             {"external_signer", RPCArg::Type::BOOL, RPCArg::Default{false}, "No longer supported; must be false or omitted. External signers (hardware wallets) were removed, and setting this to true is an error. Kept so that the parameters after it keep their positions."},
-            {"blsct", RPCArg::Type::BOOL, RPCArg::Default{true}, "Create a wallet with BLSCT keys. This is the default and standard wallet type on navio. Set to false to create a legacy or descriptor wallet instead."},
+            {"blsct", RPCArg::Type::BOOL, RPCArg::Default{true}, "Create a wallet with BLSCT keys. This is the default and standard wallet type on navio. Set to false to create a descriptor wallet instead, or a legacy wallet (with descriptors=false) on a chain that does not require BLSCT transactions."},
             {"storage_output", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for BLSCT wallets, otherwise false"}, "Store outputs instead of full transactions. BLSCT wallets enable this by default; pass false to keep full transactions."},
             {"seed", RPCArg::Type::STR_HEX, RPCArg::Default{""}, "Create the BLSCT wallet from the specified seed (a master seed, or an audit key for a watch-only wallet). Requires blsct=true."},
             {"mnemonic", RPCArg::Type::STR, RPCArg::Default{""}, "BIP-39 mnemonic phrase (24 words, or 26 with the Navio birthday suffix encoding the wallet creation time) to restore a BLSCT wallet from. Requires blsct=true. Mutually exclusive with 'seed'."},

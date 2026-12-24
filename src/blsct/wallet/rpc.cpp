@@ -8,6 +8,7 @@
 #include <blsct/wallet/helpers.h>
 #include <blsct/wallet/keyman.h>
 #include <blsct/wallet/rpc.h>
+#include <blsct/wallet/txfactory_global.h>
 #include <blsct/wallet/unsigned_transaction.h>
 #include <blsct/common.h>
 #include <blsct/public_key.h>
@@ -25,6 +26,7 @@
 #include <script/script.h>
 #include <script/solver.h>
 #include <univalue.h>
+#include <util/moneystr.h>
 #include <util/strencodings.h>
 #include <util/transaction_identifier.h>
 #include <validation.h>
@@ -178,6 +180,41 @@ static void RefineCoverSelection(wallet::CWallet& wallet, const CMutableTransact
     }
 }
 
+//! Run `build`, which gathers coins leaving out `excluded`, until no input of
+//! the transaction it returns is spent by a mempool transaction, adding those
+//! that are to `excluded`. The wallet can be behind the mempool: it cannot
+//! process a new transaction while cs_wallet is held, and notifications may
+//! still be queued before that. Spending such a coin gets the send rejected as
+//! a replacement, or replaces the other transaction if the send pays more.
+//! Each rebuild excludes a coin not excluded before, so this ends.
+//!
+//! The send can still conflict with a transaction the check does not see: one
+//! accepted after the check and before the broadcast, or one already mined in
+//! a block the wallet has not processed, which has left the mempool.
+template <typename Build>
+static std::optional<BuiltTransaction> BuildUnconflicted(wallet::CWallet& wallet, std::set<COutPoint>& excluded, const Build& build)
+{
+    for (;;) {
+        auto res = build();
+        if (!res) return res;
+        bool rebuild{false};
+        for (const CTxIn& in : res->tx.vin) {
+            if (!wallet.chain().isSpentInMempool(in.prevout) || !excluded.insert(in.prevout).second) continue;
+            rebuild = true;
+            // A stake operation can succeed without a commitment it left out,
+            // so say so. Never log other coins: that could tell which of them
+            // back a served cover candidate.
+            std::map<COutPoint, Coin> coins;
+            coins[in.prevout];
+            wallet.chain().findCoins(coins);
+            if (coins[in.prevout].out.IsStakedCommitment()) {
+                wallet.WalletLogPrintf("Leaving out staked commitment %s, which a mempool transaction already spends\n", in.prevout.hash.GetHex());
+            }
+        }
+        if (!rebuild) return res;
+    }
+}
+
 UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransactionData& transactionData, const bool& verbose, wallet::mapValue_t mapValue)
 {
     // This should always try to sign, if we don't have private keys, don't try to do anything here.
@@ -217,13 +254,16 @@ UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransaction
         if (!candidates.empty()) {
             attempt.additionalFee = aggregation::RequiredCandidateFee(candidates, attempt.nBLSCTDefaultFee) + count_fee;
         }
-        auto res = blsct::TxFactory::CreateTransaction(&wallet, wallet.GetBLSCTKeyMan(), attempt);
+        auto res = BuildUnconflicted(wallet, txData.excludedInputs, [&] {
+            attempt.excludedInputs = txData.excludedInputs;
+            return blsct::TxFactory::CreateTransaction(&wallet, wallet.GetBLSCTKeyMan(), attempt);
+        });
         if (!res) {
             // Over-funding the fee for cover can push the wallet short; a plain
             // send may still fit. (PickForAggregate does not remove from the
             // pool, so dropping the candidates here loses nothing.)
             if (!candidates.empty()) {
-                LogPrint(BCLog::NET, "p2pmsg: aggregated send fell back to plain (own half + %u cover halves over-funded the fee past the wallet balance)\n", (unsigned)candidates.size());
+                LogPrint(BCLog::NET, "p2pmsg: aggregated send fell back to plain (could not fund the own half plus the fee for %u cover halves)\n", (unsigned)candidates.size());
                 candidates.clear();
                 continue;
             }
@@ -250,12 +290,12 @@ UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransaction
         // candidate per COVER_INPUT_RATIO inputs from whatever the background
         // puller has already accumulated, so a small send does not vacuum the
         // whole pool as cover. Fewer candidates always LOWER the required fee,
-        // so the rebuild is strictly easier to fund than the one that already
-        // succeeded -- it cannot strand the half. Re-fee and rebuild through
-        // the loop (which already falls back on a failed rebuild). The target
-        // comes from this first build's input count and is deliberately not
-        // recomputed from the rebuilt half, so sizing runs once and cannot
-        // keep the loop rebuilding.
+        // so only a coin found spent in the mempool since the first build can
+        // leave the rebuild short. Re-fee and rebuild through the loop (which
+        // already falls back on a failed rebuild). The target comes from this
+        // first build's input count and is deliberately not recomputed from the
+        // rebuilt half, so sizing runs once and cannot keep the loop
+        // rebuilding.
         if (aggregate_sends && !cover_sized && !candidates.empty()) {
             cover_sized = true;
             const size_t target = aggregation::TargetCoverCount(res->tx.vin.size());
@@ -624,15 +664,21 @@ static RPCHelpMan aggregatesend()
             txData.nBLSCTDefaultFee = rate;
             txData.additionalFee = extra;
             txData.fPadOutputs = gArgs.GetBoolArg("-blsctpadoutputs", blsct::DEFAULT_BLSCT_PAD_OUTPUTS);
-            auto own = blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
+            const auto build_own = [&] {
+                return blsct::BuildUnconflicted(*pwallet, txData.excludedInputs, [&] {
+                    return blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
+                });
+            };
+            auto own = build_own();
             if (!own) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available");
 
             // Input-derived cover sizing, steady-cadence pool only (no
             // on-demand pull/wait; see SendTransaction). Cap the cover at the
             // input-derived target AND the caller's max_candidates, drawn from
             // what the background puller already holds. Rebuild only if the
-            // sized set moves the fee, and keep the known-good (own,candidates)
-            // pair if that rebuild fails rather than erroring a working send.
+            // sized set moves the fee, and keep the earlier (own,candidates)
+            // pair if that rebuild fails rather than erroring a working send,
+            // unless the rebuild found a coin of `own` spent in the mempool.
             {
                 const size_t target = std::min(aggregation::TargetCoverCount(own->tx.vin.size()), max_k);
                 auto sized = target < candidates.size() ? pool->PickForAggregate(target) : std::vector<CTransactionRef>{};
@@ -642,18 +688,28 @@ static RPCHelpMan aggregatesend()
                         candidates = std::move(sized);
                     } else {
                         txData.additionalFee = sized_extra;
-                        auto resized = blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
-                        if (resized) { own = resized; extra = sized_extra; candidates = std::move(sized); }
-                        else { txData.additionalFee = extra; } // keep the known-good half + candidates
+                        auto resized = build_own();
+                        if (resized) {
+                            own = resized;
+                            extra = sized_extra;
+                            candidates = std::move(sized);
+                        } else {
+                            for (const CTxIn& in : own->tx.vin) {
+                                if (txData.excludedInputs.contains(in.prevout)) {
+                                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available");
+                                }
+                            }
+                            txData.additionalFee = extra; // keep the earlier half + candidates
+                        }
                     }
                 }
             }
 
             // Now that the own half's inputs are known, re-pick covers whose
             // prev-out types mirror them. This runs before the count-fee loop
-            // below, so the half is still funded for `extra` alone. Keeping
-            // the known-good half matters doubly here: a failed rebuild errors
-            // this RPC rather than falling back to a plain send.
+            // below, so the half is still funded for `extra` alone. Not moving
+            // the fee matters doubly here: a failed rebuild errors this RPC
+            // rather than falling back to a plain send.
             blsct::RefineCoverSelection(*pwallet, own->tx, *pool, candidates, rate, /*count_fee=*/0, extra);
 
             // Pay for the merged input/output counts crossing a CompactSize
@@ -666,7 +722,7 @@ static RPCHelpMan aggregatesend()
                 if (needed <= count_fee) break;
                 count_fee = needed;
                 txData.additionalFee = extra + count_fee;
-                own = blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
+                own = build_own();
                 if (!own) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available to cover the extra fee for the merged input/output count");
             }
 
@@ -777,6 +833,11 @@ static RPCHelpMan acceptquotewallet()
         "its coins, receiving the quoted fill of the buy token), combines it with\n"
         "the maker's half, and broadcasts the atomic swap. The maker's quote half\n"
         "is expected to over-fund the combined fee.\n\n"
+        "A quote from replyquote or broadcastorder pays the fee for the whole swap,\n"
+        "with room for a taker half of up to candidate_weight bytes (see\n"
+        "getaggregationhint). Each coin spent adds to that half. A swap that would\n"
+        "carry less than the minimum fee is refused before it is broadcast, and the\n"
+        "error says whether to combine coins first or to choose another quote.\n\n"
         "max_pay / min_recv are slippage bounds: the accept is rejected unless the\n"
         "quote charges at most max_pay of the sell token and delivers at least\n"
         "min_recv of the buy token.\n",
@@ -893,6 +954,31 @@ static RPCHelpMan acceptquotewallet()
             if (!combined) throw JSONRPCError(RPC_VERIFY_ERROR, "combine failed");
 
             CTransactionRef tx = MakeTransactionRef(std::move(*combined));
+
+            // The consensus minimum fee, checked here because the mempool's
+            // refusal does not tell the taker what to do about it. Only the
+            // whole swap counts: a maker may pay more or less than the usual.
+            const CAmount rate = Params().GetConsensus().nBLSCTDefaultFee;
+            const CAmount fee = tx->GetBLSCTFee();
+            const CAmount needed = blsct::GetTransactionWeight(*tx) * rate;
+            if (fee < needed) {
+                // Combining coins helps only if a half of the usual size
+                // would have been paid for. Merged, our half adds less than
+                // its own size, so compare what it adds.
+                const int64_t added = blsct::GetTransactionWeight(*tx) - blsct::GetTransactionWeight(*quote.half_tx);
+                const int64_t excess = added - aggregation::CANDIDATE_WEIGHT_ESTIMATE;
+                if (fee >= needed - excess * rate) {
+                    throw JSONRPCError(RPC_WALLET_ERROR, strprintf(
+                        "This wallet's half adds %d bytes to the swap, spending %u coins, more than the %d bytes a quote normally pays the fee for. "
+                        "Combine your coins first, then accept again. For NAV use consolidate. For a token, send yourself at least the amount the swap pays "
+                        "in one sendtokentoblsctaddress, which needs NAV for its fee",
+                        added, taker_tx->vin.size(), aggregation::CANDIDATE_WEIGHT_ESTIMATE));
+                }
+                throw JSONRPCError(RPC_VERIFY_ERROR, strprintf(
+                    "The quote does not pay enough fee for this swap (it pays %s NAV, %s NAV is needed): choose another quote",
+                    FormatMoney(fee), FormatMoney(needed)));
+            }
+
             std::string err_string;
             if (!pwallet->chain().broadcastTransaction(tx, pwallet->m_default_max_tx_fee, /*relay=*/true, err_string))
                 throw JSONRPCError(RPC_TRANSACTION_ERROR, err_string);
@@ -2955,7 +3041,9 @@ RPCHelpMan consolidate()
             {"max_txs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum number of consolidation transactions to create this call (default 1)."},
             {"max_inputs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum outputs to merge per transaction (default and hard cap: the per-transaction input limit)."},
         },
-        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in)."}}},
+        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in). "
+                                                                                              "A staker combines a block's transactions into one, so the id that confirms can differ, and getrawtransaction then does not find this one. "
+                                                                                              "The new coin each transaction pays back keeps its output id: listblsctunspent shows it once confirmed (or with minconf 0), and gettxfromoutputhash takes that outid and returns the transaction holding it."}}},
         RPCExamples{
             HelpExampleCli("consolidate", "5") + HelpExampleRpc("consolidate", "5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
@@ -3005,6 +3093,7 @@ RPCHelpMan consolidate()
             const auto stop_after = [&](const std::string& error) {
                 pwallet->WalletLogPrintf("consolidate: stopped after %u of %d transactions: %s\n", txids.size(), max_txs, error);
             };
+            std::set<COutPoint> excluded_inputs;
             try {
                 for (int i = 0; i < max_txs; ++i) {
                     // Drawing a fresh destination per iteration drains the pool by
@@ -3028,7 +3117,12 @@ RPCHelpMan consolidate()
                         // (consolidation subtracts its fee), so an over-funded
                         // attempt can fail on a sum a plain one still clears.
                         const CAmount extra = candidates.empty() ? 0 : aggregation::RequiredCandidateFee(candidates, fee_rate) + count_fee;
-                        auto res = blsct::TxFactory::CreateConsolidationTransaction(pwallet.get(), blsct_km, dest, max_inputs, fee_rate, extra);
+                        auto res = blsct::BuildUnconflicted(*pwallet, excluded_inputs, [&] {
+                            // Recursive: consolidate already holds it, but the
+                            // analysis cannot see that through the lambda.
+                            LOCK(pwallet->cs_wallet);
+                            return blsct::TxFactory::CreateConsolidationTransaction(pwallet.get(), blsct_km, dest, max_inputs, fee_rate, extra, excluded_inputs);
+                        });
                         if (!res) {
                             if (!candidates.empty()) {
                                 // (PickForAggregate does not remove from the pool,
@@ -3051,7 +3145,9 @@ RPCHelpMan consolidate()
                             // path this is not one-shot: it re-runs after a
                             // count-fee rebuild. That is harmless, since a
                             // consolidation's inputs (the n smallest coins) do not
-                            // depend on its fee, so the re-pick sees the same mix.
+                            // depend on its fee, so the re-pick sees the same mix
+                            // unless a rebuild had to leave out a coin spent in
+                            // the mempool.
                             blsct::RefineCoverSelection(*pwallet, res->tx, *pool, candidates, fee_rate, count_fee, extra);
                             // Consolidation routinely builds halves near 253
                             // inputs: pay for the merged counts crossing a
@@ -3404,6 +3500,14 @@ static RPCHelpMan setblsctseed()
     };
 }
 
+//! For RPCs that cannot work without the private spend key.
+static void EnsureSpendKeyAvailable(const blsct::KeyMan& blsct_km)
+{
+    if (blsct_km.LacksSpendKeyByDesign()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "This is a watch-only / audit-key wallet with no private spend key. Use the wallet that holds the spend key.");
+    }
+}
+
 RPCHelpMan createblsctbalanceproof()
 {
     return RPCHelpMan{
@@ -3433,6 +3537,8 @@ RPCHelpMan createblsctbalanceproof()
             }
 
             LOCK(pwallet->cs_wallet);
+
+            EnsureSpendKeyAvailable(*pwallet->GetOrCreateBLSCTKeyMan());
 
             // The proof is signed with the output's spending key, which a
             // locked wallet cannot derive. Check under cs_wallet so a relock
@@ -4461,7 +4567,7 @@ RPCHelpMan decodeblsctrawtransaction()
                         if (blsct_km->ExtractAllSpendingKeysFromScript(output.out.scriptPubKey, script_keys)) {
                             for (const auto& candidate_key : script_keys) {
                                 auto hashId = blsct_km->GetHashId(output.out.blsctData.blindingKey, candidate_key);
-                                if (!hashId.IsNull() && blsct_km->GetSpendingKeyForOutput(output.out, hashId, spending_key) && spending_key.IsValid()) {
+                                if (hashId && !hashId->IsNull() && blsct_km->GetSpendingKeyForOutput(output.out, *hashId, spending_key) && spending_key.IsValid()) {
                                     found = true;
                                     break;
                                 }
@@ -4993,6 +5099,7 @@ RPCHelpMan deriveblsctspendingkey()
 
             LOCK(pwallet->cs_wallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+            EnsureSpendKeyAvailable(*blsct_km);
 
             auto blinding_key_bytes = ParseHex(request.params[0].get_str());
             if (blinding_key_bytes.size() != 32) {

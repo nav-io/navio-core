@@ -288,8 +288,13 @@ public:
     //! from the nonce directly, so these need no view key access at all.
     wallet::isminetype IsMineMode(const CTxOut& txout, const std::optional<BlstG1Point>& expectedNonce);
     bool IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag, const std::optional<BlstG1Point>& expectedNonce);
-    CKeyID GetHashId(const CTxOut& txout) const
+    //! The id of the subaddress `txout` would pay, to look up among ours.
+    //! Deriving it takes the view key: std::nullopt for a wallet without one
+    //! (blank, or private keys disabled), which owns no subaddress. An output
+    //! no subaddress could match gets a null id.
+    std::optional<CKeyID> GetHashId(const CTxOut& txout) const
     {
+        if (!HaveViewKey()) return std::nullopt;
         if (!txout.scriptPubKey.IsSpendable() && !txout.IsStakedCommitment()) {
             return CKeyID();
         }
@@ -319,7 +324,7 @@ public:
         }
         return CalculateHashId(expectedNonce, txout.blsctData.spendingKey);
     }
-    CKeyID GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const;
+    std::optional<CKeyID> GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const;
     CTxDestination GetDestination(const CTxOut& txout) const;
     blsct::PrivateKey GetMasterSeedKey() const;
 
@@ -376,9 +381,19 @@ public:
     //! be established, e.g. after a partial rescan.
     std::optional<BlstScalar> RecoverOutputBlindingKey(const std::vector<CTxIn>& vin, const CTxOut& out,
                                                        const std::vector<COutPoint>& ownInputs = {}) const;
+    bool HaveViewKey() const { return fViewKeyDefined && viewKey.IsValid(); }
     blsct::PrivateKey GetPrivateViewKey() const;
     blsct::PublicKey GetPublicSpendingKey() const;
     blsct::PrivateKey GetMasterTokenKey() const;
+    //! Private keys are disabled and no HD seed is stored: an audit-key or a
+    //! keyless wallet, neither with a private spend key. The flag alone is not
+    //! enough, older wallets carrying it can hold a seed. A wallet without the
+    //! flag whose spend key cannot be read is broken, and GetSpendingKey()
+    //! keeps throwing for it.
+    bool LacksSpendKeyByDesign() const
+    {
+        return m_storage.IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !IsHDEnabled();
+    }
     blsct::PrivateKey GetSpendingKey() const;
     bool GetSpendingKeyForOutput(const CTxOut& out, blsct::PrivateKey& key) const;
     bool GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& id, blsct::PrivateKey& key) const;

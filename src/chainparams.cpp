@@ -131,6 +131,18 @@ void ReadBLSCTRegTestArgs(const ArgsManager& args, CChainParams::BLSCTRegTestOpt
 
     options.blsct_proof_v2_height = ReadBLSCTProofV2Height(args);
 
+    if (args.IsArgSet("-blsctlastpowheight")) {
+        if (args.IsArgNegated("-blsctlastpowheight")) {
+            throw std::runtime_error("-blsctlastpowheight needs a height and cannot be negated.");
+        }
+        const std::string value{args.GetArg("-blsctlastpowheight", "")};
+        int32_t height;
+        if (!ParseInt32(value, &height) || height < 0 || height >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error(strprintf("Invalid height value (%s) for -blsctlastpowheight=<n>.", value));
+        }
+        options.last_pow_height = height;
+    }
+
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {
         const auto found{arg.find('@')};
         if (found == std::string::npos) {
