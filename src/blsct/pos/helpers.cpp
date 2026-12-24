@@ -4,8 +4,11 @@
 
 #include <blsct/pos/helpers.h>
 #include <hash.h>
-
+#include <util/check.h>
 #include <util/strencodings.h>
+
+#include <algorithm>
+#include <string>
 
 namespace blsct {
 // Bucket the staker-chosen time into POPS_TIME_GRANULARITY_SECONDS intervals.
@@ -70,5 +73,54 @@ std::vector<unsigned char> CalculateSetMemProofRandomnessV2(const uint256& prevB
     ss << prevBlockHash << prevStakeModifier << TX_NO_WITNESS(vtx);
     const uint256 hash{ss.GetHash()};
     return std::vector<unsigned char>(hash.begin(), hash.end());
+}
+
+uint256 PosPhiCommitmentHash(const BlstG1Point& phi)
+{
+    HashWriter ss{};
+    ss << std::string{"NAVIO_POS_PHI_COMMITMENT"} << phi;
+    return ss.GetHash();
+}
+
+CScript PosPhiCommitmentScript(const BlstG1Point& phi)
+{
+    const uint256 hash = PosPhiCommitmentHash(phi);
+    std::vector<unsigned char> payload(POS_PHI_COMMITMENT_HEADER.begin(), POS_PHI_COMMITMENT_HEADER.end());
+    payload.insert(payload.end(), hash.begin(), hash.end());
+    CScript script = CScript() << OP_RETURN << payload;
+    Assert(script.size() == POS_PHI_COMMITMENT_SCRIPT_SIZE);
+    return script;
+}
+
+bool IsPosPhiCommitmentScript(const CScript& script)
+{
+    return script.size() == POS_PHI_COMMITMENT_SCRIPT_SIZE &&
+           script[0] == OP_RETURN &&
+           script[1] == POS_PHI_COMMITMENT_HEADER.size() + uint256::size() &&
+           std::equal(POS_PHI_COMMITMENT_HEADER.begin(), POS_PHI_COMMITMENT_HEADER.end(), script.begin() + 2);
+}
+
+void AddPosPhiCommitment(CMutableTransaction& coinbase, const BlstG1Point& phi)
+{
+    CTxOut out;
+    out.nValue = 0;
+    out.scriptPubKey = PosPhiCommitmentScript(phi);
+    coinbase.vout.push_back(out);
+}
+
+PosPhiCommitmentResult CheckPosPhiCommitment(const CTransaction& coinbase, const BlstG1Point& phi)
+{
+    const CScript* commitment = nullptr;
+    for (const CTxOut& out : coinbase.vout) {
+        if (!IsPosPhiCommitmentScript(out.scriptPubKey)) continue;
+        if (commitment) return PosPhiCommitmentResult::MULTIPLE;
+        commitment = &out.scriptPubKey;
+    }
+    if (!commitment) return PosPhiCommitmentResult::MISSING;
+    const uint256 expected = PosPhiCommitmentHash(phi);
+    if (!std::equal(expected.begin(), expected.end(), commitment->begin() + 2 + POS_PHI_COMMITMENT_HEADER.size())) {
+        return PosPhiCommitmentResult::MISMATCH;
+    }
+    return PosPhiCommitmentResult::OK;
 }
 } // namespace blsct

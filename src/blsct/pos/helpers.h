@@ -9,7 +9,10 @@
 #include <uint256.h>
 #include <arith_uint256.h>
 #include <primitives/transaction.h>
+#include <script/script.h>
 
+#include <array>
+#include <cstddef>
 #include <vector>
 
 #define MODIFIER_INTERVAL_RATIO 3
@@ -67,6 +70,44 @@ uint256 CalculateKernelHashWithChainWork(const uint32_t& prevTime, const uint64_
 // form needs no index, so navio-staker can recompute it after changing the
 // coinbase (signet signing).
 std::vector<unsigned char> CalculateSetMemProofRandomnessV2(const uint256& prevBlockHash, uint64_t prevStakeModifier, const std::vector<CTransactionRef>& vtx);
+
+// Coinbase commitment to the PoS proof's phi (Params::nPoSPhiCommitmentHeight,
+// PosPhiCommitmentRequired in pos.h).
+//
+// The block hash does not cover posProof, but the V2 kernel hash, which is
+// stored in the block index and feeds the stake modifier, is computed from
+// posProof.setMemProof.phi. From the activation height the coinbase of a PoS
+// block carries exactly one output whose scriptPubKey is
+//
+//   OP_RETURN <0x24> <POS_PHI_COMMITMENT_HEADER (4 bytes)> <PosPhiCommitmentHash(phi) (32 bytes)>
+//
+// so the block hash (through the merkle root) fixes phi and with it the kernel
+// hash. Builders use a zero-value output with no BLSCT data, which needs no
+// signature and adds nothing to the coinbase balance. As with the witness
+// commitment, only the scriptPubKey identifies the output. Older nodes see an
+// ordinary unspendable output, so the rule is a soft fork.
+static constexpr size_t POS_PHI_COMMITMENT_SCRIPT_SIZE = 38;
+static constexpr std::array<unsigned char, 4> POS_PHI_COMMITMENT_HEADER{0x70, 0x68, 0x69, 0x63}; // "phic"
+
+// Domain-separated hash of the serialized phi.
+uint256 PosPhiCommitmentHash(const BlstG1Point& phi);
+CScript PosPhiCommitmentScript(const BlstG1Point& phi);
+bool IsPosPhiCommitmentScript(const CScript& script);
+// Append the commitment output for phi to a coinbase.
+void AddPosPhiCommitment(CMutableTransaction& coinbase, const BlstG1Point& phi);
+
+enum class PosPhiCommitmentResult {
+    OK,
+    // The coinbase has no commitment output.
+    MISSING,
+    // The coinbase has more than one commitment output.
+    MULTIPLE,
+    // The coinbase commits to a phi other than `phi`.
+    MISMATCH,
+};
+// Check a coinbase's commitment against the proof's phi
+// (block.posProof.setMemProof.phi). Does not check whether the rule applies.
+PosPhiCommitmentResult CheckPosPhiCommitment(const CTransaction& coinbase, const BlstG1Point& phi);
 } // namespace blsct
 
 #endif // NAVIO_BLSCT_POS_HELPERS_H

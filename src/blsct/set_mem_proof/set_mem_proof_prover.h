@@ -33,6 +33,16 @@ public:
         const bool transcript_v2 = false // bind x/T1/T2 into the transcript
     );
 
+    // The set-element image phi = h3 * f + g2 * m that Prove() puts in the
+    // proof, with (g2, h3) derived from eta_phi. Depends only on the opening
+    // (m, f) and eta_phi, so it can be computed before the proof is built.
+    static Point ComputePhi(
+        const SetMemProofSetup<T>& setup,
+        const Scalar& m,
+        const Scalar& f,
+        const blsct::Message& eta_phi
+    );
+
     static bool Verify(
         const SetMemProofSetup<T>& setup,
         const Points& Ys_src,

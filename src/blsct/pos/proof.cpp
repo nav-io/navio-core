@@ -128,6 +128,11 @@ ProofOfStake::ProofOfStake(const Points& staked_commitments, const Scalar& eta_f
     rangeProof.Vs.Clear();
 }
 
+Point ProofOfStake::CalculatePhi(const Scalar& m, const Scalar& f, const blsct::Message& eta_phi)
+{
+    return SetProver::ComputePhi(SetMemProofSetup<Arith>::Get(), m, f, eta_phi);
+}
+
 ProofOfStake::VerificationResult ProofOfStake::Verify(const Points& staked_commitments, const Scalar& eta_fiat_shamir, const blsct::Message& eta_phi, const uint32_t& prev_time, const uint64_t& stake_modifier, const uint32_t& time, const unsigned int& next_target, VerificationStats* stats) const
 {
     return Verify(staked_commitments, eta_fiat_shamir, eta_phi, CalculateKernelHash(prev_time, stake_modifier, time), next_target, stats);
