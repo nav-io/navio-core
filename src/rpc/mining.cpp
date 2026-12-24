@@ -7,6 +7,7 @@
 #include <blsct/pos/pos.h>
 #include <chain.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <common/signet.h>
 #include <common/system.h>
 #include <consensus/amount.h>
@@ -439,7 +440,8 @@ static RPCHelpMan generateblock()
 static RPCHelpMan getmininginfo()
 {
     return RPCHelpMan{"getmininginfo",
-                "\nReturns a json object containing mining-related information.",
+                "\nReturns a json object containing mining-related information."
+                "\nSee getstakinginfo for the state of proof of stake.",
                 {},
                 RPCResult{
                     RPCResult::Type::OBJ, "", "",
@@ -470,6 +472,71 @@ static RPCHelpMan getmininginfo()
     obj.pushKV("pooledtx",         (uint64_t)mempool.size());
     obj.pushKV("chain", chainman.GetParams().GetChainTypeString());
     obj.pushKV("warnings",         GetWarnings(false).original);
+    return obj;
+},
+    };
+}
+
+
+//! How many of the most recent proof-of-stake blocks getstakinginfo averages
+//! the block spacing over.
+static constexpr int STAKING_SPACING_WINDOW{100};
+
+static RPCHelpMan getstakinginfo()
+{
+    return RPCHelpMan{"getstakinginfo",
+                "\nReturns a json object with the state of proof of stake. Only available on confidential (BLSCT) networks.\n"
+                "Staked amounts are confidential, so the total amount staked cannot be known, and the number of\n"
+                "staked commitments is not a measure of staking weight.\n",
+                {},
+                RPCResult{
+                    RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::NUM, "blocks", "The current block"},
+                        {RPCResult::Type::BOOL, "stakingactive", "Whether the next block must be proof of stake. Proof-of-stake blocks are also accepted before that"},
+                        {RPCResult::Type::NUM, "stakedcommitments", "The number of unspent staked commitments at the tip"},
+                        {RPCResult::Type::STR_HEX, "bits", "The compressed target a proof-of-stake block on top of the tip must have. While stakingactive is false it can derive from proof-of-work blocks"},
+                        {RPCResult::Type::NUM, "difficulty", "That target as a multiple of the minimum difficulty, computed as for getblockheader"},
+                        {RPCResult::Type::STR_AMOUNT, "minstake", "The minimum amount of a staked commitment in " + CURRENCY_UNIT},
+                        {RPCResult::Type::NUM, "targetspacing", "The targeted number of seconds between proof-of-stake blocks"},
+                        {RPCResult::Type::NUM, "averagespacing", /*optional=*/true, "The average number of seconds between recent proof-of-stake blocks (only present once there are two of them)"},
+                        {RPCResult::Type::NUM, "averagespacingblocks", /*optional=*/true, strprintf("The number of proof-of-stake blocks whose gap to the previous proof-of-stake block is averaged, at most %d (only present with averagespacing)", STAKING_SPACING_WINDOW)},
+                    }},
+                RPCExamples{
+                    HelpExampleCli("getstakinginfo", "")
+            + HelpExampleRpc("getstakinginfo", "")
+                },
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    const Consensus::Params& consensus{chainman.GetConsensus()};
+    if (!consensus.fBLSCT) {
+        throw JSONRPCError(RPC_MISC_ERROR, "This network does not use proof of stake, so getstakinginfo is only available on confidential (BLSCT) networks.");
+    }
+
+    LOCK(cs_main);
+    Chainstate& active_chainstate{chainman.ActiveChainstate()};
+    const CBlockIndex* tip{CHECK_NONFATAL(active_chainstate.m_chain.Tip())};
+
+    CBlockIndex next;
+    next.nBits = blsct::GetNextTargetRequired(tip, /*pblock=*/nullptr, consensus);
+
+    UniValue obj(UniValue::VOBJ);
+    obj.pushKV("blocks", tip->nHeight);
+    obj.pushKV("stakingactive", tip->nHeight + 1 > consensus.nLastPOWHeight);
+    // The set is keyed by commitment point. ConnectBlock rejects a second
+    // unspent output with the same point, so this is also the number of
+    // entries liststakedcommitmentsdata returns.
+    obj.pushKV("stakedcommitments", uint64_t{active_chainstate.CoinsTip().GetStakedCommitments().Size()});
+    obj.pushKV("bits", strprintf("%08x", next.nBits));
+    obj.pushKV("difficulty", GetDifficulty(next));
+    obj.pushKV("minstake", ValueFromAmount(consensus.nPePoSMinStakeAmount));
+    obj.pushKV("targetspacing", consensus.nPosTargetSpacing);
+
+    if (const auto spacing{blsct::GetAveragePosSpacing(tip, STAKING_SPACING_WINDOW)}) {
+        obj.pushKV("averagespacing", spacing->average);
+        obj.pushKV("averagespacingblocks", spacing->gaps);
+    }
     return obj;
 },
     };
@@ -1212,6 +1279,7 @@ void RegisterMiningRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"mining", &getmininginfo},
+        {"mining", &getstakinginfo},
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
         {"mining", &getblocktemplate},

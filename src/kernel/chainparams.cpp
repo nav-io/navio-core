@@ -688,7 +688,7 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             // -blsctproofv2height=N so the dedicated boundary test can still put
             // the activation mid-chain and exercise the v1->v2 cutover.
             consensus.nBLSCTProofV2Height = opts.blsct_proof_v2_height.value_or(0);
-            consensus.nLastPOWHeight = 25000;
+            consensus.nLastPOWHeight = opts.last_pow_height.value_or(25000);
             consensus.MinBIP9WarningHeight = 0;
             consensus.powLimit = uint256S("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
             consensus.posLimit = uint256S("0000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
