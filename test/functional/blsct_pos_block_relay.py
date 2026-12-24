@@ -32,19 +32,13 @@ while the other nodes are disconnected. Then:
   it has to go back and fetch the real B1 from the same peer.
 """
 
-import os
-import queue
-import subprocess
-import threading
-import time
-
 from test_framework.messages import CBlock, from_hex, msg_block, msg_generic
 from test_framework.p2p import P2PInterface
+from test_framework.staker import stake_one_block
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 MIN_STAKE = 100
-STAKER_TIMEOUT = 120
 
 
 def tweak_scalar(scalar):
@@ -92,49 +86,6 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
 
-    def staker_path(self):
-        return os.path.join(self.config["environment"]["BUILDDIR"], "bin",
-                            "navio-staker" + self.config["environment"]["EXEEXT"])
-
-    def stake_one_block(self, node, wallet_name, coinbase_dest):
-        """Run navio-staker until it reports an accepted block, then stop it."""
-        parent = node.getbestblockhash()
-        args = [self.staker_path(), f"-datadir={node.datadir_path}", "-rpcwait",
-                "-printtoconsole=1", "-nodebuglogfile", f"-wallet={wallet_name}",
-                f"-coinbasedest={coinbase_dest}"]
-        staker = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        lines = queue.Queue()
-
-        def pump():
-            for line in staker.stdout:
-                lines.put(line)
-            lines.put(None)
-        threading.Thread(target=pump, daemon=True).start()
-
-        timeout = STAKER_TIMEOUT * self.options.timeout_factor
-        deadline = time.monotonic() + timeout
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise AssertionError(f"navio-staker staked no block in {timeout:g}s")
-                try:
-                    line = lines.get(timeout=remaining)
-                except queue.Empty:
-                    continue
-                assert line is not None, "navio-staker exited without staking a block"
-                self.log.debug(f"staker: {line.rstrip()}")
-                if "(ACCEPTED)" in line:
-                    break
-        finally:
-            staker.kill()
-            staker.wait()
-        self.wait_until(lambda: node.getbestblockhash() != parent)
-        block_hash = node.getbestblockhash()
-        block_hex = node.getblock(block_hash, 0)
-        assert from_hex(CBlock(), block_hex).IsProofOfStake()
-        return block_hash, block_hex
-
     def store_altered_b2(self, victim, b1_hex, b2_hex, b2_hash, b3_hex, field):
         """Store an altered B2 and the real B3 before B1, then submit the real B1.
 
@@ -176,9 +127,9 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
             self.disconnect_nodes(i, i + 1)
         parent = node.getbestblockhash()
         dest = wallet.getnewaddress(label="staker", address_type="blsct")
-        b1_hash, b1_hex = self.stake_one_block(node, "w", dest)
-        b2_hash, b2_hex = self.stake_one_block(node, "w", dest)
-        b3_hash, b3_hex = self.stake_one_block(node, "w", dest)
+        b1_hash, b1_hex = stake_one_block(self, node, "w", dest)
+        b2_hash, b2_hex = stake_one_block(self, node, "w", dest)
+        b3_hash, b3_hex = stake_one_block(self, node, "w", dest)
         assert_equal(from_hex(CBlock(), b2_hex).hashPrevBlock, int(b1_hash, 16))
         assert_equal(from_hex(CBlock(), b3_hex).hashPrevBlock, int(b2_hash, 16))
         for victim in self.nodes[1:]:

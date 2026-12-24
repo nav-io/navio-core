@@ -11,7 +11,6 @@
 #include <tinyformat.h>
 
 #include <cstring>
-#include <thread>
 
 namespace blsct {
 
@@ -39,7 +38,7 @@ bool PublicKeys::VerifyBalanceBatch(const Signature& sig) const
     return aggr_pk.CoreVerify(Common::BLSCTBALANCE, sig);
 }
 
-bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs, const Signature& sig, size_t threads) const
+bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs, const Signature& sig, size_t threads, const Common::ThreadSpawner& spawn) const
 {
     assert(m_pks.size() == msgs.size());
     const size_t n = m_pks.size();
@@ -63,7 +62,7 @@ bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs
     blst_p2_to_affine(&sig_aff, &sig.m_data);
 
     // prod_i e(pk_i, H(m_i)) == e(G1, sig): one Miller loop per pair,
-    // accumulated in per-thread pairing contexts (hash-to-G2 + Miller loop
+    // accumulated in per-stripe pairing contexts (hash-to-G2 + Miller loop
     // dominate and parallelise perfectly), merged, then one final
     // exponentiation. An identity public key fails (BLST_PK_IS_INFINITY).
     threads = Common::PoolThreads(threads, n);
@@ -71,7 +70,7 @@ bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs
     const size_t ctx_words = blst_pairing_sizeof() / sizeof(uint64_t) + 1;
     std::vector<std::vector<uint64_t>> ctxs(threads, std::vector<uint64_t>(ctx_words));
     std::vector<std::atomic<bool>> oks(threads);
-    auto work = [&](size_t t) {
+    auto verify_stripe = [&](size_t t) {
         auto* ctx = reinterpret_cast<blst_pairing*>(ctxs[t].data());
         blst_pairing_init(ctx, /*hash_or_encode=*/true, reinterpret_cast<const byte*>(BLS_SIG_G2_DST), BLS_SIG_G2_DST_LEN);
         bool ok = true;
@@ -84,11 +83,16 @@ bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs
         blst_pairing_commit(ctx);
         oks[t].store(ok);
     };
-    std::vector<std::thread> pool;
-    pool.reserve(threads - 1);
-    for (size_t t = 1; t < threads; ++t) pool.emplace_back(work, t);
-    work(0);
-    for (auto& th : pool) th.join();
+    // Stripes are claimed rather than tied to a thread, so that every one is
+    // verified even when a spawn is refused.
+    std::atomic<size_t> next{0};
+    Common::RunWorkers(
+        threads,
+        [&]() {
+            for (size_t t = next++; t < threads; t = next++)
+                verify_stripe(t);
+        },
+        spawn);
     for (size_t t = 0; t < threads; ++t) {
         if (!oks[t].load()) return false;
     }
@@ -101,7 +105,7 @@ bool PublicKeys::CoreAggregateVerify(const std::vector<PublicKey::Message>& msgs
     return blst_pairing_finalverify(ctx, &gtsig);
 }
 
-bool PublicKeys::VerifyBatch(const std::vector<PublicKey::Message>& msgs, const Signature& sig, const bool& fVerifyTx, size_t threads) const
+bool PublicKeys::VerifyBatch(const std::vector<PublicKey::Message>& msgs, const Signature& sig, const bool& fVerifyTx, size_t threads, const Common::ThreadSpawner& spawn) const
 {
     if (m_pks.size() != msgs.size() || m_pks.size() == 0) {
         throw std::runtime_error(std::string(__func__) + strprintf(
@@ -117,7 +121,7 @@ bool PublicKeys::VerifyBatch(const std::vector<PublicKey::Message>& msgs, const 
             aug_msgs.push_back(pk->AugmentMessage(*msg));
         }
     }
-    return CoreAggregateVerify(aug_msgs, sig, threads);
+    return CoreAggregateVerify(aug_msgs, sig, threads, spawn);
 }
 
 } // namespace blsct

@@ -60,6 +60,7 @@ add_executable(test_navio
   blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
+  blsct/pos/pos_spacing_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_logic_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_with_transcript_tests.cpp
@@ -125,6 +126,7 @@ add_executable(test_navio
   p2pmsg_archive_tests.cpp
   p2pmsg_fmd_tests.cpp
   p2pmsg_tests.cpp
+  pcp_tests.cpp
   pmt_tests.cpp
   policy_fee_tests.cpp
   policyestimator_tests.cpp
