@@ -1226,10 +1226,10 @@ static std::optional<uint16_t> WsUrlPort(const std::string& url)
 {
     std::string rest;
     uint16_t default_port;
-    if (url.rfind("wss://", 0) == 0) {
+    if (url.starts_with("wss://")) {
         rest = url.substr(6);
         default_port = 443;
-    } else if (url.rfind("ws://", 0) == 0) {
+    } else if (url.starts_with("ws://")) {
         rest = url.substr(5);
         default_port = 80;
     } else {

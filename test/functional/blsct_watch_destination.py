@@ -81,6 +81,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         self.test_rescan()
         self.test_persist_and_remove()
         self.test_encrypted_wallet()
+        self.test_keyless_wallets()
 
     def test_invalid_params(self):
         self.log.info("Invalid parameters are rejected")
@@ -262,6 +263,132 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         assert_equal([u["amount"] for u in utxos], [Decimal("6")])
         assert_equal(len(utxos[0]["gamma"]), 64)
         assert_equal(locked.removeblsctdestination(address), True)
+
+    def spend_watched(self, utxo, v, s, dest, change_address=None):
+        """Spend a watched coin to dest, optionally returning 1 to the watched destination."""
+        value = int(utxo["amount"] * 100000000)
+        one_time = self.funder.deriveblsctonetimekey(v, utxo["ephemeralKey"], s)
+        outputs = [{"address": dest, "amount": value - 10000000}]
+        if change_address:
+            outputs = [{"address": change_address, "amount": 100000000},
+                       {"address": dest, "amount": value - 110000000}]
+        raw = self.funder.createblsctrawtransaction(
+            [{"outid": utxo["outid"], "value": value, "gamma": utxo["gamma"], "spending_key": one_time["one_time_key"]}],
+            outputs,
+        )
+        return self.funder.signblsctrawtransaction(self.funder.fundblsctrawtransaction(raw))
+
+    def read_history(self, wallet, address):
+        """What the read RPCs say about the wallet's history, in a stable order."""
+        def entries(rows):
+            return sorted((e["category"], e["amount"], e["confirmations"]) for e in rows)
+
+        transactions = wallet.listtransactions("*", 100, 0, True)
+        since = wallet.listsinceblock("", 1, True)["transactions"]
+        details = []
+        for txid in {e["txid"] for e in transactions + since}:
+            tx = wallet.gettransaction(txid, True)
+            details.append((tx["amount"], sorted((d["category"], d["amount"]) for d in tx["details"])))
+        unspent = wallet.listunspent(0, 9999999, [], True, {"include_immature_coinbase": True})
+        info = wallet.getaddressinfo(address)
+        return {
+            "listtransactions": entries(transactions),
+            "listsinceblock": entries(since),
+            "gettransaction": sorted(details),
+            "listunspent": sorted(u["amount"] for u in unspent),
+            "listreceivedbyaddress": wallet.listreceivedbyaddress(0, False, True),
+            "getaddressinfo": (info["address"], info["ismine"], info["iswatchonly"]),
+        }
+
+    def check_watched_coins(self, wallets, address, amounts):
+        """Each wallet holds exactly the watched coins of these amounts."""
+        amounts = sorted(Decimal(a) for a in amounts)
+        for name, wallet in wallets.items():
+            self.log.debug(f"Checking {name}")
+            utxos = self.watched(wallet, address)
+            assert_equal(sorted(u["amount"] for u in utxos), amounts)
+            assert all(u["watchonly"] and not u["spendable"] for u in utxos)
+            balances = wallet.getbalances()
+            assert_equal(balances["mine"]["trusted"] + balances["mine"]["untrusted_pending"], 0)
+            watchonly = balances["watchonly"]
+            assert_equal(watchonly["trusted"] + watchonly["untrusted_pending"], sum(amounts))
+            assert_equal(wallet.getwalletinfo()["walletname"], name)
+            # A watcher with a view key is the reference for the history: the
+            # two storage modes differ from each other, but having no view key
+            # must make no difference.
+            reference = wallets["keys_" + name.split("_")[1]]
+            history = self.read_history(wallet, address)
+            assert history["listtransactions"] and history["listsinceblock"]
+            assert_equal(history, self.read_history(reference, address))
+
+    def test_keyless_wallets(self):
+        self.log.info("Wallets without a view key follow a watched coin until it is spent")
+        v = random_scalar_hex()
+        s = random_scalar_hex()
+        S = self.point(s)
+        node = self.nodes[1]
+
+        wallets = {}
+        for storage_output in [False, True]:
+            for name, options in [("blank", {"blank": True}), ("nokeys", {"disable_private_keys": True}), ("keys", {})]:
+                name = f"{name}_{'outputs' if storage_output else 'txs'}"
+                node.createwallet(wallet_name=name, blsct=True, storage_output=storage_output, **options)
+                wallets[name] = node.get_wallet_rpc(name)
+                address = wallets[name].importblsctdestination(v, S, "keyless", False)["address"]
+        dest = self.funder.getnewaddress(label="", address_type="blsct")
+
+        self.log.info("A coin received through the mempool")
+        self.funder.sendtoblsctaddress(address, 3)
+        self.sync_mempools()
+        self.check_watched_coins(wallets, address, ["3"])
+        self.mine()
+        self.check_watched_coins(wallets, address, ["3"])
+
+        self.log.info("A coin first seen in a block")
+        self.disconnect_nodes(0, 1)
+        self.funder.sendtoblsctaddress(address, 2)
+        self.generatetoblsctaddress(self.nodes[0], 1, self.miner_addr, sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        self.check_watched_coins(wallets, address, ["3", "2"])
+        coins = {u["amount"]: u for u in self.watched(wallets["keys_txs"], address)}
+
+        self.log.info("A spend through the mempool, returning part to the watched destination")
+        self.nodes[0].sendrawtransaction(self.spend_watched(coins[Decimal("3")], v, s, dest, address))
+        self.sync_mempools()
+        self.check_watched_coins(wallets, address, ["2", "1"])
+        self.mine()
+        self.check_watched_coins(wallets, address, ["2", "1"])
+
+        self.log.info("A spend by a block the node never saw in its mempool")
+        self.disconnect_nodes(0, 1)
+        self.nodes[0].sendrawtransaction(self.spend_watched(coins[Decimal("2")], v, s, dest))
+        self.generatetoblsctaddress(self.nodes[0], 1, self.miner_addr, sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.sync_blocks()
+        self.check_watched_coins(wallets, address, ["1"])
+        expected = [("receive", Decimal("1")), ("receive", Decimal("2")), ("receive", Decimal("3")),
+                    ("send", Decimal("-2.99")), ("send", Decimal("-1.99"))]
+        for wallet in wallets.values():
+            entries = wallet.listtransactions("*", 100, 0, True)
+            assert_equal(sorted((e["category"], e["amount"]) for e in entries), sorted(expected))
+
+        self.log.info("A rescan and a reload give the same answers")
+        for wallet in wallets.values():
+            wallet.rescanblockchain()
+        self.check_watched_coins(wallets, address, ["1"])
+        self.restart_node(1)
+        self.connect_nodes(0, 1)
+        for name in wallets:
+            node.loadwallet(name)
+            wallets[name] = node.get_wallet_rpc(name)
+        self.check_watched_coins(wallets, address, ["1"])
+
+        self.log.info("Other RPCs that need the view key answer without one")
+        raw = self.funder.createblsctrawtransaction([], [{"address": address, "amount": 100000000}])
+        for name, wallet in wallets.items():
+            if not name.startswith("keys"):
+                assert "spending_key" not in wallet.decodeblsctrawtransaction(raw)["outputs"][0]
 
 
 if __name__ == "__main__":
