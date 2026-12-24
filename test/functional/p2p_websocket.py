@@ -109,9 +109,9 @@ class WsClient:
         self.sock.sendall(request)
         return recv_until(self.sock, b"\r\n\r\n")
 
-    def handshake(self):
-        key = base64.b64encode(os.urandom(16)).decode()
-        request = (
+    def upgrade_request(self, key, origin=None):
+        """A complete, valid upgrade request, as a browser (origin) or another client sends it."""
+        return (
             f"GET /p2p HTTP/1.1\r\n"
             f"Host: {self.host}:{self.port}\r\n"
             f"Upgrade: websocket\r\n"
@@ -119,9 +119,24 @@ class WsClient:
             f"Sec-WebSocket-Key: {key}\r\n"
             f"Sec-WebSocket-Version: 13\r\n"
             f"Sec-WebSocket-Extensions: permessage-deflate\r\n"
-            f"\r\n"
+            + (f"Origin: {origin}\r\n" if origin is not None else "")
+            + "\r\n"
         ).encode()
-        response = self.raw_handshake(request)
+
+    def expect_no_upgrade(self, origin=None):
+        """Send a valid upgrade request and assert it is not answered with 101."""
+        self.sock.sendall(self.upgrade_request(base64.b64encode(os.urandom(16)).decode(), origin))
+        self.sock.settimeout(5)
+        try:
+            reply = self.sock.recv(16)
+        except (socket.timeout, ConnectionResetError):
+            reply = b""
+        assert not reply.startswith(b"HTTP/1.1 101"), reply
+        return reply
+
+    def handshake(self, origin=None):
+        key = base64.b64encode(os.urandom(16)).decode()
+        response = self.raw_handshake(self.upgrade_request(key, origin))
         head, _, rest = response.partition(b"\r\n\r\n")
         lines = head.decode().split("\r\n")
         assert lines[0] == "HTTP/1.1 101 Switching Protocols", lines[0]
@@ -498,18 +513,37 @@ class P2PWebSocketTest(BitcoinTestFramework):
         self.disconnect_nodes(1, 0)
         self.wait_until(lambda: node.getpeerinfo() == [])
 
+        self.log.info("Browsers (Origin) from a loopback address are refused without a reply")
+        client = WsClient(host, port, timeout)
+        with node.assert_debug_log(["websocket: refusing upgrade with Origin 'https://evil.example' from a local address"]):
+            assert_equal(client.expect_no_upgrade(origin="https://evil.example"), b"")
+            expect_closed(client.sock)
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("A malformed upgrade request on the P2P port is closed without a 400")
+        client = WsClient(host, port, timeout)
+        with node.assert_debug_log(["websocket: handshake missing 'Upgrade: websocket'"]):
+            client.sock.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            expect_closed(client.sock)
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("-p2pwsallowlocalorigin accepts them")
+        self.restart_node(0, extra_args=["-p2pwsallowlocalorigin"])
+        client = WsClient(host, port, timeout)
+        client.handshake(origin="https://wallet.example")
+        self.ws_version_handshake(client, host, port, magic)
+        self.wait_until(lambda: any(p["websocket"] and p["version"] == P2P_VERSION for p in node.getpeerinfo()))
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
         self.log.info("-whitelist: no WebSocket on the P2P port for addresses it grants permissions")
         self.restart_node(0, extra_args=[f"-whitelist={host}"])
         client = WsClient(host, port, timeout)
         # Not upgraded: the request is read as the start of an ordinary
         # (v2) connection, so no 101 comes back.
-        client.sock.sendall(b"GET /p2p HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
-        client.sock.settimeout(5)
-        try:
-            reply = client.sock.recv(16)
-        except (socket.timeout, ConnectionResetError):
-            reply = b""
-        assert not reply.startswith(b"HTTP/1.1 101"), reply
+        client.expect_no_upgrade()
         assert not any(p["websocket"] for p in node.getpeerinfo())
         client.close()
         self.wait_until(lambda: node.getpeerinfo() == [])
@@ -524,20 +558,48 @@ class P2PWebSocketTest(BitcoinTestFramework):
         assert "P2P_WS" not in node.getnetworkinfo()["localservicesnames"]
         assert self.wsendpoint_from_node(node) is None
         client = WsClient(host, port, timeout)
-        client.sock.sendall(b"GET /p2p HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n")
-        client.sock.settimeout(5)
-        try:
-            reply = client.sock.recv(16)
-        except (socket.timeout, ConnectionResetError):
-            reply = b""
-        assert not reply.startswith(b"HTTP/1.1 101"), reply
+        client.expect_no_upgrade()
         client.close()
         self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("-whitebind: no WebSocket on a listener that grants permissions")
+        wb_port = p2p_port(self.num_nodes + 1)
+        self.restart_node(0, extra_args=[f"-whitebind={host}:{wb_port}"])
+        client = WsClient(host, wb_port, timeout)
+        client.expect_no_upgrade()
+        assert not any(p["websocket"] for p in node.getpeerinfo())
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+        # A plain peer there keeps the listener's permissions...
+        node.add_p2p_connection(P2PInterface(), dstport=wb_port)
+        assert "noban" in node.getpeerinfo()[0]["permissions"]
+        node.disconnect_p2ps()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+        # ...and the (configured) -bind listener still offers WebSocket.
+        client = WsClient(host, port, timeout)
+        client.handshake()
+        client.close()
+        self.wait_until(lambda: node.getpeerinfo() == [])
+
+        self.log.info("The port of a permission-granting -whitebind is not advertised")
+        self.restart_node(0, extra_args=[f"-whitebind=noban@0.0.0.0:{wb_port}"])
+        assert "P2P_WS" not in node.getnetworkinfo()["localservicesnames"]
+        assert self.wsendpoint_from_node(node) is None
 
         self.log.info("-p2pwsexternal works with -p2pws alone")
         self.restart_node(0, extra_args=["-p2pwsexternal=wss://node.example.com/p2p"])
         msg = self.wsendpoint_from_node(node)
         assert_equal((msg.port, msg.url), (443, b"wss://node.example.com/p2p"))
+
+        self.log.info("... and warns when -whitelist would keep a local proxy out")
+        proxy_warning = (
+            f"Warning: -whitelist={host} grants permissions to loopback, and WebSocket is never accepted "
+            "on the P2P port from such an address"
+        )
+        with node.assert_debug_log([proxy_warning]):
+            self.restart_node(0, extra_args=["-p2pwsexternal=wss://node.example.com/p2p", f"-whitelist={host}"])
+        self.stop_node(0, expected_stderr=proxy_warning + ", so a reverse proxy on this machine for -p2pwsexternal cannot reach it. Use -p2pwsbind for the proxy.")
+        self.start_node(0)
 
         self.log.info("A P2P listener on any address is advertised with its port")
         any_port = p2p_port(self.num_nodes)
@@ -547,6 +609,11 @@ class P2PWebSocketTest(BitcoinTestFramework):
         assert int(info["localservices"], 16) & NODE_P2P_WS
         msg = self.wsendpoint_from_node(node)
         assert_equal((msg.port, msg.url), (any_port, b""))
+
+        self.log.info("... or with the port of the address advertised to the peer (-externalip)")
+        self.restart_node(0, extra_args=[f"-bind=0.0.0.0:{any_port}", "-externalip=1.2.3.4:5555"])
+        msg = self.wsendpoint_from_node(node)
+        assert_equal((msg.port, msg.url), (5555, b""))
         self.restart_node(0)
 
     def ws_announcement(self, peer):

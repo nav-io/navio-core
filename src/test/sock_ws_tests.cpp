@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+using namespace std::string_literals;
+
 namespace {
 
 /** Set the last socket error the way the wrapper reports it (WSA on Windows). */
@@ -58,6 +60,8 @@ public:
     mutable std::string m_output;
     /** Remaining bytes `RawSend()` accepts before reporting EAGAIN. */
     mutable size_t m_send_budget{std::numeric_limits<size_t>::max()};
+    /** Number of `RawSend()` calls (writes to the wire). */
+    mutable int m_send_calls{0};
 
     void Feed(const std::string& more) const { m_input += more; }
 
@@ -67,6 +71,7 @@ public:
 protected:
     ssize_t RawSend(const void* data, size_t len, int) const override
     {
+        ++m_send_calls;
         const size_t n{std::min(len, m_send_budget)};
         if (n == 0) {
             SetLastNetError(WSAEWOULDBLOCK);
@@ -99,7 +104,8 @@ protected:
 class MockSniffSock : public P2PSniffSock
 {
 public:
-    explicit MockSniffSock(std::string input = "") : P2PSniffSock{INVALID_SOCKET}, m_input{std::move(input)} {}
+    explicit MockSniffSock(std::string input = "", bool refuse_origin = false)
+        : P2PSniffSock{INVALID_SOCKET, refuse_origin}, m_input{std::move(input)} {}
 
     ~MockSniffSock() override { m_socket = INVALID_SOCKET; }
 
@@ -380,6 +386,32 @@ BOOST_AUTO_TEST_CASE(ping_pong_and_close)
     BOOST_CHECK_EQUAL(sock.Recv(&c, 1, 0), 0);
 }
 
+BOOST_AUTO_TEST_CASE(ping_flood_one_pong_per_read)
+{
+    // Pings that arrive in one read cost one write and get one pong, for the
+    // last of them (RFC 6455 section 5.5.3), instead of a send() each.
+    MockWsSock sock{Handshake()};
+    (void)RecvAll(sock);
+    sock.m_output.clear();
+    sock.m_send_calls = 0;
+    std::string pings;
+    for (int i = 0; i < 1000; ++i) pings += Frame(0x9, "");
+    pings += Frame(0x9, "last");
+    sock.Feed(pings);
+    const auto [data, r] = RecvAll(sock);
+    BOOST_CHECK(data.empty());
+    BOOST_CHECK_EQUAL(r, -1);
+    BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
+    BOOST_CHECK_EQUAL(sock.m_output, ServerFrame(0xA, "last"));
+    BOOST_CHECK_EQUAL(sock.m_send_calls, 1);
+    // A ping followed by a close in the same read: pong first, then close.
+    sock.m_output.clear();
+    sock.Feed(Frame(0x9, "p") + Frame(0x8, "\x03\xe8"));
+    const auto [data2, r2] = RecvAll(sock);
+    BOOST_CHECK_EQUAL(r2, 0);
+    BOOST_CHECK_EQUAL(sock.m_output, ServerFrame(0xA, "p") + ServerFrame(0x8, "\x03\xe8"));
+}
+
 BOOST_AUTO_TEST_CASE(close_without_status)
 {
     MockWsSock sock{Handshake() + Frame(0x8, "")};
@@ -604,7 +636,8 @@ BOOST_AUTO_TEST_CASE(sniff_plain_v1)
 {
     // A v1 peer opens with the network magic: passed through byte for byte,
     // even when it trickles in one byte at a time.
-    const std::string stream{"\xbd\x5f\xc3\x00version\0\0\0\0\0rest of the message"};
+    const std::string stream{"\xbd\x5f\xc3\x00version\0\0\0\0\0rest of the message"s};
+    BOOST_REQUIRE_EQUAL(stream.size(), 4U + 12U + 19U);
     for (size_t chunk : {size_t{1}, size_t{3}, size_t{65536}}) {
         MockSniffSock sock{stream};
         sock.m_max_recv = chunk;
@@ -625,7 +658,7 @@ BOOST_AUTO_TEST_CASE(sniff_near_miss_is_plain)
 {
     // Bytes that only start like the prefix ("GE", then not "T") are an
     // ordinary stream, handed back including the bytes that matched.
-    for (const std::string stream : {std::string{"GEX random v2 key bytes"}, std::string{"GET"} + '\0' + "abc", std::string{"get /p2p HTTP/1.1"}}) {
+    for (const std::string& stream : {std::string{"GEX random v2 key bytes"}, std::string{"GET"} + '\0' + "abc", std::string{"get /p2p HTTP/1.1"}}) {
         MockSniffSock sock{stream};
         sock.m_max_recv = 1;
         const auto [data, r] = RecvAll(sock);
@@ -641,10 +674,12 @@ BOOST_AUTO_TEST_CASE(sniff_websocket)
     // A WebSocket client: the upgrade request is answered and frames are
     // decoded exactly as on a dedicated listener, whatever the read size.
     for (size_t chunk : {size_t{1}, size_t{2}, size_t{7}, size_t{65536}}) {
-        MockSniffSock sock{Handshake() + BinaryFrame("\xbd\x5f\xc3\x00version")};
+        const std::string payload{"\xbd\x5f\xc3\x00version"s};
+        BOOST_REQUIRE_EQUAL(payload.size(), 11U);
+        MockSniffSock sock{Handshake() + BinaryFrame(payload)};
         sock.m_max_recv = chunk;
         const auto [data, r] = RecvAll(sock);
-        BOOST_CHECK_EQUAL(data, "\xbd\x5f\xc3\x00version");
+        BOOST_CHECK_EQUAL(data, payload);
         BOOST_CHECK_EQUAL(r, -1);
         BOOST_CHECK_EQUAL(WSAGetLastError(), WSAEWOULDBLOCK);
         BOOST_CHECK(sock.IsWebSocket());
@@ -671,6 +706,43 @@ BOOST_AUTO_TEST_CASE(sniff_websocket_bad_upgrade_fails)
     BOOST_CHECK_EQUAL(r, -1);
     BOOST_CHECK_EQUAL(WSAGetLastError(), ERR_PROTO);
     BOOST_CHECK(sock.IsWebSocket());
+    // Closed without a "400 Bad Request", which would tell a scanner that
+    // knows nothing of the P2P protocol that an HTTP server listens here.
+    BOOST_CHECK(sock.m_output.empty());
+    // The same for an oversized request.
+    MockSniffSock big{"GET /p2p HTTP/1.1\r\nX-Padding: " + std::string(WebSocketSock::MAX_HANDSHAKE_BYTES, 'a') + "\r\n"};
+    const auto [data2, r2] = RecvAll(big);
+    BOOST_CHECK_EQUAL(r2, -1);
+    BOOST_CHECK_EQUAL(WSAGetLastError(), ERR_PROTO);
+    BOOST_CHECK(big.m_output.empty());
+}
+
+BOOST_AUTO_TEST_CASE(sniff_origin)
+{
+    const std::string accepted{"HTTP/1.1 101 Switching Protocols\r\n"};
+    for (const char* const origin : {"Origin: https://evil.example\r\n", "Origin: null\r\n", "origin:\r\n"}) {
+        // Refused (silently) when the peer is local...
+        MockSniffSock refused{Handshake(origin), /*refuse_origin=*/true};
+        const auto [data, r] = RecvAll(refused);
+        BOOST_CHECK_EQUAL(r, -1);
+        BOOST_CHECK_EQUAL(WSAGetLastError(), ERR_PROTO);
+        BOOST_CHECK(!refused.HandshakeComplete());
+        BOOST_CHECK(refused.m_output.empty());
+        // ...accepted otherwise.
+        MockSniffSock allowed{Handshake(origin), /*refuse_origin=*/false};
+        (void)RecvAll(allowed);
+        BOOST_CHECK(allowed.HandshakeComplete());
+        BOOST_CHECK(StartsWith(allowed.m_output, accepted));
+    }
+    // A client without Origin (not a browser) is accepted from anywhere.
+    MockSniffSock plain_client{Handshake(), /*refuse_origin=*/true};
+    (void)RecvAll(plain_client);
+    BOOST_CHECK(plain_client.HandshakeComplete());
+    BOOST_CHECK(StartsWith(plain_client.m_output, accepted));
+    // A dedicated listener's WebSocketSock never looks at Origin.
+    MockWsSock dedicated{Handshake("Origin: https://evil.example\r\n")};
+    (void)RecvAll(dedicated);
+    BOOST_CHECK(dedicated.HandshakeComplete());
 }
 
 BOOST_AUTO_TEST_CASE(sniff_undecided)

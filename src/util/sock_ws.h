@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,7 +28,9 @@
  * into unmasked binary frames.
  *
  * Supported: the HTTP/1.1 upgrade handshake, binary and continuation frames
- * (payloads are just appended), ping (answered with pong), pong (ignored) and
+ * (payloads are just appended), ping (answered with pong; several pings read
+ * in one `Recv()` get a single pong for the last one, as RFC 6455 section
+ * 5.5.3 allows, so a ping flood costs one write per read), pong (ignored) and
  * close (answered with close, then reported as EOF). Client frames must be
  * masked. Rejected as protocol errors: text frames, unmasked client frames,
  * RSV bits (no extensions are ever negotiated), unknown opcodes, fragmented or
@@ -114,6 +117,16 @@ protected:
     virtual ssize_t RawSend(const void* data, size_t len, int flags) const { return Sock::Send(data, len, flags); }
     virtual ssize_t RawRecv(void* buf, size_t len, int flags) const { return Sock::Recv(buf, len, flags); }
 
+    // Handshake policy. Not protocol state: it stays with this object when a
+    // plain Sock is moved in, and is taken over from a WebSocketSock.
+
+    //! Refuse an upgrade request that carries an `Origin` header, i.e. one
+    //! made by a web page (browsers always send it; other clients need not).
+    bool m_refuse_origin{false};
+    //! Close a refused handshake without the `400 Bad Request` reply, so the
+    //! port does not identify itself as an HTTP server to whoever sends junk.
+    bool m_silent_reject{false};
+
 private:
     enum class RecvState {
         HANDSHAKE,       //!< Reading the HTTP upgrade request.
@@ -140,6 +153,11 @@ private:
     //! MAX_CONTROL_QUEUE_BYTES (a peer flooding pings without reading); the
     //! caller must then fail the connection.
     [[nodiscard]] bool QueueControlFrame(uint8_t opcode, Span<const uint8_t> payload) const;
+    //! Queue the pong owed for the last ping seen, if any. Same return value
+    //! as QueueControlFrame().
+    [[nodiscard]] bool QueuePendingPong() const;
+    //! Reply to a refused handshake (unless m_silent_reject) and fail.
+    void RejectHandshake() const;
     //! Drop the already-sent prefix of m_send_pending so a slow (not stuck)
     //! peer does not accumulate flushed bytes without bound.
     void CompactSendPrefix() const;
@@ -177,6 +195,8 @@ private:
     mutable std::vector<uint8_t> m_app_out;
     mutable size_t m_app_out_pos{0};
     mutable std::vector<uint8_t> m_raw_buf;
+    //! Payload of the last ping not answered yet; queued once per Recv().
+    mutable std::optional<std::vector<uint8_t>> m_pending_pong;
 
     // Send side.
     mutable std::vector<uint8_t> m_send_pending;
@@ -218,7 +238,15 @@ public:
     /** The first bytes of a WebSocket upgrade request. */
     static constexpr std::string_view WEBSOCKET_PREFIX{"GET "};
 
-    explicit P2PSniffSock(std::unique_ptr<Sock>&& inner);
+    /**
+     * @param[in] refuse_origin Refuse WebSocket upgrades that carry an
+     *            `Origin` header (made by a web page). Set for peers on a
+     *            loopback or private address, which a page the user visits
+     *            must not be able to reach (see `-p2pwsallowlocalorigin`).
+     *
+     * A refused or malformed upgrade request is closed without a reply.
+     */
+    explicit P2PSniffSock(std::unique_ptr<Sock>&& inner, bool refuse_origin = false);
 
     ~P2PSniffSock() override = default;
 
@@ -235,7 +263,7 @@ public:
 
 protected:
     /** Construct from a raw file descriptor; used by test mocks. */
-    explicit P2PSniffSock(SOCKET s);
+    explicit P2PSniffSock(SOCKET s, bool refuse_origin = false);
 
     /** I/O on the underlying TCP socket, in every mode. Overridden by test mocks. */
     virtual ssize_t WireSend(const void* data, size_t len, int flags) const { return Sock::Send(data, len, flags); }

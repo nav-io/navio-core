@@ -491,9 +491,10 @@ over WebSocket, either on the regular P2P port or on a dedicated listener.
 
 ### On the P2P port (`-p2pws`, on by default)
 
-Every regular P2P listener (`-bind`, `-whitebind`, or the default any-address
-bind) also accepts WebSocket connections, so no second port has to be opened.
-The node tells the protocols apart by the first bytes the client sends:
+Every regular P2P listener (`-bind`, including `-bind=...=onion`, a `-whitebind`
+that grants no permissions, or the default any-address bind) also accepts
+WebSocket connections, so no second port has to be opened. The node tells the
+protocols apart by the first bytes the client sends:
 
 | Client | First bytes |
 |---|---|
@@ -506,21 +507,47 @@ encoding starts with `GET ` (they draw a fresh one in that 2^-32 case); for any
 other implementation the chance is 2^-32 per connection. An inbound connection
 never sends first, so the node waits for those four bytes before answering.
 After that a WebSocket connection behaves exactly as on a `-p2pwsbind` listener
-(framing, handshake, limits and rules below), and a plain one is untouched.
-Because the transport is chosen the same way as for any inbound peer, a
-WebSocket client may also run BIP324 inside the WebSocket stream; a client that
-sends a v1 `version` gets the v1 transport.
+(framing, handshake, limits and rules below), except that a refused or
+malformed upgrade request is closed without the `400 Bad Request` reply, so the
+port does not reveal an HTTP server to a scanner that does not know the network
+magic. A plain connection is untouched. Because the transport is chosen the
+same way as for any inbound peer, a WebSocket client may also run BIP324 inside
+the WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
 
-- **Whitelisted addresses.** A WebSocket peer never gets address-based
-  `-whitelist` permissions, but permissions are fixed when the TCP connection is
-  accepted, before its first bytes arrive. So WebSocket is not offered on the
-  P2P port to addresses that a `-whitelist` entry grants anything; their
-  connections are always plain P2P. Use `-p2pwsbind` if such a client needs
-  WebSocket.
+- **Browsers from local addresses.** Browsers apply no same-origin policy to
+  WebSocket, so without a guard any web page the user visits could open a P2P
+  session to a node on the user's machine or LAN and learn that it runs, its
+  version, height and services, and its cached `getaddr` reply. Browsers send
+  an `Origin` header with every WebSocket handshake; other clients need not.
+  So an upgrade request that carries `Origin` (any value, `null` included) is
+  refused when it comes from an address that is not publicly routable:
+  loopback, RFC 1918, link-local, unique-local IPv6 (`fc00::/7`), CGNAT
+  (`100.64.0.0/10`) and the other reserved ranges. A DNS-rebinding page does
+  not get around this: its handshake still carries its own `Origin`.
+  Connections that a Tor onion service delivers come from loopback too, so
+  browsers on an onion bind are refused as well. `-p2pwsallowlocalorigin`
+  turns the guard off, e.g. for a reverse proxy on this machine or the LAN
+  that forwards browsers to the P2P port (consider making the proxy check
+  `Origin` instead), for browsers on the LAN, or for Tor Browser clients of
+  an onion bind. Clients without `Origin` are unaffected either way.
+  `-p2pwsbind` listeners do not apply the guard: they are opt-in and usually
+  sit behind such a proxy.
+- **No permissions.** A WebSocket peer never holds permissions, but
+  permissions are fixed when the TCP connection is accepted, before its first
+  bytes arrive. So WebSocket is not offered on a `-whitebind` that grants any
+  permissions, nor to addresses that a `-whitelist` entry grants anything;
+  their connections are always plain P2P. Use `-p2pwsbind` if such a client
+  needs WebSocket. With `-p2pwsexternal` naming a proxy in front of the P2P
+  port (no `-p2pwsbind`), a `-whitelist` entry covering loopback logs a startup
+  warning, since a proxy on this machine could never reach WebSocket there.
 - **Advertising.** The P2P port is announced as the WebSocket endpoint
   (`NODE_P2P_WS` plus `wsendpoint`, see Discovery below) when some P2P
-  listener is not loopback-only, unless `-p2pwsexternal` or a non-loopback
-  `-p2pwsbind` names another endpoint. `-p2pwsexternal` also works without
+  listener that accepts WebSocket is not loopback-only, unless
+  `-p2pwsexternal` or a non-loopback `-p2pwsbind` names another endpoint. A
+  `-whitebind` that grants permissions never counts. The port announced to a
+  peer is that of the local address the node advertises to it, so
+  `-externalip=<addr>:<port>` and NAT-PMP mappings carry over; without such an
+  address it is the listener's. `-p2pwsexternal` also works without
   `-p2pwsbind`, for a reverse proxy that forwards to the P2P port.
 - `-p2pws=0` turns this off.
 
@@ -540,14 +567,17 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   receiver concatenates payloads, so a client may fragment freely and a single
   P2P message may straddle frames. Text frames are a protocol error and close
   the connection. `ping` is answered with `pong`, `pong` is ignored, `close` is
-  answered with `close`. Client frames must be masked (RFC 6455 §5.1); server
+  answered with `close` (several pings read at once get one `pong`, for the
+  last of them, as RFC 6455 §5.5.3 allows). Client frames must be masked (RFC 6455 §5.1); server
   frames never are. No extension is ever negotiated (`permessage-deflate` is
   ignored) and no subprotocol is required.
 - **Handshake.** A standard HTTP/1.1 `GET` upgrade with `Upgrade: websocket`,
   `Connection: Upgrade`, `Sec-WebSocket-Version: 13` and `Sec-WebSocket-Key`;
   the node answers `101 Switching Protocols` with the RFC 6455
   `Sec-WebSocket-Accept`. A malformed request gets `400 Bad Request` and the
-  connection is closed.
+  connection is closed. `Origin` is not checked on a `-p2pwsbind` listener:
+  binding one where web pages can reach it (such as loopback without a proxy
+  that checks `Origin`) lets any page the user visits connect.
 - **Same peer, same rules.** A WebSocket peer is an ordinary `inbound` peer: it
   counts against `-maxconnections`, always gets `NetPermissionFlags::None`
   (`-whitelist` does not apply to it: behind a reverse proxy every WebSocket
@@ -568,8 +598,10 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   (max 256 bytes). The URL is empty when the listener is dialable directly at
   `ws://<peer address>:<port>`; behind a proxy set
   `-p2pwsexternal=wss://node.example.com/p2p` and that URL (with its port, or
-  443/80 by scheme) is announced instead. Nodes without `-p2pwsexternal` whose
-  every `-p2pwsbind` is loopback do not set the bit. Received announcements are
+  443/80 by scheme) is announced instead. Nodes without `-p2pwsexternal` set
+  the bit only if a `-p2pwsbind` is not loopback-only or, with `-p2pws`, a P2P
+  listener that accepts WebSocket is not (on by default, so a node listening on
+  all addresses advertises its P2P port). Received announcements are
   shown in `getpeerinfo` as `ws_port` / `ws_url`; they are informational and
   unauthenticated, and an invalid one is ignored without penalty. `wsendpoint`
   is only sent over clearnet connections (IPv4, IPv6, and loopback/LAN peers);

@@ -4062,7 +4062,19 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // exactly where we offered the bit, which InitializeNode withholds
         // wherever MayAnnounceWsEndpoint says no.
         if (m_opts.ws_port != 0 && (peer->m_our_services & NODE_P2P_WS)) {
-            MakeAndPushMessage(pfrom, NetMsgType::WSENDPOINT, m_opts.ws_port, m_opts.ws_url);
+            uint16_t ws_port{m_opts.ws_port};
+            if (m_opts.ws_port_is_p2p_port) {
+                // The port we advertise for P2P to this peer, which differs
+                // from the listener's with -externalip=addr:port or NAT-PMP.
+                // An invalid address is GetLocalAddress()'s fallback, which
+                // carries no such knowledge.
+                const CService local{GetLocalAddress(pfrom)};
+                if (local.IsValid() && local.GetPort() != 0 &&
+                    std::find(m_opts.ws_excluded_binds.begin(), m_opts.ws_excluded_binds.end(), local) == m_opts.ws_excluded_binds.end()) {
+                    ws_port = local.GetPort();
+                }
+            }
+            MakeAndPushMessage(pfrom, NetMsgType::WSENDPOINT, ws_port, m_opts.ws_url);
         }
 
         pfrom.fSuccessfullyConnected = true;

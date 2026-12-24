@@ -1403,8 +1403,25 @@ BOOST_AUTO_TEST_CASE(v2transport_websocket_prefix)
     BOOST_CHECK(!V2Transport::LooksLikeWebSocket(ellswift));
     BOOST_CHECK(!V2Transport::LooksLikeWebSocket(Span{ellswift}.first(3)));
 
-    // Fresh initiators never send such a prefix (the draw is repeated when
-    // it would; here just a sanity check that construction works).
+    // Key generation draws again while the predicate rejects the encoding,
+    // and returns material whose encoding it accepted. (The real predicate
+    // rejects one draw in 2^32, too rare to hit here.)
+    int calls{0};
+    std::vector<std::byte> last_seen;
+    const auto reject_first_three{[&](Span<const std::byte> ellswift) {
+        last_seen.assign(ellswift.begin(), ellswift.end());
+        return ++calls <= 3;
+    }};
+    const auto [key, ent32] = V2Transport::GenerateKeys(/*initiating=*/true, reject_first_three);
+    BOOST_CHECK_EQUAL(calls, 4);
+    const EllSwiftPubKey chosen{key.EllSwiftCreate(MakeByteSpan(ent32))};
+    BOOST_CHECK(std::equal(chosen.begin(), chosen.end(), last_seen.begin(), last_seen.end()));
+    // A responder speaks second, so its key is never checked.
+    calls = 0;
+    (void)V2Transport::GenerateKeys(/*initiating=*/false, reject_first_three);
+    BOOST_CHECK_EQUAL(calls, 0);
+
+    // And fresh initiators work end to end.
     for (int i = 0; i < 16; ++i) {
         V2Transport transport{/*nodeid=*/0, /*initiating=*/true};
         const auto msg{transport.GetBytesToSend(/*have_next_message=*/false)};

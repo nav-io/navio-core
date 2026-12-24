@@ -963,7 +963,7 @@ bool V2Transport::LooksLikeWebSocket(Span<const std::byte> ellswift) noexcept
     return ellswift.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), ellswift.begin());
 }
 
-std::pair<CKey, uint256> V2Transport::GenerateKeys(bool initiating) noexcept
+std::pair<CKey, uint256> V2Transport::GenerateKeys(bool initiating, const std::function<bool(Span<const std::byte>)>& reject)
 {
     // A responder that accepts WebSocket on its P2P port (-p2pws) classifies
     // the connection by its first bytes, our ellswift encoding. Draw again in
@@ -971,7 +971,7 @@ std::pair<CKey, uint256> V2Transport::GenerateKeys(bool initiating) noexcept
     while (true) {
         CKey key{GenerateRandomKey()};
         const uint256 ent32{GetRandHash()};
-        if (!initiating || !LooksLikeWebSocket(key.EllSwiftCreate(MakeByteSpan(ent32)))) return {std::move(key), ent32};
+        if (!initiating || !reject(key.EllSwiftCreate(MakeByteSpan(ent32)))) return {std::move(key), ent32};
     }
 }
 
@@ -1725,18 +1725,23 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
         // Wrap the TCP socket so that everything downstream sees the plain
         // P2P byte stream of an ordinary inbound peer.
         sock = std::make_unique<WebSocketSock>(std::move(sock));
-    } else if (m_ws_on_p2p_port) {
+    } else if (m_ws_on_p2p_port && permission_flags == NetPermissionFlags::None) {
         // -p2pws: the connection may be WebSocket too, which only its first
-        // bytes reveal. A WebSocket peer must never hold address-based
-        // whitelist permissions (it normally arrives through a reverse
-        // proxy, so all clients share one address), but the permissions are
-        // fixed before those bytes arrive. So only accept WebSocket from
-        // addresses that no -whitelist entry grants anything extra.
+        // bytes reveal. A WebSocket peer must never hold permissions (it
+        // normally arrives through a reverse proxy, so all clients share one
+        // address), but the permissions are fixed before those bytes arrive.
+        // So only accept WebSocket on a listener that grants none itself
+        // (not a -whitebind), from an address that no -whitelist entry grants
+        // anything extra.
         NetPermissionFlags with_addr{NetPermissionFlags::None}, without_addr{NetPermissionFlags::None};
         AddWhitelistPermissionFlags(with_addr, addr);
         AddWhitelistPermissionFlags(without_addr, std::nullopt);
         if (with_addr == without_addr) {
-            sock = std::make_unique<P2PSniffSock>(std::move(sock));
+            // A web page the user visits can open a WebSocket to any address
+            // it likes, so refuse browsers (requests with Origin) coming from
+            // this machine or its LAN unless the operator allows them.
+            const bool refuse_origin{!m_ws_allow_local_origin && !addr.IsRoutable()};
+            sock = std::make_unique<P2PSniffSock>(std::move(sock), refuse_origin);
             ws_sniff = true;
         }
     }
@@ -2131,12 +2136,15 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
             // typical socket buffer is 8K-64K
             uint8_t pchBuf[0x10000];
             int nBytes = 0;
+            int recv_err = 0;
             {
                 LOCK(pnode->m_sock_mutex);
                 if (!pnode->m_sock) {
                     continue;
                 }
                 nBytes = pnode->m_sock->Recv(pchBuf, sizeof(pchBuf), MSG_DONTWAIT);
+                // Before anything (such as logging) can overwrite it.
+                recv_err = nBytes < 0 ? WSAGetLastError() : 0;
                 if (pnode->m_ws_sniff_pending.load(std::memory_order_relaxed)) {
                     const auto* sniff{dynamic_cast<const P2PSniffSock*>(pnode->m_sock.get())};
                     if (!sniff || sniff->Decided()) {
@@ -2171,7 +2179,7 @@ void CConnman::SocketHandlerConnected(const std::vector<CNode*>& nodes,
             else if (nBytes < 0)
             {
                 // error
-                int nErr = WSAGetLastError();
+                const int nErr = recv_err;
                 if (nErr != WSAEWOULDBLOCK && nErr != WSAEMSGSIZE && nErr != WSAEINTR && nErr != WSAEINPROGRESS)
                 {
                     if (!pnode->fDisconnect) {

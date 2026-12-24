@@ -78,6 +78,13 @@ public:
         //! Public ws:// or wss:// URL of that listener when it is behind a
         //! reverse proxy (-p2pwsexternal); empty when dialable directly.
         std::string ws_url;
+        //! The listener is the P2P port (-p2pws): announce the port of the
+        //! local address advertised to the peer (GetLocalAddress()) instead
+        //! of ws_port, unless it is one of ws_excluded_binds.
+        bool ws_port_is_p2p_port{false};
+        //! P2P listeners that never accept WebSocket (permission-granting
+        //! -whitebind).
+        std::vector<CService> ws_excluded_binds;
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,

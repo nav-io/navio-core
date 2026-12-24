@@ -81,6 +81,9 @@ static const int MAX_FEELER_CONNECTIONS = 1;
 static const bool DEFAULT_LISTEN = true;
 /** -p2pws default: also accept WebSocket connections on the regular P2P port. */
 static constexpr bool DEFAULT_P2P_WS{true};
+/** -p2pwsallowlocalorigin default: refuse browser (Origin-carrying) WebSocket
+ *  upgrades on the P2P port from loopback and private addresses. */
+static constexpr bool DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN{false};
 /** The maximum number of peer connections to maintain. */
 static const unsigned int DEFAULT_MAX_PEER_CONNECTIONS = 125;
 /** The default for -maxuploadtarget. 0 = Unlimited */
@@ -656,9 +659,12 @@ public:
      *  like a WebSocket upgrade request (see P2PSniffSock). */
     static bool LooksLikeWebSocket(Span<const std::byte> ellswift) noexcept;
 
+    /** Fresh key material; for an initiator, drawn again while `reject` holds
+     *  for its ellswift encoding. `reject` is replaceable for tests only. */
+    static std::pair<CKey, uint256> GenerateKeys(bool initiating,
+                                                 const std::function<bool(Span<const std::byte>)>& reject = LooksLikeWebSocket);
+
 private:
-    /** Fresh key material; for an initiator, one whose encoding does not LooksLikeWebSocket(). */
-    static std::pair<CKey, uint256> GenerateKeys(bool initiating) noexcept;
     V2Transport(NodeId nodeid, bool initiating, const std::pair<CKey, uint256>& keys) noexcept;
 
 public:
@@ -1097,6 +1103,9 @@ public:
         std::vector<CService> vWsBinds;
         /// Also accept WebSocket connections on the regular P2P listeners (-p2pws).
         bool ws_on_p2p_port{false};
+        /// Accept browser WebSocket upgrades there from loopback and private
+        /// addresses too (-p2pwsallowlocalorigin).
+        bool ws_allow_local_origin{DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN};
         /// True if the user did not specify -bind= or -whitebind= and thus
         /// we should bind on `0.0.0.0` (IPv4) and `::` (IPv6).
         bool bind_on_any;
@@ -1139,6 +1148,7 @@ public:
         }
         m_onion_binds = connOptions.onion_binds;
         m_ws_on_p2p_port = connOptions.ws_on_p2p_port;
+        m_ws_allow_local_origin = connOptions.ws_allow_local_origin;
     }
 
     CConnman(uint64_t seed0, uint64_t seed1, AddrMan& addrman, const NetGroupManager& netgroupman,
@@ -1597,6 +1607,8 @@ private:
 
     /** Accept WebSocket connections on the regular P2P listeners (-p2pws). */
     bool m_ws_on_p2p_port{false};
+    /** Accept browser upgrades there from loopback and private addresses (-p2pwsallowlocalorigin). */
+    bool m_ws_allow_local_origin{DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN};
 
     /**
      * Mutex protecting m_i2p_sam_sessions.
