@@ -4,6 +4,7 @@
 //
 #include <boost/test/unit_test.hpp>
 #include <core_memusage.h>
+#include <kernel/block_components.h>
 #include <kernel/disconnected_transactions.h>
 #include <test/util/setup_common.h>
 
@@ -90,6 +91,99 @@ BOOST_AUTO_TEST_CASE(disconnectpool_memory_limits)
 
         disconnectpool.clear();
     }
+}
+
+static CTransactionRef BlsctTx(const std::vector<uint256>& spends, const std::vector<CAmount>& outputs)
+{
+    CMutableTransaction mtx;
+    mtx.nVersion = CTransaction::BLSCT_MARKER;
+    for (const uint256& outid : spends) mtx.vin.emplace_back(COutPoint{outid});
+    for (const CAmount value : outputs) mtx.vout.emplace_back(value, CScript{} << OP_TRUE);
+    return MakeTransactionRef(mtx);
+}
+
+//! A block holding the aggregate of queued transactions confirms them, although
+//! their txids are not in it.
+BOOST_AUTO_TEST_CASE(disconnectpool_removes_aggregated)
+{
+    const auto parent{BlsctTx({uint256{uint8_t{1}}}, {1})};
+    const auto child{BlsctTx({parent->GetOutputId(0)}, {2})};
+    // One input is spent by the block, the other is not.
+    const auto partly_spent{BlsctTx({uint256{uint8_t{2}}, uint256{uint8_t{3}}}, {3})};
+    // Spends what the block spends, but its output is not in the block.
+    const auto conflicting{BlsctTx({uint256{uint8_t{4}}}, {4})};
+
+    // Only a BLSCT block aggregates.
+    CMutableTransaction transparent{*BlsctTx({uint256{uint8_t{5}}}, {5})};
+    transparent.nVersion = 2;
+    const auto not_blsct{MakeTransactionRef(transparent)};
+
+    const auto aggregate{BlsctTx({uint256{uint8_t{1}}, parent->GetOutputId(0), uint256{uint8_t{2}}, uint256{uint8_t{4}}, uint256{uint8_t{5}}}, {1, 2, 3, 5})};
+
+    DisconnectedBlockTransactions disconnectpool{MAX_DISCONNECTED_TX_POOL_BYTES};
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({parent, child, partly_spent, conflicting, not_blsct}).empty());
+    const auto removed{disconnectpool.removeForBlock({aggregate})};
+    // Parents before children, as they were added back.
+    BOOST_CHECK(removed == std::vector<CTransactionRef>({parent, child}));
+
+    const auto left{disconnectpool.take()};
+    BOOST_CHECK(left == std::list<CTransactionRef>({not_blsct, conflicting, partly_spent}));
+}
+
+//! Component lists of two blocks can hold the same transaction.
+BOOST_AUTO_TEST_CASE(disconnectpool_queues_a_txid_once)
+{
+    const auto repeated{BlsctTx({uint256{uint8_t{1}}}, {1})};
+    const auto other{BlsctTx({uint256{uint8_t{2}}}, {2})};
+
+    DisconnectedBlockTransactions disconnectpool{MAX_DISCONNECTED_TX_POOL_BYTES};
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({repeated}).empty());
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({repeated, other}).empty());
+    BOOST_CHECK_EQUAL(disconnectpool.size(), 2U);
+    disconnectpool.removeForBlock({repeated, other});
+    BOOST_CHECK_EQUAL(disconnectpool.size(), 0U);
+
+    // The last disconnected block is the earliest confirmed, and its position
+    // wins.
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({repeated}).empty());
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({repeated, other}).empty());
+    BOOST_CHECK(disconnectpool.take() == std::list<CTransactionRef>({other, repeated}));
+}
+
+//! Removing every entry inside an aggregate leaves no memory accounted, which
+//! the destructor asserts.
+BOOST_AUTO_TEST_CASE(disconnectpool_accounts_for_aggregated_removals)
+{
+    const auto a{BlsctTx({uint256{uint8_t{1}}}, {1})};
+    const auto b{BlsctTx({uint256{uint8_t{2}}}, {2})};
+    const auto aggregate{BlsctTx({uint256{uint8_t{1}}, uint256{uint8_t{2}}}, {1, 2})};
+
+    DisconnectedBlockTransactions disconnectpool{MAX_DISCONNECTED_TX_POOL_BYTES};
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({a, b}).empty());
+    BOOST_CHECK_EQUAL(disconnectpool.removeForBlock({aggregate}).size(), 2U);
+    BOOST_CHECK_EQUAL(disconnectpool.size(), 0U);
+    // Nothing is left of them: they can be queued again.
+    BOOST_CHECK(disconnectpool.AddTransactionsFromBlock({a, b}).empty());
+    BOOST_CHECK_EQUAL(disconnectpool.size(), 2U);
+    // By txid, which leaves the accounting at zero only if the removal above did.
+    disconnectpool.removeForBlock({a, b});
+}
+
+//! Components stand for an aggregate only if neither an input nor a non-fee
+//! output of it is left over.
+BOOST_AUTO_TEST_CASE(aggregate_accounting)
+{
+    // Not one of the components, whatever it holds.
+    const auto coinbase{BlsctTx({uint256{uint8_t{9}}}, {9})};
+    const auto a{BlsctTx({uint256{uint8_t{1}}}, {1})};
+    const auto aggregate{BlsctTx({uint256{uint8_t{1}}, uint256{uint8_t{2}}}, {1, 2})};
+    const auto b{BlsctTx({uint256{uint8_t{2}}}, {2})};
+    const auto no_input{BlsctTx({}, {2})};
+    const auto no_output{BlsctTx({uint256{uint8_t{2}}}, {})};
+
+    BOOST_CHECK(AccountsForAggregate(*aggregate, {coinbase, a, b}));
+    BOOST_CHECK(!AccountsForAggregate(*aggregate, {coinbase, a, no_input}));
+    BOOST_CHECK(!AccountsForAggregate(*aggregate, {coinbase, a, no_output}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

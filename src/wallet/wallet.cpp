@@ -148,8 +148,9 @@ static void RefreshMempoolStatus(CWalletTx& tx, interfaces::Chain& chain)
  * not enough: two senders can pick the same cover candidate, so another
  * sender's aggregate mined with it shares the candidate's output with ours
  * while our own half never lands. A tx with no non-fee output is never merged;
- * its inputs alone do not identify it. This is the rule CTxMemPool applies to
- * remove merged txs for a block (IsContainedIn() in txmempool.cpp).
+ * its inputs alone do not identify it. CTxMemPool removes merged txs for a
+ * block by the same test (BlockOutids::Contains()), which also refuses a tx
+ * without inputs.
  */
 //! Token-set keys the token-state predicates (CREATE/MINT/NFT_MINT) of tx's
 //! outputs touch; empty for a tx without any.
@@ -1360,10 +1361,11 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     // into a block transaction confirms under that transaction's hash. An
     // unconfirmed holder replaces any holder that is not confirmed, so the
     // latest mempool transaction carrying the output is named -- after a block
-    // disconnect, typically the block transaction back in the mempool, which
-    // the merged send conflicts with; if the block transaction does not get
-    // back and the send is rebroadcast, the send is named again. The spend-only
-    // path (out == nullptr) is about another transaction and changes nothing.
+    // disconnect, the send again, or the block transaction if the node did not
+    // know everything it held and put it back, which the merged send conflicts
+    // with: if the block transaction does not get back and the send is
+    // rebroadcast, the send is named again. The spend-only path
+    // (out == nullptr) is about another transaction and changes nothing.
     if (out != nullptr && !txid.IsNull() && wout.m_txid != txid) {
         const bool confirmed_holder{std::holds_alternative<TxStateConfirmed>(state)};
         const bool mempool_holder{std::holds_alternative<TxStateInMempool>(state)};
@@ -2155,8 +2157,11 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
             // Block disconnection override an abandoned tx as unconfirmed
             // which means user may have to call abandontransaction again
             TxState tx_state = std::visit([](auto&& s) -> TxState { return s; }, state);
+            // A block tx confirmed again after a reorg keeps what it recorded
+            // the first time: the sends that returned in between no longer
+            // carry their own fees.
             const auto record_own_fee = [&](CWalletTx& wtx, bool) {
-                if (!own_fee) return false;
+                if (!own_fee || wtx.m_own_fee) return false;
                 wtx.m_own_fee = own_fee;
                 return true;
             };
@@ -2222,9 +2227,10 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
     }
 
     auto try_updating_state = [](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
-        // If the orig tx was not in block/mempool, none of its spends can be.
-        assert(!wtx.isConfirmed());
-        assert(!wtx.InMempool());
+        // A spend of an output of a block tx can be live although the block tx
+        // is not: after a reorg, a send it merged creates that output too. Such
+        // a spend, and what follows from it, is not this tx's to abandon.
+        if (wtx.isConfirmed() || wtx.InMempool()) return TxUpdate::UNCHANGED;
         // If already conflicted or abandoned, no need to set abandoned
         if (!wtx.isConflicted() && !wtx.isAbandoned()) {
             wtx.m_state = TxStateInactive{/*abandoned=*/true};
@@ -2260,6 +2266,10 @@ void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, c
         return;
 
     auto try_updating_state = [&](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        // As in AbandonTransaction(): what is live is not conflicted by way of
+        // an output another live tx creates too. hashTx is what the block does
+        // conflict, whatever the wallet still records of it in the mempool.
+        if (wtx.GetHash() != hashTx && (wtx.InMempool() || wtx.isConfirmed())) return TxUpdate::UNCHANGED;
         if (conflictconfirms < GetTxDepthInMainChain(wtx)) {
             // Block is 'more conflicted' than current confirm; update.
             // Mark transaction as conflicted with this block.

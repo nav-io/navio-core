@@ -3597,9 +3597,12 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     if (disconnectpool && m_mempool) {
+        // An aggregate spends outputs it creates, and may be over the standard
+        // weight, so the mempool can refuse it: queue what it was built from.
+        const auto component_list{m_block_components.Get(pindexDelete->GetBlockHash())};
         // Save transactions to re-add to mempool at end of reorg. If any entries are evicted for
         // exceeding memory limits, remove them and their descendants from the mempool.
-        for (auto&& evicted_tx : disconnectpool->AddTransactionsFromBlock(block.vtx)) {
+        for (auto&& evicted_tx : disconnectpool->AddTransactionsFromBlock(component_list ? *component_list : block.vtx)) {
             m_mempool->removeRecursive(*evicted_tx, MemPoolRemovalReason::REORG);
         }
     }
@@ -3669,6 +3672,28 @@ static void RemoveTokenPredicateConflicts(CTxMemPool& mempool, const CBlock& blo
         LogPrint(BCLog::MEMPOOL, "Evicting %s: token predicate no longer valid at the tip\n", tx->GetHash().ToString());
         mempool.removeRecursive(*tx, MemPoolRemovalReason::CONFLICT);
     }
+}
+
+/**
+ * Keep the transactions the aggregate of `block` was built from, for a later
+ * disconnect. They are those the block just confirmed out of the reorg queue and
+ * out of the mempool; a queued one never depends on a mempool one. A list that
+ * leaves an input or a non-fee output of the aggregate over is not kept. A
+ * transaction with no non-fee output counts only if it completes the list.
+ */
+static void RememberBlockComponents(RecentBlockComponents& recent, const CBlock& block, const std::vector<CTransactionRef>& from_queue, const std::vector<CTransactionRef>& from_mempool, const std::vector<CTransactionRef>& fee_only)
+{
+    if (block.vtx.size() != 2 || !block.vtx[1]->IsBLSCT()) return;
+
+    std::vector<CTransactionRef> component_list{block.vtx[0]};
+    component_list.insert(component_list.end(), from_queue.begin(), from_queue.end());
+    component_list.insert(component_list.end(), from_mempool.begin(), from_mempool.end());
+    if (!AccountsForAggregate(*block.vtx[1], component_list)) {
+        component_list.insert(component_list.end(), fee_only.begin(), fee_only.end());
+        if (!AccountsForAggregate(*block.vtx[1], component_list)) return;
+    }
+
+    recent.Add(block.GetHash(), std::make_shared<const std::vector<CTransactionRef>>(std::move(component_list)));
 }
 
 static SteadyClock::duration time_connect_total{};
@@ -3790,8 +3815,11 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
              Ticks<MillisecondsDouble>(time_chainstate) / num_blocks_total);
     // Remove conflicting transactions from the mempool.;
     if (m_mempool) {
-        m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight);
-        disconnectpool.removeForBlock(blockConnecting.vtx);
+        // Before removeForBlock() evicts them as conflicts.
+        const auto fee_only{m_mempool->GetFeeOnlyInBlock(blockConnecting.vtx)};
+        const auto from_mempool{m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight)};
+        const auto from_queue{disconnectpool.removeForBlock(blockConnecting.vtx)};
+        RememberBlockComponents(m_block_components, blockConnecting, from_queue, from_mempool, fee_only);
         // Token predicates are the other way a block can conflict with
         // mempool txs: e.g. a mint of a capped token that just filled up.
         RemoveTokenPredicateConflicts(*m_mempool, blockConnecting, CoinsTip());
