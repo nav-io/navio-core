@@ -11,4 +11,4 @@
 - The same RPCs no longer count a served cover candidate twice. When a coin
   served as cover is spent and paid back to its own address, the return is the
   coin already received, not a new receipt, so it no longer adds to amounts,
-  confirmations, `txids` or `outputs`.
+  `txids` or `outputs`, nor lowers `confirmations` to its own.

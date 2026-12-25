@@ -98,8 +98,9 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
         }
 
         // A served cover candidate coming back is the coin we already
-        // received, not a new receipt.
-        const std::vector<bool> cover_returns{CoverReturnOutputs(wallet, wtx)};
+        // received, not a new receipt. Only a BLSCT output can be one, so a
+        // transparent-only query skips the lookup.
+        const std::vector<bool> cover_returns{blsct_destinations.empty() ? std::vector<bool>(wtx.tx->vout.size(), false) : CoverReturnOutputs(wallet, wtx)};
         for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
             const CTxOut& txout = wtx.tx->vout[i];
             // Only NAV is reported: a token amount or an NFT is not NAV.
