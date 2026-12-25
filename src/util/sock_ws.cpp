@@ -487,7 +487,7 @@ bool WebSocketSock::ProcessHandshake(std::string_view request) const
     // the visitor's own machine or LAN. Its mere presence is what counts: a
     // DNS-rebound page still names its own origin, and "null" (sandboxed
     // frames, file://) is a browser too.
-    if (m_refuse_origin && headers.count("origin")) {
+    if (m_refuse_origin && headers.contains("origin")) {
         LogPrint(BCLog::NET, "websocket: refusing upgrade with Origin '%s' from a local address (see -p2pwsallowlocalorigin)\n",
                  SanitizeString(std::string{get("origin")}));
         return false;
