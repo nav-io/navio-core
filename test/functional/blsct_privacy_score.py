@@ -23,7 +23,8 @@ Checked, for an output-storage producer and a full-transaction one:
 - a send with min_privacy spends only coins scoring at least that, and fails
   with a clear error when they cannot fund it;
 - without it, a send prefers a low-score coin that funds it alone over
-  spending a well-mixed one;
+  spending a well-mixed one, but not once that coin's chain of unmined
+  sends is at the mempool's limits;
 - the scores survive a restart, for both storage modes. A wallet restored
   from the seed rebuilds them on rescanblockchain from the blocks alone, with
   only its own inputs counting: the sender's change, mixed live, scores 0.
@@ -35,6 +36,7 @@ from decimal import Decimal
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
+CHAIN_LIMIT = 5
 PULL_ARGS = ["-p2pmsg=1", "-p2pmsgpowbits=1", "-candidatepullinterval=2", "-servecandidates=0"]
 
 
@@ -53,8 +55,10 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         self.num_nodes = 2
         self.chain = "blsctregtest"
         self.setup_clean_chain = True
-        # Node1 sends plain transfers, so its sends merge no covers.
-        self.extra_args = [PULL_ARGS, PULL_ARGS + ["-aggregatesends=0"]]
+        # Node1 sends plain transfers, so its sends merge no covers. Its low
+        # chain limits let the test reach them in a few sends.
+        self.extra_args = [PULL_ARGS, PULL_ARGS + ["-aggregatesends=0", f"-limitancestorcount={CHAIN_LIMIT}",
+                                                   f"-limitdescendantcount={CHAIN_LIMIT}"]]
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -187,8 +191,8 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         # A floor above any score is unreachable, however large: not a parse error.
         assert_raises_rpc_error(-6, "Insufficient funds with privacy_bits >= ",
                                 producer.sendtoblsctaddress, address=self.funder_receive, amount=1, min_privacy=1e16)
-        # The token and NFT sends and aggregatesend parse it too, before
-        # anything else can fail (a token lookup, the candidate pool).
+        # The token and NFT sends parse it too, before the token lookup the
+        # dummy token id would fail; aggregatesend parses it as well.
         bad_privacy = "min_privacy must be a non-negative number of bits with at most three decimals"
         assert_raises_rpc_error(-8, bad_privacy, producer.sendtokentoblsctaddress, token_id="00" * 32,
                                 address=self.funder_receive, amount=1, min_privacy=-1)
@@ -220,13 +224,26 @@ class BLSCTPrivacyScoreTest(BitcoinTestFramework):
         assert mixed_coins <= set(self.scores(producer)), "a mixed coin was spent"
         assert_equal(sorted(self.scores(producer).values()), [Decimal(0), mixed_score, mixed_score])
 
+        self.log.info("The preference does not chain sends past the mempool's limits")
+        # The change of each send stays in the fresh coin's group, so unmined
+        # sends chain on it. Once that chain is at node1's limit, the coin no
+        # longer counts towards its group and the next sends come from a mixed
+        # coin, rather than being refused as too-long-mempool-chain.
+        for _ in range(CHAIN_LIMIT + 2):
+            producer.sendtoblsctaddress(self.funder_receive, 0.1)
+        self.wait_mempool(n1, CHAIN_LIMIT + 2)
+        self.mine(n1, 1)
+        self.wait_until(lambda: len(mixed_coins & set(self.scores(producer))) == 1 and len(self.scores(producer)) == 3, timeout=60)
+        assert_equal(sorted(self.scores(producer).values()), [Decimal(0), mixed_score, mixed_score])
+
         self.log.info("Spent together with a fresh receive, the change drops to the lower score, 0")
         self.funder.sendtoblsctaddress(self.addr(producer), 10)
         self.wait_mempool(n1, 1)
         self.mine(n1, 1)
         self.wait_until(lambda: sorted(self.scores(producer).values()) == [Decimal(0), Decimal(0), mixed_score, mixed_score], timeout=60)
-        # The producer holds 10 and 4 (fresh), 10 and 12 (mixed). No group
-        # funds 25 alone, so coins are taken largest first: 12 and both 10s.
+        # The producer holds 10 and about 3.4 (fresh), 10 and about 11.8
+        # (mixed). No group funds 25 alone, so coins are taken largest first:
+        # the 11.8 and both 10s.
         producer.sendtoblsctaddress(self.funder_receive, 25)
         self.wait_mempool(n1, 1)
         self.mine(n1, 1)

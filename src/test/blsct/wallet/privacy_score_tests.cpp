@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/wallet/txfactory.h>
+#include <blsct/wallet/rpc.h>
 #include <blsct/wallet/txfactory_base.h>
 #include <interfaces/chain.h>
 #include <kernel/chain.h>
@@ -511,6 +512,26 @@ BOOST_AUTO_TEST_CASE(select_from_one_privacy_bucket)
     BOOST_CHECK(SelectFromOnePrivacyBucket(coins, 10, 1) == std::nullopt);
 }
 
+//! Add a confirmed coin of `amount` paid to `w`'s receive address, with
+//! privacy score `score`; returns its outpoint.
+static COutPoint AddScoredCoin(ScoreWallet& w, CAmount amount, const std::optional<PrivacyMilliBits>& score) EXCLUSIVE_LOCKS_REQUIRED(w.wallet->cs_wallet)
+{
+    CWallet& wallet = *w.wallet;
+    const CTxOut out{blsct::CreateOutput(w.receive, amount, "coin").out};
+    const COutPoint outpoint{out.GetHash()};
+    if (w.storage) {
+        BOOST_REQUIRE(wallet.AddToWallet(outpoint, std::make_shared<const CTxOut>(out), TxStateConfirmed{InsecureRand256(), 1, 0}, nullptr, true, false, TxStateInactive{}, false));
+        wallet.mapOutputs.at(outpoint).m_privacy_milli_bits = score;
+    } else {
+        CWalletTx* wtx = wallet.AddToWallet(ScoreWallet::MakeTx({}, 1, {out}), TxStateConfirmed{InsecureRand256(), 1, 0});
+        BOOST_REQUIRE(wtx);
+        wtx->m_privacy_milli_bits.clear();
+        if (score) wtx->m_privacy_milli_bits[0] = *score;
+    }
+    BOOST_REQUIRE(wallet.GetCoinPrivacyMilliBits(outpoint) == score);
+    return outpoint;
+}
+
 //! The amounts of the coins TxFactory::AddAvailableCoins selects for a NORMAL
 //! send of `amount` (its limit is amount + 1 NAV for the fee).
 //! `bucketed`, if given, receives whether the coins came from one privacy group.
@@ -533,20 +554,7 @@ BOOST_FIXTURE_TEST_CASE(coin_selection_privacy, TestingSetup)
         LOCK(wallet.cs_wallet);
         // 10 NAV @ 3 bits, 6 and 5 NAV @ 0, 4 NAV unknown.
         const std::vector<std::pair<CAmount, std::optional<PrivacyMilliBits>>> coins{{10, 3000}, {6, 0}, {5, 0}, {4, std::nullopt}};
-        for (const auto& [amount, score] : coins) {
-            const CTxOut out{blsct::CreateOutput(w.receive, amount * COIN, "coin").out};
-            const COutPoint outpoint{out.GetHash()};
-            if (storage) {
-                BOOST_REQUIRE(wallet.AddToWallet(outpoint, std::make_shared<const CTxOut>(out), TxStateConfirmed{InsecureRand256(), 1, 0}, nullptr, true, false, TxStateInactive{}, false));
-                wallet.mapOutputs.at(outpoint).m_privacy_milli_bits = score;
-            } else {
-                CWalletTx* wtx = wallet.AddToWallet(ScoreWallet::MakeTx({}, 1, {out}), TxStateConfirmed{InsecureRand256(), 1, 0});
-                BOOST_REQUIRE(wtx);
-                wtx->m_privacy_milli_bits.clear();
-                if (score) wtx->m_privacy_milli_bits[0] = *score;
-            }
-            BOOST_REQUIRE(wallet.GetCoinPrivacyMilliBits(outpoint) == score);
-        }
+        for (const auto& [amount, score] : coins) AddScoredCoin(w, amount * COIN, score);
         using V = std::vector<CAmount>;
 
         // Without the preference: largest first.
@@ -576,6 +584,84 @@ BOOST_FIXTURE_TEST_CASE(coin_selection_privacy, TestingSetup)
         BOOST_CHECK(Selected(wallet, 20 * COIN, PrivacyMilliBits{0}, false) == V({10, 6, 5}));
         BOOST_CHECK(Selected(wallet, 20 * COIN, PrivacyMilliBits{3001}, false).empty());
     }
+}
+
+//! A send the bucket the preference picks cannot complete (the coins fund
+//! the amount but not an additional fee) is rebuilt with the plain
+//! selection, which keeps the privacy floor.
+BOOST_FIXTURE_TEST_CASE(privacy_preference_retry, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    for (const bool storage : {true, false}) {
+        // 10 NAV at 3 bits and 6 at 0: the preference picks the 6 for 4.5
+        // (it exceeds 4.5 + 1), which cannot pay 2 NAV more. The retry spends
+        // the 10.
+        {
+            ScoreWallet w(m_node.chain.get(), storage);
+            LOCK(w.wallet->cs_wallet);
+            const COutPoint ten{AddScoredCoin(w, 10 * COIN, 3000)};
+            AddScoredCoin(w, 6 * COIN, 0);
+            BOOST_REQUIRE(Selected(*w.wallet, 45 * COIN / 10, std::nullopt, true) == std::vector<CAmount>({6}));
+            blsct::CreateTransactionData send{blsct::SubAddress(w.receive), 45 * COIN / 10, "send"};
+            send.additionalFee = 2 * COIN;
+            const auto built{blsct::TxFactory::CreateTransaction(w.wallet.get(), w.km, send)};
+            BOOST_REQUIRE(built);
+            BOOST_REQUIRE_EQUAL(built->tx.vin.size(), 1U);
+            BOOST_CHECK(built->tx.vin[0].prevout == ten);
+        }
+        // 6 NAV at 3 bits and 10 at 0, with a floor of 3 bits: only the 6
+        // passes, and it cannot fund the send. A retry that dropped the floor
+        // would spend the 10.
+        {
+            ScoreWallet w(m_node.chain.get(), storage);
+            LOCK(w.wallet->cs_wallet);
+            AddScoredCoin(w, 6 * COIN, 3000);
+            AddScoredCoin(w, 10 * COIN, 0);
+            blsct::CreateTransactionData send{blsct::SubAddress(w.receive), 45 * COIN / 10, "send"};
+            send.additionalFee = 2 * COIN;
+            send.minPrivacyMilliBits = 3000;
+            BOOST_CHECK(!blsct::TxFactory::CreateTransaction(w.wallet.get(), w.km, send));
+            // Without the floor the same send succeeds.
+            send.minPrivacyMilliBits.reset();
+            BOOST_CHECK(blsct::TxFactory::CreateTransaction(w.wallet.get(), w.km, send));
+        }
+    }
+}
+
+//! A bucket that funds the send only with more coins than a transaction may
+//! spend does not count: the selection moves on to the next bucket.
+BOOST_FIXTURE_TEST_CASE(privacy_preference_input_cap, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    ScoreWallet w(m_node.chain.get(), /*output_storage=*/true);
+    LOCK(w.wallet->cs_wallet);
+    // MAX_TX_INPUT_COUNT + 1 coins of 0.01 NAV at 0 bits fund 9 (+ 1 NAV)
+    // only all together; one 20 NAV coin at 3 bits funds it alone.
+    for (size_t i = 0; i <= blsct::MAX_TX_INPUT_COUNT; ++i) AddScoredCoin(w, COIN / 100, 0);
+    AddScoredCoin(w, 20 * COIN, 3000);
+    BOOST_CHECK(Selected(*w.wallet, 9 * COIN, std::nullopt, true) == std::vector<CAmount>({20}));
+    // 8 NAV (+ 1) takes 901 of the small coins, within the cap.
+    BOOST_CHECK_EQUAL(Selected(*w.wallet, 8 * COIN, std::nullopt, true).size(), 901U);
+}
+
+//! min_privacy values out of a double's range.
+BOOST_AUTO_TEST_CASE(parse_min_privacy)
+{
+    const auto num = [](const std::string& str) {
+        UniValue v;
+        v.setNumStr(str);
+        return v;
+    };
+    BOOST_CHECK(blsct::ParseMinPrivacy(UniValue{}) == std::nullopt);
+    BOOST_CHECK(blsct::ParseMinPrivacy(num("1.5")) == PrivacyMilliBits{1500});
+    BOOST_CHECK(blsct::ParseMinPrivacy(num("1e16")) == PRIVACY_MILLI_BITS_MAX);
+    // Too large for a double: above every score, like 1e16.
+    BOOST_CHECK(blsct::ParseMinPrivacy(num("1e400")) == PRIVACY_MILLI_BITS_MAX);
+    // Negative, or too close to 0 for three decimals: refused.
+    BOOST_CHECK_THROW(blsct::ParseMinPrivacy(num("-1e400")), UniValue);
+    BOOST_CHECK_THROW(blsct::ParseMinPrivacy(num("1e-400")), UniValue);
+    BOOST_CHECK_THROW(blsct::ParseMinPrivacy(num("-1")), UniValue);
+    BOOST_CHECK_THROW(blsct::ParseMinPrivacy(num("1.2345")), UniValue);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

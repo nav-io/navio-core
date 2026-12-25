@@ -235,8 +235,18 @@ std::optional<uint32_t> ParseMinPrivacy(const UniValue& value)
     // means the same; ParseFixedPoint would refuse one of 10^15 bits or more
     // on its magnitude, which the error above would misreport.
     constexpr double MAX_BITS{double(wallet::PRIVACY_MILLI_BITS_MAX) / wallet::PRIVACY_MILLI_BITS_PER_BIT};
-    if (value.isNum() && std::isfinite(value.get_real()) && value.get_real() > MAX_BITS) {
-        return wallet::PRIVACY_MILLI_BITS_MAX;
+    if (value.isNum()) {
+        double bits;
+        try {
+            bits = value.get_real();
+        } catch (const std::runtime_error&) {
+            // Beyond a double's range (1e400, say): huge, or with a negative
+            // exponent tiny, which ParseFixedPoint below refuses as it should.
+            const std::string& str{value.getValStr()};
+            if (str.starts_with('-') || str.find("e-") != std::string::npos || str.find("E-") != std::string::npos) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+            bits = std::numeric_limits<double>::infinity();
+        }
+        if (bits > MAX_BITS) return wallet::PRIVACY_MILLI_BITS_MAX;
     }
     int64_t milli_bits;
     if (!ParseFixedPoint(value.getValStr(), 3, &milli_bits) || milli_bits < 0) {
@@ -706,7 +716,7 @@ static RPCHelpMan aggregatesend()
             size_t max_k = request.params[2].isNull() ? aggregation::POOL_MAX_COMBINED
                                                       : request.params[2].getInt<int64_t>();
             if (max_k > aggregation::POOL_MAX_COMBINED) max_k = aggregation::POOL_MAX_COMBINED;
-            // Parsed before any candidate is taken from the pool.
+            // Parsed first, so a bad value is refused before any work.
             const auto min_privacy = blsct::ParseMinPrivacy(request.params[3]);
 
             // Pull cover candidates first so we know how much extra fee to fund.
