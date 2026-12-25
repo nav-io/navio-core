@@ -4592,20 +4592,52 @@ RPCHelpMan decodeblsctrawtransaction()
     };
 }
 
+/** The wallet's stored outputs that record the transaction `txid`, own change
+ *  included, ordered by output id. Throws if there is none, or if `vout` is
+ *  given. */
+static std::vector<const wallet::CWalletOutput*> StoredOutputsOfTx(const wallet::CWallet& wallet, const uint256& txid, const UniValue& vout) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    std::vector<std::pair<COutPoint, const wallet::CWalletOutput*>> matched;
+    // A null m_txid is a row that records no transaction, not one to look up.
+    if (!txid.IsNull()) {
+        for (const auto& [op, wout] : wallet.mapOutputs) {
+            if (wout.m_txid == txid) matched.emplace_back(op, &wout);
+        }
+    }
+    if (matched.empty()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Transaction or outpoint not found in wallet");
+    }
+    if (!vout.isNull()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "vout is not known for stored outputs: pass the output id instead");
+    }
+    // mapOutputs is unordered.
+    std::sort(matched.begin(), matched.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<const wallet::CWalletOutput*> outputs;
+    outputs.reserve(matched.size());
+    for (const auto& [_, wout] : matched) {
+        outputs.push_back(wout);
+    }
+    return outputs;
+}
+
 static RPCHelpMan getblsctrecoverydata()
 {
     return RPCHelpMan{
         "getblsctrecoverydata",
-        "\nGet BLSCT recovery data for transaction output(s)\n",
+        "\nGet BLSCT recovery data for transaction output(s)\n"
+        "An output storage wallet also stores its outputs on their own, each recording the transaction\n"
+        "that carries it. The txid of a transaction the wallet does not hold lists the stored outputs\n"
+        "recording it, own change included, which gettransaction does not count. A stored output does\n"
+        "not keep its index in the transaction, so its vout is 0, also when looked up by output id.\n",
         {
             {"txid_or_hex", RPCArg::Type::STR, RPCArg::Optional::NO, "The transaction id, raw transaction hex, or output outpoint hash"},
-            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "The output index. If omitted, shows data for all outputs. Ignored when an outpoint hash is provided."},
+            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "The output index. If omitted, shows data for all outputs. Ignored when an outpoint hash is provided. Refused for a txid answered from stored outputs."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "", {
                                               {RPCResult::Type::ARR, "outputs", "Array of outputs with recovery data", {
                                                                                                                            {RPCResult::Type::OBJ, "", "", {
-                                                                                                                                                              {RPCResult::Type::NUM, "vout", "Output index"},
+                                                                                                                                                              {RPCResult::Type::NUM, "vout", "Output index (0 for a stored output)"},
                                                                                                                                                               {RPCResult::Type::STR_HEX, "out_hash", "The output hash (hex string)"},
                                                                                                                                                               {RPCResult::Type::STR_HEX, "script", "The script hex"},
                                                                                                                                                               {RPCResult::Type::STR_AMOUNT, "amount", "The recovered amount in " + CURRENCY_UNIT},
@@ -4629,6 +4661,7 @@ static RPCHelpMan getblsctrecoverydata()
             COutPoint outpoint;
             const wallet::CWalletTx* wallet_tx_ptr = nullptr;
             const wallet::CWalletOutput* wallet_output_ptr = nullptr;
+            std::vector<const wallet::CWalletOutput*> stored_outputs;
 
             // Parse input as either txid, outpoint hash, or raw hex
             std::string input = request.params[0].get_str();
@@ -4644,10 +4677,12 @@ static RPCHelpMan getblsctrecoverydata()
                     if (!wallet_output_ptr) {
                         wallet_tx_ptr = wallet->GetWalletTxFromOutpoint(outpoint);
                     }
-                    if (!wallet_tx_ptr && !wallet_output_ptr) {
-                        throw JSONRPCError(RPC_INVALID_PARAMETER, "Transaction or outpoint not found in wallet");
+                    if (wallet_output_ptr) {
+                        stored_outputs = {wallet_output_ptr};
+                    } else if (!wallet_tx_ptr) {
+                        stored_outputs = StoredOutputsOfTx(*wallet, hash, request.params[1]);
                     }
-                    is_outpoint_input = true;
+                    is_outpoint_input = wallet_output_ptr || wallet_tx_ptr;
                 }
 
                 if (wallet_tx_ptr) {
@@ -4664,7 +4699,7 @@ static RPCHelpMan getblsctrecoverydata()
             int specific_vout = -1;
             if (!request.params[1].isNull()) {
                 specific_vout = request.params[1].getInt<int>();
-                if (specific_vout < 0 || (!wallet_output_ptr && specific_vout >= (int)mtx.vout.size())) {
+                if (specific_vout < 0 || (stored_outputs.empty() && specific_vout >= (int)mtx.vout.size())) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "vout index out of range");
                 }
             }
@@ -4717,19 +4752,21 @@ static RPCHelpMan getblsctrecoverydata()
                     }
                     outputs.push_back(output);
                 }
-            } else if (wallet_output_ptr) {
-                UniValue output(UniValue::VOBJ);
-                output.pushKV("vout", 0);
-                output.pushKV("script", HexStr(wallet_output_ptr->out->scriptPubKey));
-                output.pushKV("out_hash", wallet_output_ptr->GetOutputHash().GetHex());
+            } else if (!stored_outputs.empty()) {
+                for (const wallet::CWalletOutput* wout : stored_outputs) {
+                    UniValue output(UniValue::VOBJ);
+                    output.pushKV("vout", 0);
+                    output.pushKV("script", HexStr(wout->out->scriptPubKey));
+                    output.pushKV("out_hash", wout->GetOutputHash().GetHex());
 
-                const auto& recovery_data = wallet_output_ptr->blsctRecoveryData;
-                output.pushKV("amount", ValueFromAmount(recovery_data.amount));
-                output.pushKV("amount_navoshi", recovery_data.amount);
-                output.pushKV("gamma", blsct::FormatRecoveredGamma(recovery_data.gamma));
-                output.pushKV("message", recovery_data.message);
+                    const auto& recovery_data = wout->blsctRecoveryData;
+                    output.pushKV("amount", ValueFromAmount(recovery_data.amount));
+                    output.pushKV("amount_navoshi", recovery_data.amount);
+                    output.pushKV("gamma", blsct::FormatRecoveredGamma(recovery_data.gamma));
+                    output.pushKV("message", recovery_data.message);
 
-                outputs.push_back(output);
+                    outputs.push_back(output);
+                }
             } else {
                 // For txid input, use wallet transaction
                 if (!wallet_tx_ptr) {
@@ -4768,18 +4805,24 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
     return RPCHelpMan{
         "getblsctrecoverydatawithnonce",
         "\nGet BLSCT recovery data for outputs in a transaction using a specified shared public nonce.\n"
-        "Accepts a transaction hex string or an output outpoint hash.\n",
+        "Accepts a transaction hex string, a wallet txid or an output outpoint hash.\n"
+        "An output storage wallet also stores its outputs on their own, each recording the transaction\n"
+        "that carries it. The txid of a transaction the wallet does not hold lists the stored outputs\n"
+        "recording it, own change included, which gettransaction does not count. A stored output does\n"
+        "not keep its index in the transaction, so its vout is 0, also when looked up by output id.\n"
+        "For a stored output whose range proof the wallet no longer keeps, the data it recovered\n"
+        "on receipt is returned and the nonce is not used.\n",
         {
-            {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction hex string or output outpoint hash"},
+            {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction hex string, txid or output outpoint hash"},
             {"nonce", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The shared public nonce to use for recovery (48-byte hex public key)"},
-            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "If specified, only return data for this output index. Ignored when an outpoint hash is provided."},
+            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "If specified, only return data for this output index. Ignored when an outpoint hash is provided. Refused for a txid answered from stored outputs."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "", {
-                                              {RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+                                              {RPCResult::Type::STR_HEX, "txid", "The transaction id (the output id given, for a stored output whose transaction is not known)"},
                                               {RPCResult::Type::ARR, "outputs", "Array of transaction outputs", {
                                                                                                                     {RPCResult::Type::OBJ, "", "", {
-                                                                                                                                                       {RPCResult::Type::NUM, "vout", "The output index"},
+                                                                                                                                                       {RPCResult::Type::NUM, "vout", "The output index (0 for a stored output)"},
                                                                                                                                                        {RPCResult::Type::STR_HEX, "out_hash", "The output hash (hex string)"},
                                                                                                                                                        {RPCResult::Type::STR_HEX, "script", "The script hex"},
                                                                                                                                                        {RPCResult::Type::STR_AMOUNT, "amount", "The recovered amount in " + CURRENCY_UNIT},
@@ -4801,6 +4844,7 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
             bool is_outpoint_input = false;
             COutPoint outpoint;
             const wallet::CWalletOutput* wallet_output_ptr = nullptr;
+            std::vector<const wallet::CWalletOutput*> stored_outputs;
 
             // Parse hex transaction or outpoint hash
             std::string input = request.params[0].get_str();
@@ -4815,15 +4859,24 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
                     outpoint = COutPoint(hash);
                     wallet_output_ptr = wallet->GetWalletOutput(outpoint);
                     if (wallet_output_ptr) {
+                        stored_outputs = {wallet_output_ptr};
                         is_outpoint_input = true;
+                        if (!wallet_output_ptr->m_txid.IsNull()) {
+                            hash = wallet_output_ptr->m_txid;
+                        } else if (const wallet::CWalletTx* holder = wallet->GetWalletTxFromOutpoint(outpoint)) {
+                            hash = holder->GetHash();
+                        }
                     } else if (const wallet::CWalletTx* wallet_tx_ptr = wallet->GetWalletTxFromOutpoint(outpoint)) {
                         mtx = CMutableTransaction(*wallet_tx_ptr->tx);
                         is_outpoint_input = true;
+                        hash = wallet_tx_ptr->GetHash();
+                    } else {
+                        stored_outputs = StoredOutputsOfTx(*wallet, hash, request.params[2]);
                     }
                 }
             }
 
-            if (mtx.vout.empty() && !wallet_output_ptr) {
+            if (mtx.vout.empty() && stored_outputs.empty()) {
                 // If not loaded from wallet, try to decode raw hex
                 if (!DecodeHexTx(mtx, input)) {
                     throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Transaction decode failed");
@@ -4846,7 +4899,7 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
             int specific_vout = -1;
             if (!request.params[2].isNull()) {
                 specific_vout = request.params[2].getInt<int>();
-                if (specific_vout < 0 || (!wallet_output_ptr && specific_vout >= (int)mtx.vout.size())) {
+                if (specific_vout < 0 || (stored_outputs.empty() && specific_vout >= (int)mtx.vout.size())) {
                     throw JSONRPCError(RPC_INVALID_PARAMETER, "vout index out of range");
                 }
             }
@@ -4903,12 +4956,14 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
                 outputs.push_back(output);
             };
 
-            if (wallet_output_ptr) {
-                const uint256 output_hash = wallet_output_ptr->GetOutputHash();
-                if (wallet_output_ptr->fBLSCTOutput && !wallet_output_ptr->out->HasBLSCTRangeProof()) {
-                    append_output(*wallet_output_ptr->out, 0, &output_hash, &wallet_output_ptr->blsctRecoveryData);
-                } else {
-                    append_output(*wallet_output_ptr->out, 0, &output_hash);
+            if (!stored_outputs.empty()) {
+                for (const wallet::CWalletOutput* wout : stored_outputs) {
+                    const uint256 output_hash = wout->GetOutputHash();
+                    if (wout->fBLSCTOutput && !wout->out->HasBLSCTRangeProof()) {
+                        append_output(*wout->out, 0, &output_hash, &wout->blsctRecoveryData);
+                    } else {
+                        append_output(*wout->out, 0, &output_hash);
+                    }
                 }
             } else {
                 for (size_t i = 0; i < mtx.vout.size(); i++) {
