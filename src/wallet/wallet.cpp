@@ -148,8 +148,9 @@ static void RefreshMempoolStatus(CWalletTx& tx, interfaces::Chain& chain)
  * not enough: two senders can pick the same cover candidate, so another
  * sender's aggregate mined with it shares the candidate's output with ours
  * while our own half never lands. A tx with no non-fee output is never merged;
- * its inputs alone do not identify it. This is the rule CTxMemPool applies to
- * remove merged txs for a block (IsContainedIn() in txmempool.cpp).
+ * its inputs alone do not identify it. CTxMemPool removes merged txs for a
+ * block by the same test (BlockOutids::Contains()), which also refuses a tx
+ * without inputs.
  */
 //! Token-set keys the token-state predicates (CREATE/MINT/NFT_MINT) of tx's
 //! outputs touch; empty for a tx without any.
@@ -820,6 +821,12 @@ void CWallet::UpgradeDescriptorCache()
         return;
     }
 
+    // With no descriptor there is no cache to upgrade, and setting the flag
+    // would write to a half-created wallet file that loading goes on to refuse.
+    if (m_spk_managers.empty()) {
+        return;
+    }
+
     for (ScriptPubKeyMan* spkm : GetAllScriptPubKeyMans()) {
         DescriptorScriptPubKeyMan* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spkm);
         desc_spkm->UpgradeDescriptorCache();
@@ -1354,10 +1361,11 @@ CWalletOutput* CWallet::AddToWallet(const COutPoint& outpoint, CTxOutRef out, co
     // into a block transaction confirms under that transaction's hash. An
     // unconfirmed holder replaces any holder that is not confirmed, so the
     // latest mempool transaction carrying the output is named -- after a block
-    // disconnect, typically the block transaction back in the mempool, which
-    // the merged send conflicts with; if the block transaction does not get
-    // back and the send is rebroadcast, the send is named again. The spend-only
-    // path (out == nullptr) is about another transaction and changes nothing.
+    // disconnect, the send again, or the block transaction if the node did not
+    // know everything it held and put it back, which the merged send conflicts
+    // with: if the block transaction does not get back and the send is
+    // rebroadcast, the send is named again. The spend-only path
+    // (out == nullptr) is about another transaction and changes nothing.
     if (out != nullptr && !txid.IsNull() && wout.m_txid != txid) {
         const bool confirmed_holder{std::holds_alternative<TxStateConfirmed>(state)};
         const bool mempool_holder{std::holds_alternative<TxStateInMempool>(state)};
@@ -2149,8 +2157,11 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
             // Block disconnection override an abandoned tx as unconfirmed
             // which means user may have to call abandontransaction again
             TxState tx_state = std::visit([](auto&& s) -> TxState { return s; }, state);
+            // A block tx confirmed again after a reorg keeps what it recorded
+            // the first time: the sends that returned in between no longer
+            // carry their own fees.
             const auto record_own_fee = [&](CWalletTx& wtx, bool) {
-                if (!own_fee) return false;
+                if (!own_fee || wtx.m_own_fee) return false;
                 wtx.m_own_fee = own_fee;
                 return true;
             };
@@ -2216,9 +2227,10 @@ bool CWallet::AbandonTransaction(const uint256& hashTx)
     }
 
     auto try_updating_state = [](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
-        // If the orig tx was not in block/mempool, none of its spends can be.
-        assert(!wtx.isConfirmed());
-        assert(!wtx.InMempool());
+        // A spend of an output of a block tx can be live although the block tx
+        // is not: after a reorg, a send it merged creates that output too. Such
+        // a spend, and what follows from it, is not this tx's to abandon.
+        if (wtx.isConfirmed() || wtx.InMempool()) return TxUpdate::UNCHANGED;
         // If already conflicted or abandoned, no need to set abandoned
         if (!wtx.isConflicted() && !wtx.isAbandoned()) {
             wtx.m_state = TxStateInactive{/*abandoned=*/true};
@@ -2254,6 +2266,10 @@ void CWallet::MarkConflicted(const uint256& hashBlock, int conflicting_height, c
         return;
 
     auto try_updating_state = [&](CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        // As in AbandonTransaction(): what is live is not conflicted by way of
+        // an output another live tx creates too. hashTx is what the block does
+        // conflict, whatever the wallet still records of it in the mempool.
+        if (wtx.GetHash() != hashTx && (wtx.InMempool() || wtx.isConfirmed())) return TxUpdate::UNCHANGED;
         if (conflictconfirms < GetTxDepthInMainChain(wtx)) {
             // Block is 'more conflicted' than current confirm; update.
             // Mark transaction as conflicted with this block.
@@ -4468,11 +4484,21 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET);
     if (fFirstRun) {
-        // CreateWallet has already refused a new legacy wallet on such a chain,
-        // so one that gets here is a file with neither keys nor flags, left by
-        // a creation that did not complete. Refuse before any key or flag is written.
-        if (IsRefusedNewLegacyWallet(walletInstance->m_wallet_flags | wallet_creation_flags)) {
-            error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"), walletFile);
+        // A file being created has no flags yet, and CreateWallet has already
+        // refused a new legacy wallet on such a chain. Anything else that gets
+        // here is a keyless file left by a creation that did not complete:
+        // InitWalletFlags would assert on its flags, and a chain that takes no
+        // new legacy wallet must not turn a file without any into one.
+        // Refuse before any key or flag is written.
+        if (walletInstance->m_wallet_flags != 0 || IsRefusedNewLegacyWallet(wallet_creation_flags)) {
+            // BLSCT files never get here, so one with flags is a descriptor or
+            // legacy wallet, which has no mnemonic to restore from. A file
+            // without flags does not say what type it was meant to be.
+            if (walletInstance->m_wallet_flags != 0) {
+                error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from a backup, or create a new one"), walletFile);
+            } else {
+                error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"), walletFile);
+            }
             return nullptr;
         }
 
@@ -4660,6 +4686,35 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     walletInstance->m_confirm_target = args.GetIntArg("-txconfirmtarget", DEFAULT_TX_CONFIRM_TARGET);
     walletInstance->m_spend_zero_conf_change = args.GetBoolArg("-spendzeroconfchange", DEFAULT_SPEND_ZEROCONF_CHANGE);
     walletInstance->m_signal_rbf = args.GetBoolArg("-walletrbf", DEFAULT_WALLET_RBF);
+
+    // Derive every output's ownership keys once, in parallel, instead of one
+    // by one on the first balance or listing call (20 s on a wallet with
+    // 40k transactions).
+    if (auto* blsct_km = walletInstance->GetBLSCTKeyMan()) {
+        LOCK(walletInstance->cs_wallet);
+        std::vector<blsct::KeyMan::OutputKeys> outputs;
+        auto add = [&](const CTxOut& out) {
+            if (!out.HasBLSCTKeys() || out.blsctData.blindingKey.IsZero()) return;
+            BlstG1Point spending = out.blsctData.spendingKey;
+            if (spending.IsZero()) {
+                blsct::PublicKey extracted;
+                if (blsct_km->ExtractSpendingKeyFromScript(out.scriptPubKey, extracted)) spending = extracted.GetG1Point();
+            }
+            outputs.push_back({out.blsctData.blindingKey, spending, out.blsctData.viewTag});
+        };
+        for (const auto& [_, wtx] : walletInstance->mapWallet) {
+            for (const CTxOut& out : wtx.tx->vout) add(out);
+        }
+        // Outputs of a transaction in mapWallet were added above.
+        for (const auto& [outpoint, wout] : walletInstance->mapOutputs) {
+            if (walletInstance->GetWalletTxFromOutpoint(outpoint) == nullptr) add(*wout.out);
+        }
+        const auto warm_start{SteadyClock::now()};
+        if (const auto cached = blsct_km->WarmDerivationCache(outputs, walletInstance->m_par_threads)) {
+            walletInstance->WalletLogPrintf("Derived ownership keys of %u of %u outputs in %dms\n", *cached, outputs.size(),
+                                            Ticks<std::chrono::milliseconds>(SteadyClock::now() - warm_start));
+        }
+    }
 
     walletInstance->WalletLogPrintf("Wallet completed loading in %15dms\n", Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 

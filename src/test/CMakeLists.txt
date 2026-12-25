@@ -55,10 +55,14 @@ add_executable(test_navio
   blsct/common_tests.cpp
   blsct/eip_2333/bls12_381_keygen_tests.cpp
   blsct/external_api/external_api_tests.cpp
+  blsct/curve_agility_tests.cpp
+  blsct/curve_fixture_tests.cpp
   blsct/keys_tests.cpp
   blsct/pos/pops_hardening_tests.cpp
+  blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
+  blsct/pos/pos_phi_commitment_tests.cpp
   blsct/pos/pos_spacing_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_logic_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_tests.cpp

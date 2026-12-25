@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blsct/common.h>
 #include <blsct/eip_2333/bls12_381_keygen.h>
 #include <blsct/wallet/keyman.h>
 #include <hash.h>
@@ -11,6 +12,10 @@
 #include <wallet/walletdb.h>
 
 #include <random.h>
+
+#include <atomic>
+#include <span>
+#include <thread>
 
 namespace blsct {
 bool KeyMan::IsHDEnabled() const
@@ -467,8 +472,142 @@ void KeyMan::UpdateTimeFirstKey(int64_t nCreateTime)
 
 SubAddress KeyMan::GetSubAddress(const SubAddressIdentifier& id) const
 {
-    return DeriveSubAddress(viewKey, spendPublicKey, id);
-};
+    const std::pair<int64_t, uint64_t> key{id.account, id.address};
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.sub_addresses.find(key); it != cache.sub_addresses.end()) return it->second;
+    }
+    const uint64_t epoch = GetKeyEpoch();
+    SubAddress ret = DeriveSubAddress(viewKey, spendPublicKey, id);
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    // Keys changed while deriving: the result may be from either set, so do
+    // not keep it.
+    if (cache.key_epoch != epoch) return ret;
+    if (cache.sub_addresses.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.sub_addresses.emplace(key, ret);
+    return ret;
+}
+
+KeyMan::DerivationCache& KeyMan::FreshDerivationCache() const
+{
+    AssertLockHeld(m_derivation_mutex);
+    const uint64_t epoch = GetKeyEpoch();
+    if (m_derivation_cache.key_epoch != epoch) {
+        m_derivation_cache = DerivationCache{};
+        m_derivation_cache.key_epoch = epoch;
+    }
+    return m_derivation_cache;
+}
+
+BlstG1Point KeyMan::CachedNonce(const BlstG1Point& blindingKey, std::optional<uint16_t> view_tag) const
+{
+    std::vector<unsigned char> key = blindingKey.GetVch();
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.nonces.find(key); it != cache.nonces.end()) return it->second;
+    }
+    const uint64_t epoch = GetKeyEpoch();
+    BlstG1Point nonce = CalculateNonce(blindingKey, viewKey.GetScalar());
+    // Affine form: later compressions (view tag, hash id key) skip the
+    // field inversion.
+    BlstG1Point::BatchNormalize(std::span<BlstG1Point>{&nonce, 1});
+    if (!view_tag || *view_tag != static_cast<uint16_t>(ViewTagFromNonce(nonce))) return nonce;
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.key_epoch != epoch) return nonce;
+    if (cache.nonces.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.nonces.emplace(std::move(key), nonce);
+    return nonce;
+}
+
+std::optional<size_t> KeyMan::WarmDerivationCache(const std::vector<OutputKeys>& outputs, size_t threads, const Common::ThreadSpawner& spawn) const
+{
+    if (!fViewKeyDefined || !viewKey.IsValid()) return std::nullopt;
+    if (outputs.empty()) return 0;
+    const uint64_t epoch = GetKeyEpoch();
+    const BlstScalar view = viewKey.GetScalar();
+
+    struct Derived {
+        std::vector<unsigned char> blinding;
+        BlstG1Point nonce;
+        std::vector<unsigned char> hash_id_key;
+        CKeyID hash_id;
+        bool ok{false};
+    };
+    std::vector<Derived> out(outputs.size());
+
+    // A worker never throws (a malformed key just stays uncached), as
+    // RunWorkers() requires, and any number of them covers every output.
+    std::atomic<size_t> next{0};
+    auto worker = [&]() noexcept {
+        for (;;) {
+            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= outputs.size()) return;
+            try {
+                const OutputKeys& keys = outputs[i];
+                Derived& d = out[i];
+                d.nonce = CalculateNonce(keys.blinding_key, view);
+                BlstG1Point::BatchNormalize(std::span<BlstG1Point>{&d.nonce, 1});
+                // Not ours (bar a 2^-16 chance): cache nothing, as
+                // CachedNonce() would not.
+                if (keys.view_tag != static_cast<uint16_t>(ViewTagFromNonce(d.nonce))) continue;
+                d.blinding = keys.blinding_key.GetVch();
+                if (!keys.spending_key.IsZero()) {
+                    d.hash_id_key = d.nonce.GetVch();
+                    const std::vector<unsigned char> sp = keys.spending_key.GetVch();
+                    d.hash_id_key.insert(d.hash_id_key.end(), sp.begin(), sp.end());
+                    d.hash_id = CalculateHashId(d.nonce, keys.spending_key);
+                }
+                d.ok = true;
+            } catch (...) {
+            }
+        }
+    };
+    Common::RunWorkers(Common::PoolThreads(threads, outputs.size()), worker, spawn);
+
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.key_epoch != epoch) return 0; // keys changed meanwhile
+    size_t cached{0};
+    for (auto& d : out) {
+        if (!d.ok) continue;
+        ++cached;
+        if (cache.nonces.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.nonces.emplace(std::move(d.blinding), d.nonce);
+        if (!d.hash_id_key.empty() && cache.hash_ids.size() < MAX_DERIVATION_CACHE_ENTRIES) {
+            cache.hash_ids.emplace(std::move(d.hash_id_key), d.hash_id);
+        }
+    }
+    return cached;
+}
+
+CKeyID KeyMan::CachedHashId(const BlstG1Point& nonce, const BlstG1Point& spendingKey, std::optional<uint16_t> view_tag) const
+{
+    // The hash id depends only on the nonce and the spending key, not on the
+    // wallet's keys, so an entry stays valid across a key change; it is
+    // still dropped with the rest of the cache for simplicity.
+    std::vector<unsigned char> key = nonce.GetVch();
+    const std::vector<unsigned char> spending = spendingKey.GetVch();
+    key.insert(key.end(), spending.begin(), spending.end());
+    {
+        LOCK(m_derivation_mutex);
+        auto& cache = FreshDerivationCache();
+        if (const auto it = cache.hash_ids.find(key); it != cache.hash_ids.end()) return it->second;
+    }
+    const CKeyID id = CalculateHashId(nonce, spendingKey);
+    if (!view_tag || *view_tag != static_cast<uint16_t>(ViewTagFromNonce(nonce))) return id;
+    LOCK(m_derivation_mutex);
+    auto& cache = FreshDerivationCache();
+    if (cache.hash_ids.size() < MAX_DERIVATION_CACHE_ENTRIES) cache.hash_ids.emplace(std::move(key), id);
+    return id;
+}
+
+KeyMan::DerivationCacheSizes KeyMan::GetDerivationCacheSizes() const
+{
+    LOCK(m_derivation_mutex);
+    const auto& cache = FreshDerivationCache();
+    return {cache.nonces.size(), cache.hash_ids.size(), cache.sub_addresses.size()};
+}
 
 bool KeyMan::HaveKey(const CKeyID& id) const
 {
@@ -577,8 +716,35 @@ std::optional<CKeyID> KeyMan::GetHashId(const blsct::PublicKey& blindingKey, con
 {
     if (!HaveViewKey()) return std::nullopt;
 
-    return CalculateHashId(blindingKey.GetG1Point(), spendingKey.GetG1Point(), viewKey.GetScalar());
-};
+    // No output, so no view tag to tell whether it may be ours: read the
+    // cache but do not fill it.
+    return CachedHashId(CachedNonce(blindingKey.GetG1Point(), std::nullopt), spendingKey.GetG1Point(), std::nullopt);
+}
+
+std::optional<BlstG1Point> KeyMan::HashIdSpendingKey(const CTxOut& txout) const
+{
+    if (!txout.scriptPubKey.IsSpendable() && !txout.IsStakedCommitment()) return std::nullopt;
+    if (!txout.blsctData.spendingKey.IsZero()) return txout.blsctData.spendingKey;
+    blsct::PublicKey extracted;
+    if (ExtractSpendingKeyFromScript(txout.scriptPubKey, extracted)) return extracted.GetG1Point();
+    return std::nullopt;
+}
+
+std::optional<CKeyID> KeyMan::GetHashId(const CTxOut& txout) const
+{
+    if (!HaveViewKey()) return std::nullopt;
+    const auto spending = HashIdSpendingKey(txout);
+    if (!spending) return CKeyID();
+    const auto nonce = CachedNonce(txout.blsctData.blindingKey, txout.blsctData.viewTag);
+    return CachedHashId(nonce, *spending, txout.blsctData.viewTag);
+}
+
+CKeyID KeyMan::GetHashId(const CTxOut& txout, const BlstG1Point& expectedNonce) const
+{
+    const auto spending = HashIdSpendingKey(txout);
+    if (!spending) return CKeyID();
+    return CachedHashId(expectedNonce, *spending, txout.blsctData.viewTag);
+}
 
 blsct::PrivateKey KeyMan::GetMasterSeedKey() const
 {
@@ -860,7 +1026,7 @@ bulletproofs_plus::AmountRecoveryResult<Arith> KeyMan::RecoverOutputs(const std:
         const CTxOut& out = outs[i];
         if (out.blsctData.viewTag != tags[k])
             continue;
-        candidates.emplace_back(i, CalculateNonce(out.blsctData.blindingKey, viewKey.GetScalar()));
+        candidates.emplace_back(i, CachedNonce(out.blsctData.blindingKey, out.blsctData.viewTag));
     }
 
     return RecoverWithTranscriptFallback(rp, outs, candidates, threads);
@@ -943,7 +1109,17 @@ wallet::isminetype KeyMan::IsMineMode(const CTxOut& txout, const std::optional<B
     }
 
     if (IsMine(txout.blsctData.spendingKey, txout.blsctData.viewTag, expectedNonce)) {
-        return spendable_kind();
+        if (txout.scriptPubKey.IsSpendable() || txout.IsStakedCommitment()) {
+            return spendable_kind();
+        }
+        // Custom scriptPubKey (e.g. a dual-auth HTLC or hash-locked output
+        // carrying a non-zero spendingKey): the wallet owns the blinded key
+        // and can decrypt the amount, but the standard spend path emits an
+        // empty scriptSig (and GetHashId returns null for non-spendable
+        // scripts), so it cannot spend this output automatically. Classify it
+        // as watch-only so AvailableBlsctCoins/AvailableCoins and getbalance
+        // do not treat it as a standard spendable coin.
+        return wallet::ISMINE_WATCH_ONLY;
     }
     // Real BLSCT output that we don't own as a subaddress, but whose
     // scriptPubKey was imported as watch-only.
@@ -963,9 +1139,10 @@ bool KeyMan::IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag
     if (!expectedNonce) return false;
     if (viewTag != static_cast<uint16_t>(ViewTagFromNonce(*expectedNonce))) return false;
 
-    // The hash id comes from the cached nonce: no view key access and no
-    // second scalar multiplication.
-    const CKeyID hashId = CalculateHashId(*expectedNonce, spendingKey.GetG1Point());
+    // The hash id comes from the cached nonce: no view key access, no second
+    // scalar multiplication, and no GetHashId throw path for callers without
+    // a view key.
+    const CKeyID hashId = CachedHashId(*expectedNonce, spendingKey.GetG1Point(), viewTag);
 
     {
         LOCK(cs_KeyStore);
@@ -1316,7 +1493,7 @@ std::optional<BlstG1Point> KeyMan::GetExpectedNonce(const CTxOut& txout) const
         if (!HaveViewKey()) return std::nullopt;
         if (!txout.HasBLSCTKeys()) return std::nullopt;
         if (txout.blsctData.blindingKey.IsZero()) return std::nullopt;
-        return CalculateNonce(txout.blsctData.blindingKey, viewKey.GetScalar());
+        return CachedNonce(txout.blsctData.blindingKey, txout.blsctData.viewTag);
     } catch (const std::exception& e) {
         // Callers run outside any handler (e.g. AddToWalletIfInvolvingMe);
         // treat a malformed output as not-ours instead of letting the
@@ -1460,7 +1637,8 @@ bool KeyMan::ExtractSpendingKeyFromScript(const CScript& script, blsct::PublicKe
     std::vector<unsigned char> vch;
     std::vector<unsigned char> lastData; // Keep track of the last data pushed
 
-    if (script.size() != 50) return false;
+    // <push PublicKey::SIZE> <pubkey> OP_BLSCHECKSIG
+    if (script.size() != blsct::PublicKey::SIZE + 2) return false;
 
     while (pc < script.end()) {
         if (!script.GetOp(pc, opcode, vch)) {
@@ -1469,7 +1647,7 @@ bool KeyMan::ExtractSpendingKeyFromScript(const CScript& script, blsct::PublicKe
 
         if (opcode == OP_BLSCHECKSIG) {
             // We found OP_BLSCHECKSIG, the public key should be the last data pushed before this opcode
-            if (lastData.size() == 48) { // BLS public keys are 48 bytes
+            if (lastData.size() == blsct::PublicKey::SIZE) {
                 return spendingKey.SetVch(lastData);
             }
             return false;
@@ -1499,7 +1677,7 @@ bool KeyMan::ExtractAllSpendingKeysFromScript(const CScript& script, std::vector
 
         if (opcode == OP_BLSCHECKSIG) {
             has_blschecksig = true;
-        } else if (opcode <= OP_PUSHDATA4 && vch.size() == 48) {
+        } else if (opcode <= OP_PUSHDATA4 && vch.size() == blsct::PublicKey::SIZE) {
             candidates.push_back(vch);
         }
     }
@@ -1606,6 +1784,16 @@ std::map<DoublePublicKey, WatchedDestination> KeyMan::GetWatchedDestinations() c
     return m_watched_destinations;
 }
 
+std::map<CTxDestination, std::string> KeyMan::GetWatchedDestinationLabels() const
+{
+    LOCK(cs_KeyStore);
+    std::map<CTxDestination, std::string> labels;
+    for (const auto& [destination, watched] : m_watched_destinations) {
+        labels.emplace(destination, watched.label);
+    }
+    return labels;
+}
+
 std::optional<std::string> KeyMan::GetWatchedDestinationLabel(const DoublePublicKey& destination) const
 {
     LOCK(cs_KeyStore);
@@ -1659,6 +1847,15 @@ std::optional<WatchedDestinationMatch> KeyMan::MatchWatchedDestination(const CTx
         return match;
     }
     return std::nullopt;
+}
+
+CTxDestination KeyMan::GetOwnOrWatchedDestination(const CTxOut& txout) const
+{
+    CTxDestination ret = GetDestination(txout);
+    if (!IsValidDestination(ret)) {
+        if (const auto match = MatchWatchedDestination(txout)) ret = match->destination;
+    }
+    return ret;
 }
 
 std::optional<BlstG1Point> KeyMan::GetWatchOnlyNonce(const CTxOut& txout) const

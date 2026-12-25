@@ -77,6 +77,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         assert_equal(self.point(ONE_HEX), G1_HEX)
 
         self.test_invalid_params()
+        self.test_listings()
         self.test_detect_and_spend()
         self.test_rescan()
         self.test_persist_and_remove()
@@ -101,6 +102,162 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         assert "watchonly" not in self.watcher.getbalances()
         assert_raises_rpc_error(-5, "not a watched destination", self.watcher.removeblsctdestination,
                                 self.watcher.getnewaddress(label="", address_type="blsct"))
+
+    def test_listings(self):
+        self.log.info("listunspent and the listreceived RPCs report watched coins in both storage modes")
+        v = random_scalar_hex()
+        s = random_scalar_hex()
+        S = self.point(s)
+        v2 = random_scalar_hex()
+        v3 = random_scalar_hex()
+        v4 = random_scalar_hex()
+        other = self.funder.getnewaddress(label="", address_type="blsct")
+        htlc = {
+            "type": "atomic_swap",
+            "address_a": other,
+            "address_b": self.funder.getnewaddress(label="", address_type="blsct"),
+            "hash": "5e" * 32,
+            "locktime": self.nodes[0].getblockcount() + 1000,
+            "blinding_key": "5e" * 32,
+        }
+
+        def watch(wallet):
+            address = wallet.importblsctdestination(v, S, "listed", False)["address"]
+            empty = wallet.importblsctdestination(v2, S, "empty", False)["address"]
+            shared = [wallet.importblsctdestination(key, S, "shared", False)["address"] for key in (v3, v4)]
+            script = wallet.importblsctscript(htlc, False)["script"]
+            return address, empty, shared, script
+
+        wallets = []
+        own = []
+        for storage_output in [False, True]:
+            name = f"listing_{'outputs' if storage_output else 'txs'}"
+            self.nodes[1].createwallet(wallet_name=name, blsct=True, storage_output=storage_output)
+            wallet = self.nodes[1].get_wallet_rpc(name)
+            address, empty, shared, script = watch(wallet)
+            own.append(wallet.getnewaddress(label="shared", address_type="blsct"))
+            wallets.append(wallet)
+
+        # include_watchonly defaults to true without private keys.
+        self.nodes[1].createwallet(wallet_name="listing_audit", blsct=True, disable_private_keys=True,
+                                   seed=wallets[0].getblsctauditkey())
+        audit = self.nodes[1].get_wallet_rpc("listing_audit")
+        watch(audit)
+
+        # Of the two "shared" destinations pay the one listed first, so that the
+        # unpaid one is tallied into the label after it.
+        order = [row["address"] for row in wallets[0].listreceivedbyaddress(1, True, True)]
+        shared, unpaid_later = sorted(shared, key=order.index)
+
+        def watched_unspent():
+            rows = [sorted((u for u in w.listunspent(0) if not u["spendable"]), key=lambda u: u["outid"])
+                    for w in wallets]
+            assert_equal(rows[0], rows[1])
+            return sorted(u["amount"] for u in rows[0])
+
+        def received(wallet, *args):
+            rows = wallet.listreceivedbyaddress(*args)
+            by_address = {row["address"]: row for row in rows}
+            assert_equal(len(by_address), len(rows))
+            return by_address
+
+        def check_received(total, confirmations):
+            rows = [received(w, 0, False, True)[address] for w in wallets]
+            for row in rows:
+                assert_equal(row["involvesWatchonly"], True)
+                assert_equal(row["label"], "listed")
+                assert_equal(row["amount"], Decimal(total))
+                assert_equal(row["confirmations"], confirmations)
+                assert row["txids"]
+            assert_equal(sorted(rows[0]["txids"]), sorted(rows[1]["txids"]))
+            assert_equal(sorted(rows[0]["outputs"]), sorted(rows[1]["outputs"]))
+            assert_equal(received(audit, 0)[address]["amount"], Decimal(total))
+            for wallet in wallets:
+                assert address not in received(wallet, 0)
+
+        for own_address in own:
+            self.funder.sendtoblsctaddress(own_address, 1)
+        self.funder.sendtoblsctaddress(address, 3)
+        self.sync_mempools()
+        assert_equal(watched_unspent(), [Decimal("3")])
+        check_received("3", 0)
+
+        self.funder.sendtoblsctaddress(shared, 4)
+        raw = self.funder.createblsctrawtransaction(
+            [], [{"address": other, "script": script, "amount": 600000000, "blinding_key": "5e" * 32}])
+        self.nodes[0].sendrawtransaction(self.funder.signblsctrawtransaction(self.funder.fundblsctrawtransaction(raw)))
+        self.mine()
+        self.funder.sendtoblsctaddress(address, 2)
+        self.mine()
+
+        self.log.info("Unspent: watched destinations and scripts, none of it spendable")
+        assert_equal(watched_unspent(), [Decimal("2"), Decimal("3"), Decimal("4"), Decimal("6")])
+        for wallet in wallets:
+            assert_equal(wallet.getbalance(), Decimal("1"))
+            assert_equal([u["amount"] for u in wallet.listunspent() if u["spendable"]], [Decimal("1")])
+
+        self.log.info("Received by address and by label")
+        check_received("5", 1)
+        for wallet, own_address in zip(wallets, own):
+            # Own addresses read the same with and without watch-only.
+            assert_equal(received(wallet)[own_address], received(wallet, 1, False, True)[own_address])
+            assert_equal(received(wallet)[own_address]["amount"], Decimal("1"))
+            assert "involvesWatchonly" not in received(wallet)[own_address]
+            assert_equal(list(received(wallet, 1, False, True, address)), [address])
+            assert_equal(list(received(wallet, 1, False, True, own_address)), [own_address])
+            assert_equal(received(wallet, 1, False, False, address), {})
+            # A script alone has no address to be listed by.
+            assert_equal(sorted(received(wallet, 1, False, True)), sorted([own_address, address, shared]))
+
+            unpaid = received(wallet, 1, True, True)[empty]
+            assert_equal((unpaid["amount"], unpaid["label"], unpaid["txids"], unpaid["outputs"]),
+                         (Decimal("0"), "empty", [], []))
+            assert empty not in received(wallet, 1, True, False)
+
+            labels = {row["label"]: row for row in wallet.listreceivedbylabel(1, False, True)}
+            assert_equal((labels["listed"]["amount"], labels["listed"]["involvesWatchonly"]), (Decimal("5"), True))
+            assert_equal((labels["shared"]["amount"], labels["shared"]["involvesWatchonly"]), (Decimal("5"), True))
+            # An unpaid destination listed after the paid one does not take
+            # the label's watch-only flag away.
+            order = list(received(wallet, 1, True, True))
+            assert order.index(shared) < order.index(unpaid_later)
+            labels = {row["label"]: row for row in wallet.listreceivedbylabel(1, True, True)}
+            assert_equal((labels["shared"]["amount"], labels["shared"]["involvesWatchonly"]), (Decimal("5"), True))
+
+            labels = {row["label"]: row for row in wallet.listreceivedbylabel()}
+            assert "listed" not in labels
+            assert_equal(labels["shared"]["amount"], Decimal("1"))
+            assert "involvesWatchonly" not in labels["shared"]
+
+            assert_equal(wallet.getreceivedbyaddress(address), Decimal("5"))
+            assert_equal(wallet.getreceivedbyaddress(own_address), Decimal("1"))
+            assert_equal(wallet.getreceivedbylabel("listed"), Decimal("5"))
+            assert_equal(wallet.getreceivedbylabel("shared"), Decimal("5"))
+
+            # As in listblsctunspent, the import label is the destination's.
+            wallet.setlabel(address, "renamed")
+            assert_equal(received(wallet, 1, False, True)[address]["label"], "listed")
+            assert_equal(received(wallet, 1, False, True, address)[address]["label"], "listed")
+            assert "renamed" not in [row["label"] for row in wallet.listreceivedbylabel(1, False, True)]
+            assert_raises_rpc_error(-4, "Label not found", wallet.getreceivedbylabel, "renamed")
+
+        self.log.info("A spent watched coin leaves listunspent and stays received")
+        coin = [u for u in self.watched(wallets[0], address) if u["amount"] == Decimal("3")][0]
+        one_time = self.funder.deriveblsctonetimekey(v, coin["ephemeralKey"], s)
+        raw = self.funder.createblsctrawtransaction(
+            [{"outid": coin["outid"], "value": 300000000, "gamma": coin["gamma"], "spending_key": one_time["one_time_key"]}],
+            [{"address": other, "amount": 290000000}])
+        self.nodes[0].sendrawtransaction(self.funder.signblsctrawtransaction(self.funder.fundblsctrawtransaction(raw)))
+        self.mine()
+        assert_equal(watched_unspent(), [Decimal("2"), Decimal("4"), Decimal("6")])
+        check_received("5", 2)
+
+        for wallet in wallets:
+            wallet.removeblsctdestination(address)
+            assert address not in received(wallet, 0, False, True)
+            assert_raises_rpc_error(-4, "Address not found", wallet.getreceivedbyaddress, address)
+        for name in ["listing_txs", "listing_outputs", "listing_audit"]:
+            self.nodes[1].unloadwallet(name)
 
     def test_detect_and_spend(self):
         self.log.info("An imported destination is detected in the mempool and in blocks")
@@ -290,13 +447,21 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             tx = wallet.gettransaction(txid, True)
             details.append((tx["amount"], sorted((d["category"], d["amount"]) for d in tx["details"])))
         unspent = wallet.listunspent(0, 9999999, [], True, {"include_immature_coinbase": True})
+        received = wallet.listreceivedbyaddress(0, False, True)
+        assert address in [row["address"] for row in received]
+        for row in received:
+            # Both come out in the wallet's unordered map order.
+            row["txids"].sort()
+            row["outputs"].sort()
         info = wallet.getaddressinfo(address)
         return {
             "listtransactions": entries(transactions),
             "listsinceblock": entries(since),
             "gettransaction": sorted(details),
-            "listunspent": sorted(u["amount"] for u in unspent),
-            "listreceivedbyaddress": wallet.listreceivedbyaddress(0, False, True),
+            "listunspent": sorted(unspent, key=lambda u: u["outid"]),
+            "listreceivedbyaddress": received,
+            "getreceivedbyaddress": wallet.getreceivedbyaddress(address, 0),
+            "getreceivedbylabel": wallet.getreceivedbylabel("keyless", 0),
             "getaddressinfo": (info["address"], info["ismine"], info["iswatchonly"]),
         }
 
@@ -319,6 +484,9 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             reference = wallets["keys_" + name.split("_")[1]]
             history = self.read_history(wallet, address)
             assert history["listtransactions"] and history["listsinceblock"]
+            assert_equal(sorted(u["amount"] for u in history["listunspent"]), amounts)
+            assert history["getreceivedbyaddress"] >= sum(amounts)
+            assert_equal(history["getreceivedbylabel"], history["getreceivedbyaddress"])
             assert_equal(history, self.read_history(reference, address))
 
     def test_keyless_wallets(self):

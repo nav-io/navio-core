@@ -17,6 +17,7 @@
 
 #include <univalue.h>
 
+#include <map>
 #include <set>
 
 namespace wallet {
@@ -28,22 +29,34 @@ namespace wallet {
 // blsct::DoublePublicKey -- so BLSCT destinations can only be matched by
 // recovering the actual destination via the BLSCT key manager, not by
 // comparing scriptPubKeys like the transparent path does.
-static CAmount GetBlsctReceivedIfMatch(const CWallet& wallet, const CTxOut& txout, CAmount recovered_amount, const std::set<CTxDestination>& targets) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+// Matching watched destinations costs curve operations per output, so it is
+// done only when `watched_target` says one of `targets` is watched.
+static CAmount GetBlsctReceivedIfMatch(const CWallet& wallet, const CTxOut& txout, CAmount recovered_amount, const std::set<CTxDestination>& targets, bool watched_target) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
     auto* blsct_km = wallet.GetBLSCTKeyMan();
     if (!blsct_km) return 0;
-    const CTxDestination dest = blsct_km->GetDestination(txout);
+    const CTxDestination dest = watched_target ? blsct_km->GetOwnOrWatchedDestination(txout) : blsct_km->GetDestination(txout);
     if (!IsValidDestination(dest) || !targets.contains(dest)) return 0;
     return recovered_amount;
 }
 
 static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool by_label) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
+    // Destinations imported with importblsctdestination are not sub-addresses
+    // and go by their import label, not by the address book.
+    std::map<CTxDestination, std::string> watched;
+    if (const auto* blsct_km = wallet.GetBLSCTKeyMan()) watched = blsct_km->GetWatchedDestinationLabels();
+
     std::vector<CTxDestination> addresses;
     if (by_label) {
         // Get the set of addresses assigned to label
-        addresses = wallet.ListAddrBookAddresses(CWallet::AddrBookFilter{LabelFromValue(params[0])});
+        const std::string label{LabelFromValue(params[0])};
+        addresses = wallet.ListAddrBookAddresses(CWallet::AddrBookFilter{label});
+        std::erase_if(addresses, [&](const CTxDestination& address) { return watched.contains(address); });
+        for (const auto& [address, watched_label] : watched) {
+            if (watched_label == label) addresses.push_back(address);
+        }
         if (addresses.empty()) throw JSONRPCError(RPC_WALLET_ERROR, "Label not found in wallet");
     } else {
         // Get the address
@@ -54,16 +67,19 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
         addresses.emplace_back(dest);
     }
 
-    // Filter by own scripts/destinations only. Transparent addresses are
-    // matched by scriptPubKey as before; BLSCT addresses are matched by
-    // destination (via GetDestination()/HaveSubAddressStr()) since they have
-    // no meaningful literal scriptPubKey to compare against.
+    // Filter by own or watched scripts/destinations only. Transparent
+    // addresses are matched by scriptPubKey as before; BLSCT addresses have
+    // no meaningful literal scriptPubKey to compare against, so they are
+    // matched by destination: our sub-addresses and the watched ones.
     std::set<CScript> output_scripts;
     std::set<CTxDestination> blsct_destinations;
+    bool watched_target{false};
     for (const auto& address : addresses) {
         if (std::holds_alternative<blsct::DoublePublicKey>(address)) {
-            if (wallet.IsMine(address) != ISMINE_NO) {
+            const bool is_watched{watched.contains(address)};
+            if (is_watched || wallet.IsMine(address) != ISMINE_NO) {
                 blsct_destinations.insert(address);
+                watched_target |= is_watched;
             }
             continue;
         }
@@ -106,7 +122,7 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
             // Only NAV is reported: a token amount or an NFT is not NAV.
             if (!txout.tokenId.IsNull() || cover_returns[i]) continue;
             if (!blsct_destinations.empty() && txout.HasBLSCTKeys()) {
-                amount += GetBlsctReceivedIfMatch(wallet, txout, wtx.GetBLSCTRecoveryData(i).amount, blsct_destinations);
+                amount += GetBlsctReceivedIfMatch(wallet, txout, wtx.GetBLSCTRecoveryData(i).amount, blsct_destinations, watched_target);
             } else if (output_scripts.contains(txout.scriptPubKey)) {
                 amount += txout.nValue;
             }
@@ -133,7 +149,7 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
             }
 
             if (!wout.fBLSCTOutput) continue;
-            amount += GetBlsctReceivedIfMatch(wallet, *wout.out, wout.blsctRecoveryData.amount, blsct_destinations);
+            amount += GetBlsctReceivedIfMatch(wallet, *wout.out, wout.blsctRecoveryData.amount, blsct_destinations, watched_target);
         }
     }
 
@@ -749,6 +765,8 @@ RPCHelpMan listunspent()
     CoinFilterParams unlimited_filter{filter_coins};
     unlimited_filter.max_count = 0;
     unlimited_filter.min_sum_amount = MAX_MONEY;
+    // Watch-only coins are listed too, as AvailableCoinsListUnspent() does.
+    unlimited_filter.only_spendable = false;
     {
         CCoinControl cctl;
         cctl.m_avoid_address_reuse = false;
@@ -857,7 +875,9 @@ RPCHelpMan listunspent()
             }
         }
         entry.pushKV("spendable", out.spendable);
-        entry.pushKV("solvable", out.solvable);
+        // AvailableBlsctCoins() calls every coin solvable. A watch-only one is
+        // not, as the full-transaction listing says.
+        entry.pushKV("solvable", out.solvable && (!is_blsct || out.spendable));
         if (!is_blsct && out.solvable) {
             std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(scriptPubKey);
             if (provider) {

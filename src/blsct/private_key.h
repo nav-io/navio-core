@@ -21,7 +21,8 @@ private:
     CPrivKey k;
 
 public:
-    static constexpr size_t SIZE = 32;
+    //! Canonical scalar encoding.
+    static constexpr size_t SIZE = Scalar::SERIALIZATION_SIZE;
 
     PrivateKey() { k.resize(SIZE); }
     PrivateKey(Scalar k_);

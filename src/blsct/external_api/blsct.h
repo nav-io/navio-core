@@ -22,6 +22,10 @@
 #include <util/strencodings.h>
 
 /* constants */
+/* Curve-dependent sizes below are for BLS12-381 (blsct::CurveId 0, the only
+ * supported curve). They are pinned to blsct::CurveTraits by static_asserts
+ * in blsct.cpp. */
+#define BLSCT_CURVE_ID 0
 #define PUBLIC_KEY_SIZE 48
 #define DOUBLE_PUBLIC_KEY_SIZE PUBLIC_KEY_SIZE * 2
 #define SUB_ADDR_SIZE DOUBLE_PUBLIC_KEY_SIZE

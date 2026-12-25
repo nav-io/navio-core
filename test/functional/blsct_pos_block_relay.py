@@ -9,6 +9,12 @@ The block hash does not commit to the proof of stake, so a copy of a block
 with a changed proof has the same hash as the real block. Rejecting such a
 copy must not stop the node from accepting the real block later.
 
+The node also remembers the sender of a stored block until it checks the block,
+even if the same hash arrives again, from that peer or from another one. The
+last part of the test checks this on three more staked blocks: a failed check
+disconnects the first sender only, and a good block sent more than once
+disconnects nobody.
+
 navio-staker stakes three blocks, B1, B2 and B3, each on the last, on node 0
 while the other nodes are disconnected. Then:
 
@@ -26,6 +32,10 @@ while the other nodes are disconnected. Then:
   to connect and its stored copy is dropped. After a restart, the real B2 is
   downloaded from node 0 and B3 connects on top of it.
 - node 4 is the same with the set-membership proof altered and no restart.
+- node 5 mines a block of its own and then gets an altered B1, which is stored
+  without being connected. It connects to node 0, moves past B1 in what it
+  has in common with that peer, and fetches B2. When B1 then fails to connect,
+  it has to go back and fetch the real B1 from the same peer.
 """
 
 from test_framework.messages import CBlock, from_hex, msg_block, msg_generic
@@ -75,7 +85,7 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.add_wallet_options(parser, blsct=True)
 
     def set_test_params(self):
-        self.num_nodes = 5
+        self.num_nodes = 6
         self.chain = "blsctregtest"
         self.setup_clean_chain = True
 
@@ -97,6 +107,61 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
             assert_equal(victim.submitblock(b1_hex), None)
         self.assert_not_invalid(victim, b2_hash)
         assert_raises_rpc_error(-1, "Block not found on disk", victim.getblock, b2_hash)
+
+    def send_block(self, peer, block):
+        peer.send_message(msg_block(block))
+        peer.sync_with_ping()
+
+    def check_stored_block_sender(self, victim, c1_hex, c2_hex, c2_hash, c3_hex, c3_hash):
+        """The first sender of a stored block is disconnected if its check fails.
+
+        The block arrives before its parent. Submitting the parent over RPC
+        checks the stored block.
+        """
+        victim.submitheader(c1_hex[:160])
+
+        self.log.info("The same peer sends the hash again")
+        sender = victim.add_p2p_connection(P2PInterface())
+        bad = altered(c2_hex, "delta_prime")
+        self.send_block(sender, bad)
+        assert_equal(victim.getblock(c2_hash, 0), bad.serialize().hex())
+        self.send_block(sender, bad)
+        with victim.assert_debug_log([f"Discarding the stored copy of block {c2_hash}"]):
+            assert_equal(victim.submitblock(c1_hex), None)
+        sender.wait_for_disconnect()
+
+        self.log.info("Another peer sends the real block")
+        sender = victim.add_p2p_connection(P2PInterface())
+        other = victim.add_p2p_connection(P2PInterface())
+        bad = altered(c3_hex, "delta_prime")
+        self.send_block(sender, bad)
+        assert_equal(victim.getblock(c3_hash, 0), bad.serialize().hex())
+        self.send_block(other, from_hex(CBlock(), c3_hex))
+        assert sender.is_connected
+        with victim.assert_debug_log([f"Discarding the stored copy of block {c3_hash}"]):
+            assert_equal(victim.submitblock(c2_hex), None)
+        sender.wait_for_disconnect()
+        other.sync_with_ping()
+        assert other.is_connected
+        victim.disconnect_p2ps()
+
+    def check_good_block_duplicates(self, victim, c1_hex, c2_hex, c2_hash):
+        """Sending a good block again disconnects nobody."""
+        victim.submitheader(c1_hex[:160])
+        peers = [victim.add_p2p_connection(P2PInterface()) for _ in range(2)]
+        block = from_hex(CBlock(), c2_hex)
+        self.send_block(peers[0], block)
+        assert_equal(victim.getblock(c2_hash, 0), c2_hex)
+        for peer in peers:
+            self.send_block(peer, block)
+        assert_equal(victim.submitblock(c1_hex), None)
+        assert_equal(victim.getbestblockhash(), c2_hash)
+        for peer in peers:
+            self.send_block(peer, block)
+        for peer in peers:
+            peer.sync_with_ping()
+            assert peer.is_connected
+        victim.disconnect_p2ps()
 
     def assert_not_invalid(self, node, block_hash):
         for tip in node.getchaintips():
@@ -188,10 +253,39 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         self.connect_nodes(4, 0)
         self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
 
+        self.log.info("A peer already past a discarded block is asked for it again")
+        victim = self.nodes[5]
+        # A block with the same work as B1, seen first, keeps B1 from
+        # connecting until node 0 is asked for B2.
+        own_hash = self.generatetoblsctaddress(victim, 1, dest, sync_fun=self.no_op)[0]
+        victim.submitheader(b1_hex[:160])
+        assert_equal(victim.getblockheader(b1_hash)["chainwork"], victim.getblockheader(own_hash)["chainwork"])
+        assert_equal(victim.submitblock(altered(b1_hex, "omega").serialize().hex()), "inconclusive")
+        assert_equal(victim.getbestblockhash(), own_hash)
+        with victim.assert_debug_log([f"Discarding the stored copy of block {b1_hash}"]):
+            self.connect_nodes(5, 0)
+            self.wait_until(lambda: victim.getbestblockhash() == b3_hash)
+
         self.log.info("All nodes agree on the chain")
         for i in range(1, self.num_nodes - 1):
             self.connect_nodes(i, i + 1)
         self.sync_blocks()
+
+        self.log.info("The sender of a stored block is remembered until the block is checked")
+        self.disconnect_nodes(1, 2)
+        self.disconnect_nodes(2, 3)
+        # Read the blocks by height: stake_one_block returns the tip, and the
+        # staker can stake more than one block before it stops.
+        height = node.getblockcount()
+        while node.getblockcount() < height + 3:
+            stake_one_block(self, node, "w", dest)
+        (c1_hash, c1_hex), (c2_hash, c2_hex), (c3_hash, c3_hex) = [
+            (block_hash, node.getblock(block_hash, 0))
+            for block_hash in (node.getblockhash(height + i) for i in (1, 2, 3))]
+        self.check_stored_block_sender(self.nodes[1], c1_hex, c2_hex, c2_hash, c3_hex, c3_hash)
+
+        self.log.info("A good block sent more than once disconnects nobody")
+        self.check_good_block_duplicates(self.nodes[2], c1_hex, c2_hex, c2_hash)
 
 
 if __name__ == "__main__":

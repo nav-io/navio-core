@@ -10,10 +10,12 @@ ids that has to be rebuilt whenever transactions re-enter the mempool.
 
 - mempool.dat: parents and a child spending unconfirmed change come back with
   the same links, fees and priority.
-- Reorg: a block holds one aggregate of its transactions, so disconnecting it
-  returns that aggregate, not the transactions it was built from, and a child
-  that stayed in the mempool must become the aggregate's child. Reconnecting
-  the block takes the aggregate out again and keeps the child.
+- Reorg: a block holds one aggregate of its transactions, and disconnecting it
+  returns the transactions it was built from, so a child that stayed in the
+  mempool depends on them again. After a restart the node no longer knows them
+  and returns the aggregate, which the child then depends on. Reconnecting the
+  block takes either out again and keeps the child. See mempool_blsct_reorg.py
+  for the other reorgs.
 - Conflicting spend: every BLSCT transaction is replaceable, and its fee is an
   explicit output. A second spend of one coin that pays no more is refused; one
   that pays enough more evicts the first together with its descendants.
@@ -70,16 +72,20 @@ class MempoolBlsctPersistReorgTest(BitcoinTestFramework):
             entry["hex"] = node.getrawtransaction(txid)
         return entries
 
-    def restart_and_compare(self):
+    def restart_and_compare(self, *, ignore=()):
         node = self.nodes[0]
-        before = self.snapshot()
+
+        def snapshot():
+            return {txid: {k: v for k, v in entry.items() if k not in ignore} for txid, entry in self.snapshot().items()}
+
+        before = snapshot()
         # Neither wallet is loaded on startup: a wallet resubmits its own
         # transactions on load, which would hide what mempool.dat restored.
         expected = f"Imported mempool transactions from disk: {len(before)} succeeded, 0 failed"
         with node.assert_debug_log(expected_msgs=[expected], timeout=60):
             self.restart_node(0)
             self.wait_until(lambda: node.getmempoolinfo()["loaded"])
-        assert_equal(self.snapshot(), before)
+        assert_equal(snapshot(), before)
 
     def run_test(self):
         node = self.nodes[0]
@@ -115,7 +121,7 @@ class MempoolBlsctPersistReorgTest(BitcoinTestFramework):
         # Keeps the child out of the next block, so only the parents merge.
         node.prioritisetransaction(txid=child, fee_delta=-COIN)
 
-        self.log.info("Disconnecting a block returns its aggregate, which the child now depends on")
+        self.log.info("Disconnecting a block returns its transactions, which the child depends on")
         block_hash = self.mine()[0]
         block_txids = node.getblock(block_hash)["tx"]
         assert_equal(len(block_txids), 2)
@@ -124,31 +130,56 @@ class MempoolBlsctPersistReorgTest(BitcoinTestFramework):
         assert_equal(node.getrawmempool(), [child])
 
         node.invalidateblock(block_hash)
-        assert_equal(sorted(node.getrawmempool()), sorted([aggregate, child]))
-        for txid in parents:
-            assert_raises_rpc_error(-5, "Transaction not in mempool", node.getmempoolentry, txid)
-        entry = node.getmempoolentry(child)
-        assert_equal(entry["depends"], [aggregate])
-        assert_equal(entry["ancestorcount"], 2)
-        entry = node.getmempoolentry(aggregate)
-        assert_equal(entry["spentby"], [child])
-        assert_equal(entry["descendantcount"], 2)
+        self.check_disconnected(child, parents)
 
-        self.log.info("The resurrected aggregate and its child survive a restart")
+        self.log.info("They and the child survive a restart")
         # A negative delta would have the reload refuse the child.
         node.prioritisetransaction(txid=child, fee_delta=COIN)
         self.restart_and_compare()
 
-        self.log.info("Reconnecting the block removes the aggregate and keeps the child")
+        self.log.info("Reconnecting the block removes them and keeps the child")
         node.prioritisetransaction(txid=child, fee_delta=-COIN)
         node.reconsiderblock(block_hash)
         assert_equal(node.getbestblockhash(), block_hash)
         assert_equal(node.getrawmempool(), [child])
         assert_equal(node.getmempoolentry(child)["depends"], [])
 
+        self.log.info("After a restart the block's aggregate is returned instead")
+        node.prioritisetransaction(txid=child, fee_delta=COIN)
+        self.restart_node(0)
+        self.wait_until(lambda: node.getmempoolinfo()["loaded"])
+        node.prioritisetransaction(txid=child, fee_delta=-COIN)
+        node.invalidateblock(block_hash)
+        self.check_disconnected(child, [aggregate])
+        for txid in parents:
+            assert_raises_rpc_error(-5, "Transaction not in mempool", node.getmempoolentry, txid)
+
+        self.log.info("The returned aggregate and the child survive a restart")
+        node.prioritisetransaction(txid=child, fee_delta=COIN)
+        # The child entered at the height the disconnected block gave the chain,
+        # and re-enters at the tip.
+        self.restart_and_compare(ignore=("height",))
+        node.prioritisetransaction(txid=child, fee_delta=-COIN)
+        node.reconsiderblock(block_hash)
+        assert_equal(node.getrawmempool(), [child])
+
         node.prioritisetransaction(txid=child, fee_delta=COIN)
         self.mine()
         assert_equal(node.getrawmempool(), [])
+
+    def check_disconnected(self, child, parents):
+        """The mempool is child and, under it, parents."""
+        node = self.nodes[0]
+        assert_equal(sorted(node.getrawmempool()), sorted(parents + [child]))
+        entry = node.getmempoolentry(child)
+        # The child spends the change of one of the sends.
+        assert entry["depends"]
+        assert set(entry["depends"]) <= set(parents)
+        assert_equal(entry["ancestorcount"], 1 + len(entry["depends"]))
+        for txid in parents:
+            expected = [child] if txid in entry["depends"] else []
+            assert_equal(node.getmempoolentry(txid)["spentby"], expected)
+            assert_equal(node.getmempoolentry(txid)["descendantcount"], 1 + len(expected))
 
     def spend(self, wallet, outid, amount, fee=None):
         """Sign a spend of outid paying fee navoshis, or the minimum fee."""

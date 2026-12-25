@@ -5,6 +5,7 @@
 #ifndef NAVIO_BLSCT_WALLET_HDCHAIN_H
 #define NAVIO_BLSCT_WALLET_HDCHAIN_H
 
+#include <blsct/curve.h>
 #include <wallet/db.h>
 #include <wallet/walletutil.h>
 
@@ -19,20 +20,49 @@ public:
     CKeyID token_id; //!< token hash160
     std::map<int64_t, uint64_t> nSubAddressCounter;
 
-    static const int VERSION_HD_BASE = 1;
-    static const int CURRENT_VERSION = VERSION_HD_BASE;
+    static constexpr int VERSION_HD_BASE = 1;
+    //! Reserved: from this version on a one-byte blsct::CurveId follows
+    //! nVersion and says which curve every key of the chain lives on.
+    //! Chains on the default curve keep writing VERSION_HD_BASE, so every
+    //! existing record (and every record this build writes) stays
+    //! byte-identical; a record without the tag is BLS12-381.
+    static constexpr int VERSION_HD_CURVE_TAG = 2;
+    static constexpr int CURRENT_VERSION = VERSION_HD_BASE;
     int nVersion;
+    //! Curve of the chain's keys. Only serialized when nVersion >= VERSION_HD_CURVE_TAG.
+    blsct::CurveId curve{blsct::DEFAULT_CURVE};
 
     HDChain() { SetNull(); }
 
-    SERIALIZE_METHODS(HDChain, obj)
+    template <typename Stream>
+    void Serialize(Stream& s) const
     {
-        READWRITE(obj.nVersion, obj.seed_id, obj.spend_id, obj.view_id, obj.token_id, obj.nSubAddressCounter);
+        s << nVersion;
+        if (nVersion >= VERSION_HD_CURVE_TAG) s << static_cast<uint8_t>(curve);
+        s << seed_id << spend_id << view_id << token_id << nSubAddressCounter;
+    }
+
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        s >> nVersion;
+        curve = blsct::DEFAULT_CURVE;
+        if (nVersion >= VERSION_HD_CURVE_TAG) {
+            uint8_t tag;
+            s >> tag;
+            const auto id = blsct::CurveIdFromByte(tag);
+            if (!id) {
+                throw std::ios_base::failure(std::string{blsct::REJECT_BAD_CURVE_VERSION} + ": unknown BLSCT HD chain curve tag");
+            }
+            curve = *id;
+        }
+        s >> seed_id >> spend_id >> view_id >> token_id >> nSubAddressCounter;
     }
 
     void SetNull()
     {
         nVersion = HDChain::CURRENT_VERSION;
+        curve = blsct::DEFAULT_CURVE;
         seed_id.SetNull();
         spend_id.SetNull();
         view_id.SetNull();
@@ -42,7 +72,7 @@ public:
 
     bool operator==(const HDChain& chain) const
     {
-        return seed_id == chain.seed_id && spend_id == chain.spend_id && view_id == chain.view_id && token_id == chain.token_id && nSubAddressCounter == chain.nSubAddressCounter;
+        return curve == chain.curve && seed_id == chain.seed_id && spend_id == chain.spend_id && view_id == chain.view_id && token_id == chain.token_id && nSubAddressCounter == chain.nSubAddressCounter;
     }
 };
 } // namespace blsct

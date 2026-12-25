@@ -39,7 +39,23 @@ bool AllInputsMine(const CWallet& wallet, const CTransaction& tx, const isminefi
     return true;
 }
 
-CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const isminefilter& filter, const TokenId& token_id)
+//! The recovery data AddToWallet() stored for output `i` of `wtx`, if any.
+static const range_proof::RecoveredData<Blst>* StoredRecovery(const CWalletTx* wtx, uint32_t i)
+{
+    if (wtx == nullptr) return nullptr;
+    const auto it = wtx->blsctRecoveryData.find(i);
+    return it == wtx->blsctRecoveryData.end() ? nullptr : &it->second;
+}
+
+//! OutputGetCredit(), reading the amount of a BLSCT output from `stored`
+//! when the wallet already recovered it. Amount recovery decrypts the range
+//! proof (several scalar multiplications), and the balance caches of a
+//! CWalletTx are dropped on every block and spend, so recovering again on
+//! each recomputation made the balance RPCs of a large wallet take seconds.
+//! Without stored data (e.g. a watch-only nonce registered after the tx was
+//! added) it recovers as before.
+static CAmount OutputGetCreditImpl(const CWallet& wallet, const CTxOut& txout, const isminefilter& filter, const TokenId& token_id,
+                                   const range_proof::RecoveredData<Blst>* stored)
 {
     if (txout.tokenId != token_id) return 0;
     if (!txout.HasBLSCTRangeProof() && !MoneyRange(txout.nValue))
@@ -47,6 +63,9 @@ CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const ismine
     LOCK(wallet.cs_wallet);
     if (txout.HasBLSCTRangeProof()) {
         if (wallet.IsMine(txout) & filter) {
+            // AddToWallet() keeps only completed recoveries (non-zero gamma),
+            // the same ones the recovery below would accept.
+            if (stored != nullptr && !stored->gamma.IsZero()) return stored->amount;
             CAmount ret = 0;
             auto blsct_man = wallet.GetBLSCTKeyMan();
             if (blsct_man) {
@@ -76,6 +95,11 @@ CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const ismine
         }
     } else
         return ((wallet.IsMine(txout) & filter) ? txout.nValue : 0);
+}
+
+CAmount OutputGetCredit(const CWallet& wallet, const CTxOut& txout, const isminefilter& filter, const TokenId& token_id)
+{
+    return OutputGetCreditImpl(wallet, txout, filter, token_id, /*stored=*/nullptr);
 }
 
 CAmount OutputGetCredit(const CWallet& wallet, const CWalletOutput& wout, const isminefilter& filter, const TokenId& token_id, bool fIgnoreImmature)
@@ -110,7 +134,10 @@ static std::set<uint256> OutputsSpentInTx(const CTransaction& tx)
     return spent_in_tx;
 }
 
-CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminefilter& filter, const TokenId& token_id)
+//! TxGetCredit(), using the recovery data `wtx` (when given) stored for
+//! the outputs of `tx`.
+static CAmount TxGetCreditImpl(const CWallet& wallet, const CTransaction& tx, const isminefilter& filter, const TokenId& token_id,
+                               const CWalletTx* wtx)
 {
     // Counting intermediates inflates the credit past MoneyRange and throws,
     // crashing the node on block processing.
@@ -122,11 +149,16 @@ CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminef
         const CTxOut& txout = tx.vout[i];
         if (txout.tokenId != token_id) continue;
         if (spent_in_tx.contains(tx.GetOutputId(i).ToUint256())) continue;
-        nCredit += OutputGetCredit(wallet, txout, filter, token_id);
+        nCredit += OutputGetCreditImpl(wallet, txout, filter, token_id, StoredRecovery(wtx, i));
         if (!MoneyRange(nCredit))
             throw std::runtime_error(std::string(__func__) + ": value out of range");
     }
     return nCredit;
+}
+
+CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminefilter& filter, const TokenId& token_id)
+{
+    return TxGetCreditImpl(wallet, tx, filter, token_id, /*wtx=*/nullptr);
 }
 
 bool ScriptIsChange(const CWallet& wallet, const CScript& script)
@@ -192,11 +224,11 @@ CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx, const TokenId
 static CAmount GetCachableAmount(const CWallet& wallet, const CWalletTx& wtx, CWalletTx::AmountType type, const isminefilter& filter, const TokenId& token_id)
 {
     if (!token_id.IsNull()) {
-        return type == CWalletTx::DEBIT ? wallet.GetDebit(*wtx.tx, filter, token_id) : TxGetCredit(wallet, *wtx.tx, filter, token_id);
+        return type == CWalletTx::DEBIT ? wallet.GetDebit(*wtx.tx, filter, token_id) : TxGetCreditImpl(wallet, *wtx.tx, filter, token_id, &wtx);
     }
     auto& amount = wtx.m_amounts[type];
     if (!amount.m_cached[filter]) {
-        amount.Set(filter, type == CWalletTx::DEBIT ? wallet.GetDebit(*wtx.tx, filter) : TxGetCredit(wallet, *wtx.tx, filter));
+        amount.Set(filter, type == CWalletTx::DEBIT ? wallet.GetDebit(*wtx.tx, filter) : TxGetCreditImpl(wallet, *wtx.tx, filter, TokenId(), &wtx));
         wtx.m_is_cache_empty = false;
     }
     return amount.m_value[filter];
@@ -274,13 +306,14 @@ CAmount OutputGetImmatureCredit(const CWallet& wallet, const CWalletOutput& wout
 }
 
 //! The credit `txout` adds to CachedTxGetAvailableCredit().
-static CAmount OutputGetAvailableCredit(const CWallet& wallet, const CTxOut& txout, const Outid& out_id, const isminefilter& filter, const TokenId& token_id) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+static CAmount OutputGetAvailableCredit(const CWallet& wallet, const CTxOut& txout, const Outid& out_id, const isminefilter& filter, const TokenId& token_id,
+                                        const range_proof::RecoveredData<Blst>* stored) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     if (txout.tokenId != token_id) return 0;
     if (wallet.IsSpent(COutPoint(out_id))) return 0;
     const bool allow_used_addresses = (filter & ISMINE_USED) || !wallet.IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
     if (!allow_used_addresses && wallet.IsSpentKey(txout.scriptPubKey)) return 0;
-    return OutputGetCredit(wallet, txout, filter, token_id);
+    return OutputGetCreditImpl(wallet, txout, filter, token_id, stored);
 }
 
 CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, const isminefilter& filter, const TokenId& token_id)
@@ -303,7 +336,7 @@ CAmount CachedTxGetAvailableCredit(const CWallet& wallet, const CWalletTx& wtx, 
 
     CAmount nCredit = 0;
     for (unsigned int i = 0; i < wtx.tx->vout.size(); i++) {
-        nCredit += OutputGetAvailableCredit(wallet, wtx.tx->vout[i], wtx.tx->GetOutputId(i), filter, token_id);
+        nCredit += OutputGetAvailableCredit(wallet, wtx.tx->vout[i], wtx.tx->GetOutputId(i), filter, token_id, StoredRecovery(&wtx, i));
         if (!MoneyRange(nCredit))
             throw std::runtime_error(std::string(__func__) + " : value out of range");
     }
@@ -324,7 +357,7 @@ static CAmount TxGetUncoveredAvailableCredit(const CWallet& wallet, const CWalle
     for (unsigned int i = 0; i < wtx.tx->vout.size(); i++) {
         const Outid& out_id = wtx.tx->GetOutputId(i);
         if (TxTrustCoversOutput(wallet, wtx, out_id.ToUint256())) continue;
-        credit += OutputGetAvailableCredit(wallet, wtx.tx->vout[i], out_id, filter, token_id);
+        credit += OutputGetAvailableCredit(wallet, wtx.tx->vout[i], out_id, filter, token_id, StoredRecovery(&wtx, i));
         if (!MoneyRange(credit)) throw std::runtime_error(std::string(__func__) + " : value out of range");
     }
     return credit;
