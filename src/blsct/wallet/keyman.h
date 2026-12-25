@@ -368,6 +368,8 @@ public:
     std::optional<size_t> WarmDerivationCache(const std::vector<OutputKeys>& outputs, size_t threads,
                                               const Common::ThreadSpawner& spawn = Common::SpawnThread) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     CTxDestination GetDestination(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! GetDestination(), or else the watched destination `txout` pays.
+    CTxDestination GetOwnOrWatchedDestination(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     blsct::PrivateKey GetMasterSeedKey() const;
 
     //! The 32-byte seed material recoverable output blinding keys are derived
@@ -516,6 +518,8 @@ public:
     //! could not be erased from the database.
     bool RemoveWatchedDestination(const DoublePublicKey& destination);
     std::map<DoublePublicKey, WatchedDestination> GetWatchedDestinations() const;
+    //! Each watched destination with its label, keyed as the wallet RPCs hold addresses.
+    std::map<CTxDestination, std::string> GetWatchedDestinationLabels() const;
     //! The label of a watched destination, or nullopt if it is not watched.
     std::optional<std::string> GetWatchedDestinationLabel(const DoublePublicKey& destination) const;
     //! See m_watched_destination_scans.
