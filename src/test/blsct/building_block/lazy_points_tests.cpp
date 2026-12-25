@@ -85,6 +85,25 @@ struct Tester {
             BOOST_CHECK(ps.Sum() == ps.SumVartime());
         }
     }
+
+    // Sum() and SumVartime() give equal results, so only the call counters
+    // show which MSM each one runs.
+    static void TestSumUsesConstTimeMSM() {
+        LazyPoints<T> ps;
+        for (size_t i = 0; i < 40; ++i) ps.Add(Point::Rand(), Scalar::Rand());
+
+        auto before = BlstUtil::GetMSMCallCounts();
+        (void)ps.Sum();
+        auto after = BlstUtil::GetMSMCallCounts();
+        BOOST_CHECK_EQUAL(after.const_time - before.const_time, 1U);
+        BOOST_CHECK_EQUAL(after.vartime - before.vartime, 0U);
+
+        before = after;
+        (void)ps.SumVartime();
+        after = BlstUtil::GetMSMCallCounts();
+        BOOST_CHECK_EQUAL(after.const_time - before.const_time, 0U);
+        BOOST_CHECK_EQUAL(after.vartime - before.vartime, 1U);
+    }
 };
 
 BOOST_FIXTURE_TEST_SUITE(lazy_points_tests, BasicTestingSetup)
@@ -112,6 +131,11 @@ BOOST_AUTO_TEST_CASE(test_lazy_points_add_lazy_points_to_lazy_point)
 BOOST_AUTO_TEST_CASE(test_lazy_points_sum_vartime_matches_sum)
 {
     Tester<Blst>::TestSumVartimeMatchesSum();
+}
+
+BOOST_AUTO_TEST_CASE(test_lazy_points_sum_uses_const_time_msm)
+{
+    Tester<Blst>::TestSumUsesConstTimeMSM();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

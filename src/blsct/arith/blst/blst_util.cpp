@@ -14,6 +14,8 @@
 namespace {
 
 std::atomic<size_t> g_blst_default_threads{1};
+std::atomic<uint64_t> g_msm_vartime_calls{0};
+std::atomic<uint64_t> g_msm_const_time_calls{0};
 
 // Same heuristic as blst's internal pippenger_window_size() (multi_scalar.c).
 size_t PippengerWindowSize(size_t npoints)
@@ -164,9 +166,18 @@ size_t BlstUtil::DefaultThreads()
     return g_blst_default_threads.load();
 }
 
+BlstUtil::MSMCallCounts BlstUtil::GetMSMCallCounts()
+{
+    MSMCallCounts c;
+    c.vartime = g_msm_vartime_calls.load(std::memory_order_relaxed);
+    c.const_time = g_msm_const_time_calls.load(std::memory_order_relaxed);
+    return c;
+}
+
 BlstG1Point BlstUtil::MSM(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads,
                           const blsct::Common::ThreadSpawner& spawn)
 {
+    g_msm_vartime_calls.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) return BlstG1Point();
     if (threads == 0) threads = DefaultThreads();
     if (threads == 0) {
@@ -242,6 +253,7 @@ BlstG1Point BlstUtil::MSM(const BlstG1Point* pts, const BlstScalar* scalars, siz
 BlstG1Point BlstUtil::MSMConstTime(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads,
                                    const blsct::Common::ThreadSpawner& spawn)
 {
+    g_msm_const_time_calls.fetch_add(1, std::memory_order_relaxed);
     if (n == 0) return BlstG1Point();
     if (threads == 0) threads = DefaultThreads();
     if (threads == 0) {

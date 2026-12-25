@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 // LazyPoint is forward-declared instead of included: lazy_point.cpp
@@ -52,6 +53,15 @@ struct BlstUtil {
     // evaluated concurrently and summed. The result equals MSM() exactly.
     static BlstG1Point MSMConstTime(const BlstG1Point* pts, const BlstScalar* scalars, size_t n, size_t threads = 0,
                                     const blsct::Common::ThreadSpawner& spawn = blsct::Common::SpawnThread);
+
+    // How many times MSM() and MSMConstTime() have been called in this
+    // process. Both return the same value, so this is the only way for tests
+    // to check which one a caller (e.g. LazyPoints::Sum) actually takes.
+    struct MSMCallCounts {
+        uint64_t vartime{0};
+        uint64_t const_time{0};
+    };
+    static MSMCallCounts GetMSMCallCounts();
 
     // Process-wide thread count used by MultiplyLazyPoints(Vartime) when `threads`
     // is 0: 1 == single-threaded (the default), 0 == hardware_concurrency().
