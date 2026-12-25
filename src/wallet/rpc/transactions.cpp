@@ -117,10 +117,13 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             continue;
         }
 
+        // A served cover candidate coming back is the coin we already
+        // received, not a new receipt.
+        const std::vector<bool> cover_returns{CoverReturnOutputs(wallet, wtx)};
         for (size_t i = 0; i < wtx.tx->vout.size(); i++) {
             const CTxOut& txout = wtx.tx->vout[i];
             // Only NAV is reported: a token amount or an NFT is not NAV.
-            if (!txout.tokenId.IsNull()) continue;
+            if (!txout.tokenId.IsNull() || cover_returns[i]) continue;
             CTxDestination address;
             if (txout.HasBLSCTKeys()) {
                 address = blsct_km->GetDestination(txout);
@@ -167,7 +170,7 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
     // change returns to us are covered by the wtx path).
     if (wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
         for (const auto& [outpoint, wout] : wallet.mapOutputs) {
-            if (!wout.out->tokenId.IsNull()) continue;
+            if (!wout.out->tokenId.IsNull() || wout.fCoverReturn) continue;
             if (wallet.GetWalletTxFromOutpoint(outpoint) != nullptr) continue;
 
             const int nDepth = wallet.GetOutputDepthInMainChain(wout);

@@ -14,6 +14,8 @@ pays the producer's same address, and is mined. Afterwards:
   receive for the cover, which a receive address does not make change by
   account. The payment shares the cover's address and transaction, so it
   must not be taken for the cover coming back;
+- getreceivedby* and listreceivedby* count the coin once, not again for the
+  cover coming back;
 - a later outside payment of the same amount to the same address, carrying
   the cover memo, is still listed as received.
 
@@ -123,6 +125,7 @@ class P2PMsgCandidateOwnAddressTest(BitcoinTestFramework):
         received = [e for e in entries if e["category"] == "receive"]
         assert_equal(sorted(Decimal(str(e["amount"])) for e in received), [Decimal("1"), Decimal("10")])
         assert_equal({e["label"] for e in received}, {"savings"})
+        self.check_received(producer, savings, Decimal("11"))
 
         self.log.info("An outside payment with the cover memo is still listed as received")
         # The payer knows the amount and address of the coin it paid before,
@@ -136,6 +139,17 @@ class P2PMsgCandidateOwnAddressTest(BitcoinTestFramework):
         received = [e for e in entries if e["category"] == "receive"]
         assert_equal(sorted(Decimal(str(e["amount"])) for e in received), [Decimal("1"), Decimal("10"), Decimal("10")])
         assert_equal([e.get("memo") for e in received if e.get("memo") == "candidate"], ["candidate"])
+        self.check_received(producer, savings, Decimal("21"))
+
+    def check_received(self, producer, savings, amount):
+        # The cover coming back is the coin received before, not a new
+        # receipt, so getreceivedby* and listreceivedby* count it once.
+        assert_equal(producer.getreceivedbyaddress(savings), amount)
+        assert_equal(producer.getreceivedbylabel("savings"), amount)
+        rows = {row["address"]: row for row in producer.listreceivedbyaddress()}
+        assert_equal(rows[savings]["amount"], amount)
+        labels = {row["label"]: row for row in producer.listreceivedbylabel()}
+        assert_equal(labels["savings"]["amount"], amount)
 
 
 if __name__ == "__main__":
