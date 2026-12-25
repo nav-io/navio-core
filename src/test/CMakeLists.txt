@@ -57,6 +57,7 @@ add_executable(test_navio
   blsct/external_api/external_api_tests.cpp
   blsct/keys_tests.cpp
   blsct/pos/pops_hardening_tests.cpp
+  blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
   blsct/pos/pos_spacing_tests.cpp

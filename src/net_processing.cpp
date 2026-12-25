@@ -2288,6 +2288,19 @@ void PeerManagerImpl::BlockChecked(const CBlock& block, const BlockValidationSta
         State(it->second.first)) {
             MaybePunishNodeForBlock(/*nodeid=*/ it->second.first, state, /*via_compact_block=*/ !it->second.second);
     }
+    // Check that:
+    // 1. The block is valid
+    // 2. We're not in initial block download
+    // 3. This is currently the best block we're aware of. We haven't updated
+    //    the tip yet so we have no way to check this directly here. Instead we
+    //    just check that there are currently no other blocks in flight.
+    else if (state.IsValid() &&
+             !m_chainman.IsInitialBlockDownload() &&
+             mapBlocksInFlight.count(hash) == mapBlocksInFlight.size()) {
+        if (it != mapBlockSource.end()) {
+            MaybeSetPeerAsAnnouncingHeaderAndIDs(it->second.first);
+        }
+    }
     // A copy of a block whose posProof failed was not stored, or was dropped
     // (ChainstateManager::DiscardBlockData). FindNextBlocksToDownload only
     // walks forward from each peer's pindexLastCommonBlock, so move any that
@@ -2302,19 +2315,6 @@ void PeerManagerImpl::BlockChecked(const CBlock& block, const BlockValidationSta
                     node_state.pindexLastCommonBlock = pindex->pprev;
                 }
             }
-        }
-    }
-    // Check that:
-    // 1. The block is valid
-    // 2. We're not in initial block download
-    // 3. This is currently the best block we're aware of. We haven't updated
-    //    the tip yet so we have no way to check this directly here. Instead we
-    //    just check that there are currently no other blocks in flight.
-    else if (state.IsValid() &&
-             !m_chainman.IsInitialBlockDownload() &&
-             mapBlocksInFlight.count(hash) == mapBlocksInFlight.size()) {
-        if (it != mapBlockSource.end()) {
-            MaybeSetPeerAsAnnouncingHeaderAndIDs(it->second.first);
         }
     }
     if (it != mapBlockSource.end())
