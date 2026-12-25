@@ -1119,6 +1119,10 @@ confidential transaction through `sendtoblsctaddress`.
   `txids` or `outputs`. An address or label that received only tokens or NFTs
   no longer gets a row from `listreceivedbyaddress` or `listreceivedbylabel`
   unless `include_empty` is set (#837).
+- The same RPCs no longer count a served cover candidate twice. When a coin
+  served as cover is spent and paid back to its own address, the return is the
+  coin already received, not a new receipt, so it no longer adds to amounts,
+  `txids` or `outputs`, nor lowers `confirmations` to its own (#864).
 - `gettransaction` accepts the `txid` of such an entry as well as its `outid`.
   Looked up by `txid`, it reports what that transaction paid to this wallet:
   - It leaves out outputs the listings do not show as received, such as the

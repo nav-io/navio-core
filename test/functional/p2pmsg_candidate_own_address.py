@@ -14,8 +14,13 @@ pays the producer's same address, and is mined. Afterwards:
   receive for the cover, which a receive address does not make change by
   account. The payment shares the cover's address and transaction, so it
   must not be taken for the cover coming back;
+- getreceivedby* and listreceivedby* count the coin once, not again for the
+  cover coming back;
 - a later outside payment of the same amount to the same address, carrying
-  the cover memo, is still listed as received.
+  the cover memo, is still listed as received;
+- a payment carrying the cover memo that a later send spends before either is
+  mined, so the miner merges both into one block transaction that creates and
+  spends it, is still counted as received, not taken for the coin it is.
 
 Run for an output-storage producer and for a full-transaction one.
 """
@@ -123,6 +128,7 @@ class P2PMsgCandidateOwnAddressTest(BitcoinTestFramework):
         received = [e for e in entries if e["category"] == "receive"]
         assert_equal(sorted(Decimal(str(e["amount"])) for e in received), [Decimal("1"), Decimal("10")])
         assert_equal({e["label"] for e in received}, {"savings"})
+        self.check_received(producer, savings, Decimal("11"), 2)
 
         self.log.info("An outside payment with the cover memo is still listed as received")
         # The payer knows the amount and address of the coin it paid before,
@@ -136,6 +142,49 @@ class P2PMsgCandidateOwnAddressTest(BitcoinTestFramework):
         received = [e for e in entries if e["category"] == "receive"]
         assert_equal(sorted(Decimal(str(e["amount"])) for e in received), [Decimal("1"), Decimal("10"), Decimal("10")])
         assert_equal([e.get("memo") for e in received if e.get("memo") == "candidate"], ["candidate"])
+        self.check_received(producer, savings, Decimal("21"), 3)
+
+        self.check_memo_output_spent_in_block_tx(storage)
+
+    def check_memo_output_spent_in_block_tx(self, storage):
+        n1 = self.nodes[1]
+        suffix = "storage" if storage else "full"
+        self.log.info("A memo payment created and spent in the same block tx is still received")
+        n1.createwallet(wallet_name=f"chain_{suffix}", blsct=True, storage_output=storage)
+        wallet = n1.get_wallet_rpc(f"chain_{suffix}")
+        addr = self.addr(wallet, "chain")
+        self.funder.sendtoblsctaddress(addr, 10)
+        self.wait_until(lambda: len(n1.getrawmempool()) == 1, timeout=60)
+        self.mine(n1, self.funder_addr, 1)
+        self.wait_until(lambda: Decimal(str(wallet.getblsctbalance())) == Decimal("10"), timeout=60)
+        # Pay the address again with the cover memo, then spend that payment,
+        # still unconfirmed, together with the change: the miner merges the
+        # two sends into one block tx holding the payment as an intermediate.
+        # It must not be matched against itself as a returned cover coin.
+        wallet.sendtoblsctaddress(addr, 5, "candidate")
+        self.wait_until(lambda: len(n1.getrawmempool()) == 1, timeout=60)
+        memo_outids = {vout["hash"] for vout in n1.getrawtransaction(n1.getrawmempool()[0], True)["vout"]}
+        wallet.sendtoblsctaddress(self.funder_addr, Decimal("9.9"))
+        self.wait_until(lambda: len(n1.getrawmempool()) == 2, timeout=60)
+        self.mine(n1, self.funder_addr, 1)
+        assert_equal(n1.getrawmempool(), [])
+        block = n1.getblock(n1.getbestblockhash(), 2)
+        merged = [tx for tx in block["tx"] if memo_outids & {vin.get("outid") for vin in tx["vin"]}]
+        assert_equal(len(merged), 1)
+        assert memo_outids & {vout["hash"] for vout in merged[0]["vout"]}, "the memo payment is not an intermediate of the block tx"
+        self.check_received(wallet, addr, Decimal("15"), 2, label="chain")
+
+    def check_received(self, producer, savings, amount, num_outputs, label="savings"):
+        # The cover coming back is the coin received before, not a new
+        # receipt, so getreceivedby* and listreceivedby* count it once.
+        assert_equal(producer.getreceivedbyaddress(savings), amount)
+        assert_equal(producer.getreceivedbylabel(label), amount)
+        rows = {row["address"]: row for row in producer.listreceivedbyaddress()}
+        assert_equal(rows[savings]["amount"], amount)
+        assert_equal(len(rows[savings]["outputs"]), num_outputs)
+        assert_equal(len(rows[savings]["txids"]), num_outputs)
+        labels = {row["label"]: row for row in producer.listreceivedbylabel()}
+        assert_equal(labels[label]["amount"], amount)
 
 
 if __name__ == "__main__":

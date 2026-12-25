@@ -113,10 +113,14 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
             continue;
         }
 
+        // A served cover candidate coming back is the coin we already
+        // received, not a new receipt. Only a BLSCT output can be one, so a
+        // transparent-only query skips the lookup.
+        const std::vector<bool> cover_returns{blsct_destinations.empty() ? std::vector<bool>(wtx.tx->vout.size(), false) : CoverReturnOutputs(wallet, wtx)};
         for (unsigned int i = 0; i < wtx.tx->vout.size(); ++i) {
             const CTxOut& txout = wtx.tx->vout[i];
             // Only NAV is reported: a token amount or an NFT is not NAV.
-            if (!txout.tokenId.IsNull()) continue;
+            if (!txout.tokenId.IsNull() || cover_returns[i]) continue;
             if (!blsct_destinations.empty() && txout.HasBLSCTKeys()) {
                 amount += GetBlsctReceivedIfMatch(wallet, txout, wtx.GetBLSCTRecoveryData(i).amount, blsct_destinations, watched_target);
             } else if (output_scripts.contains(txout.scriptPubKey)) {
@@ -133,7 +137,7 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
     // IsOutputCoveredByWalletTx()).
     if (!blsct_destinations.empty() && wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
         for (const auto& [outpoint, wout] : wallet.mapOutputs) {
-            if (!wout.out->tokenId.IsNull()) continue;
+            if (!wout.out->tokenId.IsNull() || wout.fCoverReturn) continue;
             if (IsOutputCoveredByWalletTx(wallet, outpoint)) continue;
 
             const int depth{wallet.GetOutputDepthInMainChain(wout)};
