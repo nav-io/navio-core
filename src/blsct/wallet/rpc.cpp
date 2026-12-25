@@ -50,6 +50,7 @@
 #include <streams.h>
 #include <util/time.h>
 #include <wallet/wallet.h>
+#include <cmath>
 #include <limits>
 #include <numeric>
 #include <mutex>
@@ -226,6 +227,42 @@ static std::optional<BuiltTransaction> BuildUnconflicted(wallet::CWallet& wallet
     }
 }
 
+std::optional<uint32_t> ParseMinPrivacy(const UniValue& value)
+{
+    if (value.isNull()) return std::nullopt;
+    const std::string error{"min_privacy must be a non-negative number of bits with at most three decimals"};
+    // Above the highest score a floor is unreachable, and every such value
+    // means the same; ParseFixedPoint would refuse one of 10^15 bits or more
+    // on its magnitude, which the error above would misreport.
+    constexpr double MAX_BITS{double(wallet::PRIVACY_MILLI_BITS_MAX) / wallet::PRIVACY_MILLI_BITS_PER_BIT};
+    if (value.isNum()) {
+        double bits;
+        try {
+            bits = value.get_real();
+        } catch (const std::runtime_error&) {
+            // Beyond a double's range (1e400, say): huge, or with a negative
+            // exponent tiny, which ParseFixedPoint below refuses as it should.
+            const std::string& str{value.getValStr()};
+            if (str.starts_with('-') || str.find("e-") != std::string::npos || str.find("E-") != std::string::npos) throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+            bits = std::numeric_limits<double>::infinity();
+        }
+        if (bits > MAX_BITS) return wallet::PRIVACY_MILLI_BITS_MAX;
+    }
+    int64_t milli_bits;
+    if (!ParseFixedPoint(value.getValStr(), 3, &milli_bits) || milli_bits < 0) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, error);
+    }
+    return static_cast<uint32_t>(std::min<int64_t>(milli_bits, wallet::PRIVACY_MILLI_BITS_MAX));
+}
+
+UniValue InsufficientFundsError(const blsct::CreateTransactionData& transactionData, const std::string& purpose)
+{
+    if (transactionData.minPrivacyMilliBits) {
+        return JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, strprintf("Insufficient funds with privacy_bits >= %s%s", wallet::PrivacyBitsToUniValue(transactionData.minPrivacyMilliBits).getValStr(), purpose));
+    }
+    return JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available" + purpose);
+}
+
 UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransactionData& transactionData, const bool& verbose, wallet::mapValue_t mapValue)
 {
     // This should always try to sign, if we don't have private keys, don't try to do anything here.
@@ -279,7 +316,7 @@ UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransaction
                 candidates.clear();
                 continue;
             }
-            throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available");
+            throw InsufficientFundsError(txData);
         }
 
         // Refuse to commit a transaction whose staked commitment already exists
@@ -655,6 +692,7 @@ static RPCHelpMan aggregatesend()
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The destination BLSCT address"},
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "The amount to send"},
             {"max_candidates", RPCArg::Type::NUM, RPCArg::Default{16}, "Maximum cover candidates to merge"},
+            {"min_privacy", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, blsct::MIN_PRIVACY_HELP},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "txid", "The broadcast aggregate transaction id"},
@@ -678,6 +716,8 @@ static RPCHelpMan aggregatesend()
             size_t max_k = request.params[2].isNull() ? aggregation::POOL_MAX_COMBINED
                                                       : request.params[2].getInt<int64_t>();
             if (max_k > aggregation::POOL_MAX_COMBINED) max_k = aggregation::POOL_MAX_COMBINED;
+            // Parsed first, so a bad value is refused before any work.
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[3]);
 
             // Pull cover candidates first so we know how much extra fee to fund.
             std::vector<CTransactionRef> candidates = pool->PickForAggregate(max_k);
@@ -690,13 +730,14 @@ static RPCHelpMan aggregatesend()
             txData.nBLSCTDefaultFee = rate;
             txData.additionalFee = extra;
             txData.fPadOutputs = gArgs.GetBoolArg("-blsctpadoutputs", blsct::DEFAULT_BLSCT_PAD_OUTPUTS);
+            txData.minPrivacyMilliBits = min_privacy;
             const auto build_own = [&] {
                 return blsct::BuildUnconflicted(*pwallet, txData.excludedInputs, [&] {
                     return blsct::TxFactory::CreateTransaction(pwallet.get(), pwallet->GetBLSCTKeyMan(), txData);
                 });
             };
             auto own = build_own();
-            if (!own) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available");
+            if (!own) throw blsct::InsufficientFundsError(txData);
 
             // Input-derived cover sizing, steady-cadence pool only (no
             // on-demand pull/wait; see SendTransaction). Cap the cover at the
@@ -749,7 +790,7 @@ static RPCHelpMan aggregatesend()
                 count_fee = needed;
                 txData.additionalFee = extra + count_fee;
                 own = build_own();
-                if (!own) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available to cover the extra fee for the merged input/output count");
+                if (!own) throw blsct::InsufficientFundsError(txData, " to cover the extra fee for the merged input/output count");
             }
 
             std::vector<CTransactionRef> halves;
@@ -2177,6 +2218,7 @@ RPCHelpMan sendtoblsctaddress()
             {"subtractfeefromamount", RPCArg::Type::BOOL, RPCArg::Default{false}, "If true, the fee is deducted from the amount being sent so the recipient receives less than the requested amount and the wallet spends exactly the requested amount."},
             {"comment_to", RPCArg::Type::STR, RPCArg::Default{""}, "A wallet-local comment naming the person or organization the payment is to.\n"
                                                                    "Stored only in this wallet (surfaced by listtransactions as \"to\"); not sent on-chain."},
+            {"min_privacy", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, blsct::MIN_PRIVACY_HELP},
         },
         {
             RPCResult{"if verbose is not set or set to false",
@@ -2215,6 +2257,7 @@ RPCHelpMan sendtoblsctaddress()
 
             blsct::CreateTransactionData transactionData(address, AmountFromValue(request.params[1]), sMemo, TokenId(), blsct::CreateTransactionType::NORMAL, 0);
             transactionData.fSubtractFeeFromAmount = subtract_fee;
+            transactionData.minPrivacyMilliBits = blsct::ParseMinPrivacy(request.params[6]);
 
             // Wallet-local comments, stored on the sender's CWalletTx and
             // surfaced by listtransactions (not sent on-chain). The memo above
@@ -2246,6 +2289,7 @@ RPCHelpMan sendtokentoblsctaddress()
             {"memo", RPCArg::Type::STR, RPCArg::Default{""}, "A memo used to store in the transaction.\n"
                                                              "The recipient will see its value."},
             {"verbose", RPCArg::Type::BOOL, RPCArg::Default{false}, "If true, return extra information about the transaction."},
+            {"min_privacy", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, blsct::MIN_PRIVACY_HELP},
         },
         {
             RPCResult{"if verbose is not set or set to false",
@@ -2272,6 +2316,7 @@ RPCHelpMan sendtokentoblsctaddress()
             LOCK(pwallet->cs_wallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[5]);
 
             std::map<uint256, blsct::TokenEntry> tokens;
             tokens[token_id];
@@ -2297,6 +2342,8 @@ RPCHelpMan sendtokentoblsctaddress()
 
             blsct::CreateTransactionData transactionData(address, AmountFromValue(request.params[2]), sMemo, TokenId(token_id), blsct::CreateTransactionType::NORMAL, 0);
 
+            transactionData.minPrivacyMilliBits = min_privacy;
+
             EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
@@ -2318,6 +2365,7 @@ RPCHelpMan sendnfttoblsctaddress()
             {"memo", RPCArg::Type::STR, RPCArg::Default{""}, "A memo used to store in the transaction.\n"
                                                              "The recipient will see its value."},
             {"verbose", RPCArg::Type::BOOL, RPCArg::Default{false}, "If true, return extra information about the transaction."},
+            {"min_privacy", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, blsct::MIN_PRIVACY_HELP},
         },
         {
             RPCResult{"if verbose is not set or set to false",
@@ -2344,6 +2392,7 @@ RPCHelpMan sendnfttoblsctaddress()
             LOCK(pwallet->cs_wallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
+            const auto min_privacy = blsct::ParseMinPrivacy(request.params[5]);
             uint64_t nft_id(request.params[1].get_uint64());
 
             std::map<uint256, blsct::TokenEntry> tokens;
@@ -2369,6 +2418,8 @@ RPCHelpMan sendnfttoblsctaddress()
             const bool verbose{request.params[4].isNull() ? false : request.params[4].get_bool()};
 
             blsct::CreateTransactionData transactionData(address, 1, sMemo, TokenId(token_id, nft_id), blsct::CreateTransactionType::NORMAL, 0);
+
+            transactionData.minPrivacyMilliBits = min_privacy;
 
             EnsureWalletIsUnlocked(*pwallet);
 
