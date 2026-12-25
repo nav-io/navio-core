@@ -2718,14 +2718,28 @@ BOOST_AUTO_TEST_CASE(output_storage_txid_legacy_serialization)
     current >> read_back;
     BOOST_CHECK_EQUAL(read_back.m_txid, uint256::ONE);
 
+    // The privacy score is serialized after m_txid, so a row written before
+    // either existed lacks both trailing fields.
     DataStream legacy;
     legacy << wout;
     std::vector<std::byte> bytes{legacy.begin(), legacy.end()};
-    bytes.resize(bytes.size() - uint256::size());
-    DataStream truncated{bytes};
+    const size_t score_size{sizeof(PrivacyMilliBits)};
+
+    // Row with m_txid but no privacy score.
+    std::vector<std::byte> with_txid{bytes.begin(), bytes.end() - score_size};
+    DataStream no_score{with_txid};
+    CWalletOutput txid_row(nullptr, TxStateInactive{});
+    no_score >> txid_row;
+    BOOST_CHECK_EQUAL(txid_row.m_txid, uint256::ONE);
+    BOOST_CHECK(!txid_row.m_privacy_milli_bits.has_value());
+
+    // Row with neither.
+    std::vector<std::byte> pre_txid{bytes.begin(), bytes.end() - score_size - uint256::size()};
+    DataStream truncated{pre_txid};
     CWalletOutput legacy_row(nullptr, TxStateInactive{});
     truncated >> legacy_row;
     BOOST_CHECK(legacy_row.m_txid.IsNull());
+    BOOST_CHECK(!legacy_row.m_privacy_milli_bits.has_value());
 }
 
 // BackfillOutputTxids() names the transaction of a confirmed legacy row from
