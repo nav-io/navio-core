@@ -61,26 +61,29 @@ class BlsctSendMempoolSpentTest(BitcoinTestFramework):
             self.mine()
         return wallet
 
-    def submit(self, fn, *args):
+    def submit(self, fn, *args, node=None):
         """Run a wallet call that broadcasts one tx and return that tx's txid."""
-        before = set(self.nodes[0].getrawmempool())
+        node = node or self.nodes[0]
+        before = set(node.getrawmempool())
         fn(*args)
-        new = set(self.nodes[0].getrawmempool()) - before
+        new = set(node.getrawmempool()) - before
         assert_equal(len(new), 1)
         return new.pop()
 
-    def inputs(self, txid):
-        return {vin["outid"] for vin in self.nodes[0].getrawtransaction(txid, True)["vin"]}
+    def inputs(self, txid, node=None):
+        node = node or self.nodes[0]
+        return {vin["outid"] for vin in node.getrawtransaction(txid, True)["vin"]}
 
     def unspent(self, wallet):
         return {u["outid"] for u in wallet.listblsctunspent()}
 
-    def forget(self, wallet, txid):
+    def forget(self, wallet, txid, node=None):
         """Drop an in-mempool send from the wallet, freeing its coins there."""
-        self.nodes[0].syncwithvalidationinterfacequeue()
-        spent = self.inputs(txid)
+        node = node or self.nodes[0]
+        node.syncwithvalidationinterfacequeue()
+        spent = self.inputs(txid, node=node)
         wallet.removeprunedfunds(txid)
-        assert txid in self.nodes[0].getrawmempool()
+        assert txid in node.getrawmempool()
         return spent
 
     def check_avoids(self, taken, fn, *args):
@@ -105,6 +108,7 @@ class BlsctSendMempoolSpentTest(BitcoinTestFramework):
         self.test_stake(dest)
         self.test_aggregatesend(dest)
         self.test_consolidate()
+        self.test_candidate_and_swap(dest)
         self.test_with_cover(dest)
         self.test_consolidating_stake()
 
@@ -204,6 +208,74 @@ class BlsctSendMempoolSpentTest(BitcoinTestFramework):
         wallet = self.make_wallet("consolidate", [10, 5, 3, 2])
         taken = self.forget(wallet, self.submit(wallet.consolidate, 1, 2))
         self.check_avoids(taken, wallet.consolidate, 1, 2)
+        self.mine()
+
+    def test_candidate_and_swap(self, dest):
+        n0, n1 = self.nodes
+
+        self.log.info("broadcastorder, replyquote, and acceptquotewallet leave out mempool-spent coins")
+        n1.createwallet(wallet_name="swap_maker", blsct=True, storage_output=True)
+        maker = n1.get_wallet_rpc("swap_maker")
+        maker_addr = self.address(maker)
+        self.fund(maker, 10)
+        self.sync_blocks()
+        tid = maker.createtoken({"name": "swapspent"}, 1000)["tokenId"]
+        self.sync_mempools()
+        self.mine()
+        self.sync_blocks()
+        for amount in [10, 5]:
+            maker.minttoken(tid, maker_addr, amount)
+            self.sync_mempools()
+            self.mine()
+            self.sync_blocks()
+        for amount in [10, 5]:
+            self.fund(maker, amount)
+        self.sync_blocks()
+
+        # broadcastorder: 10 NAV coin spent in mempool leaves only 5 NAV free.
+        order_wallet = self.make_wallet("swap_order", [10, 5])
+        self.forget(order_wallet, self.submit(order_wallet.sendtoblsctaddress, dest, 1))
+        assert_raises_rpc_error(-6, "Not enough of the offer token", order_wallet.broadcastorder, "", 6.0, tid, 1, 1893456000)
+        order_wallet.broadcastorder("", 2.0, tid, 1, 1893456000)
+        self.mine()
+        self.sync_blocks()
+
+        # replyquote (maker on node1) + acceptquotewallet (taker on node0).
+        taker = self.make_wallet("swap_taker", [10, 5])
+        self.sync_blocks()
+        taken_maker = self.forget(maker, self.submit(maker.sendtokentoblsctaddress, tid, dest, 1, node=n1), node=n1)
+        self.sync_mempools()
+        taken_taker = self.forget(taker, self.submit(taker.sendtoblsctaddress, dest, 1))
+        self.sync_mempools()
+
+        one = 100000000
+        maker.setswapintent(tid, "", one, 5 * one, 10000000, 1893456000)
+        uuid = taker.requestquote(tid, "", 2 * one, 1893456000)["uuid"]
+        self.wait_until(lambda: any(r["uuid"] == uuid for r in maker.listpendingquoterequests()), timeout=60)
+        maker.replyquote(uuid)
+        self.wait_until(lambda: len(taker.listquotes(uuid)) >= 1, timeout=60)
+        quote = taker.listquotes(uuid)[0]
+        self.check_avoids(taken_maker | taken_taker, taker.acceptquotewallet, uuid, quote["quote_id"], quote["sell_cost"], quote["fill"])
+        self.mine()
+        self.sync_all()
+
+        self.log.info("replycandidate leaves out a coin spent in the mempool")
+        cand_wallet = self.make_wallet("candidate", [10, 5])
+        # Both coins need >= SERVE_MIN_DEPTH (2) confirmations.
+        self.mine()
+        taken = self.forget(cand_wallet, self.submit(cand_wallet.sendtoblsctaddress, dest, 1))
+        keys = []
+
+        def got_n1_request():
+            keys.extend(n0.listpendingcandidaterequests())
+            return len(keys) > 0
+
+        self.wait_until(got_n1_request, timeout=120)
+        res = cand_wallet.replycandidate(keys[0])
+        assert res["inputs"], "replycandidate returned no inputs"
+        assert not set(res["inputs"]) & taken, "candidate spent a mempool-spent coin"
+        # The remaining coin is now reserved and the other is spent in mempool.
+        assert_raises_rpc_error(-4, "confirmations free to build a candidate from", cand_wallet.replycandidate, keys[0])
         self.mine()
 
     def serve_candidate(self):

@@ -54,6 +54,7 @@
 #include <mutex>
 #include <algorithm>
 #include <optional>
+#include <type_traits>
 
 namespace blsct {
 
@@ -202,13 +203,20 @@ static void RefineCoverSelection(wallet::CWallet& wallet, const CMutableTransact
 //! accepted after the check and before the broadcast, or one already mined in
 //! a block the wallet has not processed, which has left the mempool.
 template <typename Build>
-static std::optional<BuiltTransaction> BuildUnconflicted(wallet::CWallet& wallet, std::set<COutPoint>& excluded, const Build& build)
+static auto BuildUnconflicted(wallet::CWallet& wallet, std::set<COutPoint>& excluded, const Build& build)
 {
     for (;;) {
         auto res = build();
         if (!res) return res;
         bool rebuild{false};
-        for (const CTxIn& in : res->tx.vin) {
+        const auto& vin = [&]() -> const std::vector<CTxIn>& {
+            if constexpr (std::is_same_v<std::decay_t<decltype(*res)>, CMutableTransaction>) {
+                return res->vin;
+            } else {
+                return res->tx.vin;
+            }
+        }();
+        for (const CTxIn& in : vin) {
             if (!wallet.chain().isSpentInMempool(in.prevout) || !excluded.insert(in.prevout).second) continue;
             rebuild = true;
             // A stake operation can succeed without a commitment it left out,
@@ -532,68 +540,74 @@ std::optional<CTransactionRef> BuildAndSendCandidate(wallet::CWallet& wallet, co
         // and a predictable choice (e.g. always largest-first, which is how
         // AddAvailableCoins orders coins) would let an observer guess which of
         // a producer's coins back its cover candidates.
-        const blsct::InputCandidates* chosen = nullptr;
         const int64_t now = GetTime<std::chrono::seconds>().count();
-        std::vector<size_t> free_idx(coins.size());
-        std::iota(free_idx.begin(), free_idx.end(), size_t{0});
-        while (!free_idx.empty() && !chosen) {
-            const size_t pick = static_cast<size_t>(GetRand(free_idx.size()));
-            const auto& coin = coins[free_idx[pick]];
-            if (ReserveCandidateInput(COutPoint(coin.outpoint.hash), now)) {
-                chosen = &coin;
-            } else {
-                free_idx[pick] = free_idx.back();
-                free_idx.pop_back();
-            }
-        }
-        if (!chosen) {
-            ReturnServeBudget(*budget_slot);
-            error = strprintf("No NAV coin with %d confirmations free to build a candidate from", aggregation::SERVE_MIN_DEPTH);
-            return std::nullopt;
-        }
-
-        const auto& c = *chosen;
-        auto factory = blsct::TxFactory(km);
         // Rule A (hard cutover): candidates must be range-proved and flagged
         // under the transcript active at tip + 1, or the aggregate they end up
         // in fails consensus verification above the gate.
         const int tip_height = wallet.chain().getHeight().value_or(-1);
-        factory.SetTranscriptV2((tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height);
-        factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-        // Self-spend the whole value back to the subaddress the coin was
-        // paid to: input value == output value, zero fee (BuildCandidate
-        // emits no fee output). Once a requester merges the candidate and it
-        // is mined, the coin is still on its address, under its label and
-        // account, rather than moved to the change account for having been
-        // used as cover. On chain this changes nothing: every BLSCT output
-        // gets fresh one-time keys, so paying the same subaddress again is
-        // not visible without the view key. Deriving it from the id reserves
-        // no subaddress and writes nothing to the address book.
-        if (!c.subaddress) {
-            ReleaseCandidateInput(COutPoint(c.outpoint.hash));
+        const bool transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
+        std::vector<size_t> free_idx(coins.size());
+        std::iota(free_idx.begin(), free_idx.end(), size_t{0});
+        while (!free_idx.empty() && !cand) {
+            const size_t pick = static_cast<size_t>(GetRand(free_idx.size()));
+            const auto& c = coins[free_idx[pick]];
+            free_idx[pick] = free_idx.back();
+            free_idx.pop_back();
+
+            const COutPoint outpoint(c.outpoint.hash);
+            if (wallet.chain().isSpentInMempool(outpoint)) continue;
+            if (!ReserveCandidateInput(outpoint, now)) continue;
+
+            // Self-spend the whole value back to the subaddress the coin was
+            // paid to: input value == output value, zero fee (BuildCandidate
+            // emits no fee output). Once a requester merges the candidate and it
+            // is mined, the coin is still on its address, under its label and
+            // account, rather than moved to the change account for having been
+            // used as cover. On chain this changes nothing: every BLSCT output
+            // gets fresh one-time keys, so paying the same subaddress again is
+            // not visible without the view key. Deriving it from the id reserves
+            // no subaddress and writes nothing to the address book.
+            if (!c.subaddress) {
+                ReleaseCandidateInput(outpoint);
+                ReturnServeBudget(*budget_slot);
+                error = strprintf("could not find the subaddress of candidate coin %s", c.outpoint.hash.GetHex());
+                return std::nullopt;
+            }
+            auto factory = blsct::TxFactory(km);
+            factory.SetTranscriptV2(transcript_v2);
+            factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, outpoint, c.is_staked_commitment);
+            const blsct::SubAddress self_dest = km->GetSubAddress(*c.subaddress);
+            // Deliberately a RANDOM blinding key rather than the seed-derived
+            // recoverable one. A cover candidate exists to be unlinkable: the
+            // scalars of a derived set all share one derivation path, so anyone
+            // who learned this wallet's seed could pick its cover halves out of
+            // every aggregate it ever contributed to.
+            factory.AddOutput(self_dest, c.amount, std::string{blsct::COVER_CANDIDATE_MEMO}, TokenId(), blsct::NORMAL, /*minStake=*/0,
+                              /*fSubtractFeeFromAmount=*/false, BlstScalar::Rand(), /*nBLSCTDefaultFee=*/0);
+            auto built = factory.BuildCandidate();
+            if (!built) {
+                // Release the reservation: leaking it burns this coin's serving
+                // eligibility for the full TTL per failure.
+                ReleaseCandidateInput(outpoint);
+                ReturnServeBudget(*budget_slot);
+                error = "failed to build candidate";
+                return std::nullopt;
+            }
+            // A transaction spending this coin could have entered the mempool
+            // while cs_wallet was held during BuildCandidate(); drop it and
+            // try another coin rather than serving a dead candidate.
+            if (wallet.chain().isSpentInMempool(outpoint)) {
+                ReleaseCandidateInput(outpoint);
+                continue;
+            }
+            cand = MakeTransactionRef(built->tx);
+            reserved_input = outpoint;
+        }
+        if (!cand) {
             ReturnServeBudget(*budget_slot);
-            error = strprintf("could not find the subaddress of candidate coin %s", c.outpoint.hash.GetHex());
+            error = strprintf("No NAV coin with %d confirmations free to build a candidate from", aggregation::SERVE_MIN_DEPTH);
             return std::nullopt;
         }
-        const blsct::SubAddress self_dest = km->GetSubAddress(*c.subaddress);
-        // Deliberately a RANDOM blinding key rather than the seed-derived
-        // recoverable one. A cover candidate exists to be unlinkable: the
-        // scalars of a derived set all share one derivation path, so anyone
-        // who learned this wallet's seed could pick its cover halves out of
-        // every aggregate it ever contributed to.
-        factory.AddOutput(self_dest, c.amount, std::string{blsct::COVER_CANDIDATE_MEMO}, TokenId(), blsct::NORMAL, /*minStake=*/0,
-                          /*fSubtractFeeFromAmount=*/false, BlstScalar::Rand(), /*nBLSCTDefaultFee=*/0);
-        auto built = factory.BuildCandidate();
-        if (!built) {
-            // Release the reservation: leaking it burns this coin's serving
-            // eligibility for the full TTL per failure.
-            ReleaseCandidateInput(COutPoint(c.outpoint.hash));
-            ReturnServeBudget(*budget_slot);
-            error = "failed to build candidate";
-            return std::nullopt;
-        }
-        cand = MakeTransactionRef(built->tx);
-        reserved_input = COutPoint(c.outpoint.hash);
     }
 
     // Encrypt + PoW-grind + send OUTSIDE cs_wallet: none of it touches wallet
@@ -663,6 +677,11 @@ static RPCHelpMan aggregatesend()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             std::shared_ptr<wallet::CWallet> const pwallet = wallet::GetWalletForJSONRPCRequest(request);
             if (!pwallet) return UniValue::VNULL;
+
+            // Make sure the results are valid at least up to the most recent block
+            // the user could have gotten from another RPC command prior to now
+            pwallet->BlockUntilSyncedToCurrentChain();
+
             aggregation::CandidatePool* pool = aggregation::GetActivePool();
             if (!pool) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
             blsct::EnsureBlsctWallet(*pwallet);
@@ -931,50 +950,63 @@ static RPCHelpMan acceptquotewallet()
             auto km = pwallet->GetOrCreateBLSCTKeyMan();
 
             // Gather sell-token coins covering the quote's sell_cost.
-            std::vector<blsct::InputCandidates> candidates;
             wallet::CoinFilterParams params;
             params.only_blsct = true;
             params.token_id = quote.sell;
             params.min_amount = 1;
-            // Gather up to the amount we must pay: nAmountLimit=0 would stop
-            // the selection after a single candidate (the loop pushes, then
-            // breaks once the total exceeds the limit), so a balance split
-            // across several coins could never fund the swap. The bare
-            // requirement is enough here: the taker half is built with
-            // rate 0 / additionalFee 0, so no fee headroom is needed.
-            blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/quote.sell_cost);
-
-            auto factory = blsct::TxFactory(km);
             // Rule A (hard cutover): the taker half must be range-proved and
             // flagged under the transcript active at tip + 1 (see BuildTx).
             const int tip_height = pwallet->chain().getHeight().value_or(-1);
-            factory.SetTranscriptV2((tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height);
-            CAmount gathered = 0;
-            for (const auto& c : candidates) {
-                if (gathered >= quote.sell_cost) break;
-                factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-                gathered += c.amount;
-            }
-            if (gathered < quote.sell_cost) {
-                throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the sell token");
-            }
+            const bool transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
 
-            blsct::SubAddress taker_recv(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-            blsct::DoublePublicKey change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
-
-            // The taker pays no fee (rate 0 -> zero-value fee output); the maker's
-            // half over-funds the combined fee. Taker pays quote.sell, receives
-            // quote.buy. These committed amounts must match the maker half for the
-            // combined balance proof to verify (see slippage note above).
-            // The base builder, which only counts outputs past the recovery
-            // search bound: the swap can still fail to combine or broadcast,
-            // so log them below once it has gone out.
+            std::optional<blsct::SubAddress> taker_recv;
+            std::optional<blsct::DoublePublicKey> change;
             size_t pastSearchBound = 0;
-            auto taker_half = factory.blsct::TxFactoryBase::BuildUnbalancedHalf(
-                change, taker_recv,
-                /*pay_token=*/quote.sell, /*pay_amount=*/quote.sell_cost,
-                /*recv_token=*/quote.buy, /*recv_amount=*/quote.fill,
-                /*nBLSCTDefaultFee=*/0, /*additionalFee=*/0, &pastSearchBound);
+            std::set<COutPoint> excluded_inputs;
+            auto taker_half = blsct::BuildUnconflicted(*pwallet, excluded_inputs, [&] {
+                // Recursive: acceptquotewallet already holds it, but the
+                // analysis cannot see that through the lambda.
+                LOCK(pwallet->cs_wallet);
+                std::vector<blsct::InputCandidates> candidates;
+                // Gather up to the amount we must pay: nAmountLimit=0 would stop
+                // the selection after a single candidate (the loop pushes, then
+                // breaks once the total exceeds the limit), so a balance split
+                // across several coins could never fund the swap. The bare
+                // requirement is enough here: the taker half is built with
+                // rate 0 / additionalFee 0, so no fee headroom is needed.
+                blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/quote.sell_cost, /*coin_control=*/nullptr, excluded_inputs);
+
+                auto factory = blsct::TxFactory(km);
+                factory.SetTranscriptV2(transcript_v2);
+                CAmount gathered = 0;
+                for (const auto& c : candidates) {
+                    if (gathered >= quote.sell_cost) break;
+                    factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
+                    gathered += c.amount;
+                }
+                if (gathered < quote.sell_cost) {
+                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the sell token");
+                }
+
+                if (!taker_recv) {
+                    taker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
+                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                }
+
+                // The taker pays no fee (rate 0 -> zero-value fee output); the maker's
+                // half over-funds the combined fee. Taker pays quote.sell, receives
+                // quote.buy. These committed amounts must match the maker half for the
+                // combined balance proof to verify (see slippage note above).
+                // The base builder, which only counts outputs past the recovery
+                // search bound: the swap can still fail to combine or broadcast,
+                // so log them below once it has gone out.
+                pastSearchBound = 0;
+                return factory.blsct::TxFactoryBase::BuildUnbalancedHalf(
+                    *change, *taker_recv,
+                    /*pay_token=*/quote.sell, /*pay_amount=*/quote.sell_cost,
+                    /*recv_token=*/quote.buy, /*recv_amount=*/quote.fill,
+                    /*nBLSCTDefaultFee=*/0, /*additionalFee=*/0, &pastSearchBound);
+            });
             if (!taker_half) throw JSONRPCError(RPC_WALLET_ERROR, "failed to build taker half");
 
             const CTransactionRef taker_tx{MakeTransactionRef(taker_half.value())};
@@ -1024,7 +1056,7 @@ static RPCHelpMan acceptquotewallet()
             // #511). Our own fee is
             // what our half's fee outputs carry: nothing today, since the
             // maker's half funds the whole fee.
-            const CTxDestination recv_dest{taker_recv.GetKeys()};
+            const CTxDestination recv_dest{taker_recv->GetKeys()};
             std::vector<CTxOut> own_outputs;
             for (const CTxOut& out : taker_half->vout) {
                 if (km->GetDestination(out) != recv_dest) own_outputs.push_back(out);
@@ -1084,63 +1116,75 @@ static RPCHelpMan broadcastorder()
 
             // Gather offer-token coins covering offer_amount (+ NAV for the fee
             // if offer_token is not NAV — the maker funds the whole combined fee).
-            std::vector<blsct::InputCandidates> candidates;
             wallet::CoinFilterParams params;
             params.only_blsct = true;
             params.token_id = offer_token;
             params.min_amount = 1;
-            // Gather with MAX_MONEY so coins beyond the bare offer remain
-            // available as fee spares: when the offer token IS NAV the same
-            // coins must also cover the fee, whose exact size is only known
-            // once the half is built (see TxFactoryBase::BuildHalfAddingSpares).
-            blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/MAX_MONEY);
-
-            auto factory = blsct::TxFactory(km);
             // Rule A (hard cutover): the order half must be range-proved and
             // flagged under the transcript active at tip + 1 (see BuildTx).
             const int tip_height = pwallet->chain().getHeight().value_or(-1);
-            factory.SetTranscriptV2((tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height);
-            CAmount gathered = 0;
-            size_t used = 0;
-            for (; used < candidates.size() && gathered < offer_amount; ++used) {
-                const auto& c = candidates[used];
-                factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-                gathered += c.amount;
-            }
-            if (gathered < offer_amount) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the offer token");
-
-            // Fee spares: unused NAV coins the retry loop can add if the half
-            // cannot cover its (weight-dependent) fee. For a NAV offer these
-            // are the remaining candidates; for a token offer, the wallet's
-            // NAV coins, the first of which is seeded up front so the initial
-            // build attempt is not guaranteed to fail for lack of any NAV.
+            const bool transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
             const CAmount rate = Params().GetConsensus().nBLSCTDefaultFee;
-            std::vector<blsct::InputCandidates> fee_spares;
-            size_t first_spare = 0;
-            if (offer_token == TokenId()) {
-                fee_spares = candidates;
-                first_spare = used;
-            } else {
-                wallet::CoinFilterParams np; np.only_blsct = true; np.token_id = TokenId(); np.min_amount = 1;
-                blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, np, fee_spares, /*nAmountLimit=*/MAX_MONEY);
-                if (fee_spares.empty()) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "No NAV to fund the order fee");
-                const auto& c = fee_spares.front();
-                factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-                first_spare = 1;
-            }
-
-            blsct::SubAddress maker_recv(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-            blsct::DoublePublicKey change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
-
             // Over-fund the fee for a generous taker-half allowance so the
             // combined swap clears the consensus minimum.
             const CAmount extra = static_cast<CAmount>(aggregation::CANDIDATE_WEIGHT_ESTIMATE) * rate;
-            auto half = factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
-                return factory.BuildUnbalancedHalf(
-                    change, maker_recv,
-                    /*pay_token=*/offer_token, /*pay_amount=*/offer_amount,
-                    /*recv_token=*/want_token, /*recv_amount=*/want_amount,
-                    rate, /*additionalFee=*/extra);
+
+            std::optional<blsct::SubAddress> maker_recv;
+            std::optional<blsct::DoublePublicKey> change;
+            std::set<COutPoint> excluded_inputs;
+            auto half = blsct::BuildUnconflicted(*pwallet, excluded_inputs, [&] {
+                // Recursive: broadcastorder already holds it, but the
+                // analysis cannot see that through the lambda.
+                LOCK(pwallet->cs_wallet);
+                std::vector<blsct::InputCandidates> candidates;
+                // Gather with MAX_MONEY so coins beyond the bare offer remain
+                // available as fee spares: when the offer token IS NAV the same
+                // coins must also cover the fee, whose exact size is only known
+                // once the half is built (see TxFactoryBase::BuildHalfAddingSpares).
+                blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/MAX_MONEY, /*coin_control=*/nullptr, excluded_inputs);
+
+                auto factory = blsct::TxFactory(km);
+                factory.SetTranscriptV2(transcript_v2);
+                CAmount gathered = 0;
+                size_t used = 0;
+                for (; used < candidates.size() && gathered < offer_amount; ++used) {
+                    const auto& c = candidates[used];
+                    factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
+                    gathered += c.amount;
+                }
+                if (gathered < offer_amount) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the offer token");
+
+                // Fee spares: unused NAV coins the retry loop can add if the half
+                // cannot cover its (weight-dependent) fee. For a NAV offer these
+                // are the remaining candidates; for a token offer, the wallet's
+                // NAV coins, the first of which is seeded up front so the initial
+                // build attempt is not guaranteed to fail for lack of any NAV.
+                std::vector<blsct::InputCandidates> fee_spares;
+                size_t first_spare = 0;
+                if (offer_token == TokenId()) {
+                    fee_spares = std::move(candidates);
+                    first_spare = used;
+                } else {
+                    wallet::CoinFilterParams np; np.only_blsct = true; np.token_id = TokenId(); np.min_amount = 1;
+                    blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, np, fee_spares, /*nAmountLimit=*/MAX_MONEY, /*coin_control=*/nullptr, excluded_inputs);
+                    if (fee_spares.empty()) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "No NAV to fund the order fee");
+                    const auto& c = fee_spares.front();
+                    factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
+                    first_spare = 1;
+                }
+
+                if (!maker_recv) {
+                    maker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
+                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                }
+
+                return factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
+                    return factory.BuildUnbalancedHalf(
+                        *change, *maker_recv,
+                        /*pay_token=*/offer_token, /*pay_amount=*/offer_amount,
+                        /*recv_token=*/want_token, /*recv_amount=*/want_amount,
+                        rate, /*additionalFee=*/extra);
+                });
             });
             if (!half) throw JSONRPCError(RPC_WALLET_ERROR, "failed to build order half");
 
@@ -1215,54 +1259,66 @@ static RPCHelpMan replyquote()
 
             auto km = pwallet->GetOrCreateBLSCTKeyMan();
 
-            std::vector<blsct::InputCandidates> candidates;
             wallet::CoinFilterParams params;
             params.only_blsct = true;
             params.token_id = pay_token;
             params.min_amount = 1;
-            // MAX_MONEY: leftovers double as fee spares when the pay token is
-            // NAV (see broadcastorder).
-            blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/MAX_MONEY);
-
-            auto factory = blsct::TxFactory(km);
             // Rule A (hard cutover): the quote half must be range-proved and
             // flagged under the transcript active at tip + 1 (see BuildTx).
             const int tip_height = pwallet->chain().getHeight().value_or(-1);
-            factory.SetTranscriptV2((tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height);
-            CAmount gathered = 0;
-            size_t used = 0;
-            for (; used < candidates.size() && gathered < pm->fill; ++used) {
-                const auto& c = candidates[used];
-                factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-                gathered += c.amount;
-            }
-            if (gathered < pm->fill) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the pay token");
-
+            const bool transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
             const CAmount rate = Params().GetConsensus().nBLSCTDefaultFee;
-            std::vector<blsct::InputCandidates> fee_spares;
-            size_t first_spare = 0;
-            if (pay_token == TokenId()) {
-                fee_spares = candidates;
-                first_spare = used;
-            } else {
-                wallet::CoinFilterParams np; np.only_blsct = true; np.token_id = TokenId(); np.min_amount = 1;
-                blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, np, fee_spares, /*nAmountLimit=*/MAX_MONEY);
-                if (fee_spares.empty()) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "No NAV to fund the quote fee");
-                const auto& c = fee_spares.front();
-                factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
-                first_spare = 1;
-            }
-
-            blsct::SubAddress maker_recv(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
-            blsct::DoublePublicKey change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
-
             const CAmount extra = static_cast<CAmount>(aggregation::CANDIDATE_WEIGHT_ESTIMATE) * rate;
-            auto half = factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
-                return factory.BuildUnbalancedHalf(
-                    change, maker_recv,
-                    /*pay_token=*/pay_token, /*pay_amount=*/pm->fill,
-                    /*recv_token=*/recv_token, /*recv_amount=*/pm->sell_cost,
-                    rate, /*additionalFee=*/extra);
+
+            std::optional<blsct::SubAddress> maker_recv;
+            std::optional<blsct::DoublePublicKey> change;
+            std::set<COutPoint> excluded_inputs;
+            auto half = blsct::BuildUnconflicted(*pwallet, excluded_inputs, [&] {
+                // Recursive: replyquote already holds it, but the analysis
+                // cannot see that through the lambda.
+                LOCK(pwallet->cs_wallet);
+                std::vector<blsct::InputCandidates> candidates;
+                // MAX_MONEY: leftovers double as fee spares when the pay token is
+                // NAV (see broadcastorder).
+                blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, params, candidates, /*nAmountLimit=*/MAX_MONEY, /*coin_control=*/nullptr, excluded_inputs);
+
+                auto factory = blsct::TxFactory(km);
+                factory.SetTranscriptV2(transcript_v2);
+                CAmount gathered = 0;
+                size_t used = 0;
+                for (; used < candidates.size() && gathered < pm->fill; ++used) {
+                    const auto& c = candidates[used];
+                    factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
+                    gathered += c.amount;
+                }
+                if (gathered < pm->fill) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough of the pay token");
+
+                std::vector<blsct::InputCandidates> fee_spares;
+                size_t first_spare = 0;
+                if (pay_token == TokenId()) {
+                    fee_spares = std::move(candidates);
+                    first_spare = used;
+                } else {
+                    wallet::CoinFilterParams np; np.only_blsct = true; np.token_id = TokenId(); np.min_amount = 1;
+                    blsct::TxFactory::AddAvailableCoins(pwallet.get(), km, np, fee_spares, /*nAmountLimit=*/MAX_MONEY, /*coin_control=*/nullptr, excluded_inputs);
+                    if (fee_spares.empty()) throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "No NAV to fund the quote fee");
+                    const auto& c = fee_spares.front();
+                    factory.blsct::TxFactoryBase::AddInput(c.amount, c.gamma, c.spendingKey, c.token_id, COutPoint(c.outpoint.hash), c.is_staked_commitment);
+                    first_spare = 1;
+                }
+
+                if (!maker_recv) {
+                    maker_recv.emplace(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()));
+                    change = std::get<blsct::DoublePublicKey>(km->GetNewDestination(-1).value());
+                }
+
+                return factory.BuildHalfAddingSpares(fee_spares, first_spare, [&] {
+                    return factory.BuildUnbalancedHalf(
+                        *change, *maker_recv,
+                        /*pay_token=*/pay_token, /*pay_amount=*/pm->fill,
+                        /*recv_token=*/recv_token, /*recv_amount=*/pm->sell_cost,
+                        rate, /*additionalFee=*/extra);
+                });
             });
             if (!half) throw JSONRPCError(RPC_WALLET_ERROR, "failed to build quote half");
 
