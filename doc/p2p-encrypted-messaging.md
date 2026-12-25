@@ -508,9 +508,9 @@ other implementation the chance is 2^-32 per connection. An inbound connection
 never sends first, so the node waits for those four bytes before answering.
 After that a WebSocket connection behaves exactly as on a `-p2pwsbind` listener
 (framing, handshake, limits and rules below), except that a refused or
-malformed upgrade request is closed without the `400 Bad Request` reply, so the
-port does not reveal an HTTP server to a scanner that does not know the network
-magic. A plain connection is untouched. Because the transport is chosen the
+malformed upgrade request is closed without the `400 Bad Request` reply, so a
+plain HTTP probe of the port gets no HTTP answer. This only hides it from such a
+probe: a complete, valid upgrade request still gets `101 Switching Protocols`. A plain connection is untouched. Because the transport is chosen the
 same way as for any inbound peer, a WebSocket client may also run BIP324 inside
 the WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
 
@@ -518,18 +518,30 @@ the WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
   WebSocket, so without a guard any web page the user visits could open a P2P
   session to a node on the user's machine or LAN and learn that it runs, its
   version, height and services, and its cached `getaddr` reply. Browsers send
-  an `Origin` header with every WebSocket handshake; other clients need not.
-  So an upgrade request that carries `Origin` (any value, `null` included) is
-  refused when it comes from an address that is not publicly routable:
-  loopback, RFC 1918, link-local, unique-local IPv6 (`fc00::/7`), CGNAT
-  (`100.64.0.0/10`) and the other reserved ranges. A DNS-rebinding page does
-  not get around this: its handshake still carries its own `Origin`.
+  an `Origin` header with every WebSocket handshake; most other clients do
+  not (some do, such as Python's `websocket-client` by default: run those from
+  a public address or set `-p2pwsallowlocalorigin`). So an upgrade request
+  that carries `Origin` (any value, `null` included) is refused when it comes
+  from an address that is not publicly routable (loopback, RFC 1918,
+  link-local, unique-local IPv6 `fc00::/7`, CGNAT `100.64.0.0/10` and the
+  other reserved ranges), from a CJDNS address (with `-cjdnsreachable` every
+  `fc00::/8` address counts as CJDNS, whether or not it is), or from one of
+  this machine's own addresses, public ones included: a page that dials this
+  machine's public address (e.g. its public IPv6 address, which the page's
+  server sees) connects from that same address, and that connection never
+  passes the router's firewall. The guard compares the peer's address with
+  the local address of the connection. It cannot tell a browser on another
+  LAN device that has its own public IPv6 address from any other public peer,
+  so such a device can still reach the node if the router lets the
+  connection through. A DNS-rebinding page does not get around this: its
+  handshake still carries its own `Origin`.
   Connections that a Tor onion service delivers come from loopback too, so
   browsers on an onion bind are refused as well. `-p2pwsallowlocalorigin`
   turns the guard off, e.g. for a reverse proxy on this machine or the LAN
   that forwards browsers to the P2P port (consider making the proxy check
   `Origin` instead), for browsers on the LAN, or for Tor Browser clients of
-  an onion bind. Clients without `Origin` are unaffected either way.
+  an onion bind, or for a client on a local address that sends `Origin`.
+  Clients without `Origin` are unaffected either way.
   `-p2pwsbind` listeners do not apply the guard: they are opt-in and usually
   sit behind such a proxy.
 - **No permissions.** A WebSocket peer never holds permissions, but

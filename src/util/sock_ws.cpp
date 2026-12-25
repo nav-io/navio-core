@@ -609,8 +609,10 @@ bool WebSocketSock::ProcessControlFrame() const
         return true;
     }
     }
+    // An unsolicited pong needs no reply. Nothing is flushed here: Recv()
+    // flushes once after consuming the whole read, so a flood of pongs to a
+    // client that has stopped reading does not cost a failing send() each.
     m_recv_state = RecvState::FRAME_HEADER;
-    (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
     return true;
 }
 

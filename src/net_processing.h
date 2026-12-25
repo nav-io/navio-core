@@ -34,6 +34,13 @@ static const unsigned int MAX_CMPCTBLOCKS_INFLIGHT_PER_BLOCK = 3;
 /** Maximum length of the URL carried in a wsendpoint message. */
 static constexpr unsigned int MAX_WS_URL_LENGTH{256};
 
+/**
+ * Whether `local`, a local address advertised to a peer, belongs to one of the
+ * P2P listeners that never accept WebSocket (`excluded_binds`). An excluded
+ * bind on an any-address (0.0.0.0 or ::) covers every address of its port.
+ */
+bool IsWsExcludedBind(const std::vector<CService>& excluded_binds, const CService& local);
+
 struct CNodeStateStats {
     int nSyncHeight = -1;
     int nCommonHeight = -1;
@@ -83,7 +90,7 @@ public:
         //! of ws_port, unless it is one of ws_excluded_binds.
         bool ws_port_is_p2p_port{false};
         //! P2P listeners that never accept WebSocket (permission-granting
-        //! -whitebind).
+        //! -whitebind); see IsWsExcludedBind().
         std::vector<CService> ws_excluded_binds;
     };
 

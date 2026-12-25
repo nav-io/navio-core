@@ -27,15 +27,21 @@ P2P and network changes
   On the P2P port, upgrade requests that carry an `Origin` header (which
   browsers always send) are therefore refused from loopback and private
   addresses (everything that is not publicly routable: RFC 1918, link-local,
-  unique-local IPv6, CGNAT and so on). Clients that are not browsers send no
-  `Origin` and are unaffected. The new `-p2pwsallowlocalorigin` option accepts
-  them anyway, e.g. for a reverse proxy on the same machine or LAN that
-  forwards browsers to the P2P port, or for browsers reaching an onion bind
-  through Tor. It does not affect `-p2pwsbind`, which is opt-in already.
+  unique-local IPv6, CGNAT and so on), from CJDNS addresses, and from this
+  machine's own addresses, public ones included (a page dialling the
+  machine's public IPv6 address connects from it). A browser on another LAN
+  device with its own public IPv6 address cannot be told apart from a public
+  peer. Most clients that are not browsers send no `Origin` and are
+  unaffected. The new `-p2pwsallowlocalorigin` option accepts them anyway,
+  e.g. for a reverse proxy on the same machine or LAN that forwards browsers
+  to the P2P port, for browsers reaching an onion bind through Tor, or for a
+  non-browser client on a local address that sends `Origin`. It does not
+  affect `-p2pwsbind`, which is opt-in already.
 
 - On the P2P port a refused or malformed upgrade request is closed without a
-  reply, rather than with `400 Bad Request`, so the port does not reveal an
-  HTTP server to scanners that do not know the network magic.
+  reply, rather than with `400 Bad Request`, so a plain HTTP probe gets no
+  HTTP answer. A complete, valid upgrade request is still answered with
+  `101 Switching Protocols`.
   `-p2pwsbind` listeners still answer `400`.
 
 - Several WebSocket pings that arrive in one read are answered with a single

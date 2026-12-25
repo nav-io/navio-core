@@ -1391,6 +1391,51 @@ public:
 
 } // namespace
 
+BOOST_AUTO_TEST_CASE(websocket_local_origin)
+{
+    const auto addr{[](const char* s) { return MaybeFlipIPv6toCJDNS(LookupNumeric(s, 0)); }};
+    const CNetAddr public_v4{addr("8.9.10.11")}, other_v4{addr("1.2.3.4")};
+    const CNetAddr public_v6{addr("2600:1234::5")}, other_v6{addr("2600:1234::6")};
+    const CNetAddr any_v4{addr("0.0.0.0")};
+
+    // Not publicly routable: this machine or its LAN, whatever the local address.
+    for (const char* peer : {"127.0.0.1", "::1", "192.168.1.5", "10.0.0.2", "169.254.1.1", "fe80::1", "fd00::1", "100.64.0.1"}) {
+        BOOST_CHECK_MESSAGE(IsLocalWebSocketOrigin(addr(peer), public_v4), peer);
+    }
+    // With -cjdnsreachable (as here) fc00::/8 is CJDNS, which a LAN may use too.
+    BOOST_CHECK(addr("fc00::1").IsCJDNS());
+    BOOST_CHECK(IsLocalWebSocketOrigin(addr("fc00::1"), public_v6));
+
+    // A page that dials one of this machine's own public addresses connects
+    // from that same address (ports play no part).
+    BOOST_CHECK(IsLocalWebSocketOrigin(public_v4, public_v4));
+    BOOST_CHECK(IsLocalWebSocketOrigin(public_v6, public_v6));
+    BOOST_CHECK(IsLocalWebSocketOrigin(LookupNumeric("8.9.10.11", 50000), LookupNumeric("8.9.10.11", 18333)));
+
+    // A remote public peer is not local.
+    BOOST_CHECK(!IsLocalWebSocketOrigin(other_v4, public_v4));
+    BOOST_CHECK(!IsLocalWebSocketOrigin(other_v6, public_v6));
+    BOOST_CHECK(!IsLocalWebSocketOrigin(public_v4, public_v6));
+    // Nor when our side's address is unknown or the any-address.
+    BOOST_CHECK(!IsLocalWebSocketOrigin(public_v4, CNetAddr{}));
+    BOOST_CHECK(!IsLocalWebSocketOrigin(public_v4, any_v4));
+}
+
+BOOST_AUTO_TEST_CASE(websocket_excluded_binds)
+{
+    const std::vector<CService> excluded{LookupNumeric("1.2.3.4", 8001), LookupNumeric("0.0.0.0", 8002), LookupNumeric("::", 8003)};
+    // A specific bind matches its address and port only.
+    BOOST_CHECK(IsWsExcludedBind(excluded, LookupNumeric("1.2.3.4", 8001)));
+    BOOST_CHECK(!IsWsExcludedBind(excluded, LookupNumeric("1.2.3.5", 8001)));
+    BOOST_CHECK(!IsWsExcludedBind(excluded, LookupNumeric("1.2.3.4", 8004)));
+    // An any-address bind covers every address of its port.
+    BOOST_CHECK(IsWsExcludedBind(excluded, LookupNumeric("5.6.7.8", 8002)));
+    BOOST_CHECK(IsWsExcludedBind(excluded, LookupNumeric("2600::1", 8002)));
+    BOOST_CHECK(IsWsExcludedBind(excluded, LookupNumeric("2600::1", 8003)));
+    BOOST_CHECK(!IsWsExcludedBind(excluded, LookupNumeric("5.6.7.8", 8004)));
+    BOOST_CHECK(!IsWsExcludedBind({}, LookupNumeric("5.6.7.8", 8002)));
+}
+
 BOOST_AUTO_TEST_CASE(v2transport_websocket_prefix)
 {
     // An initiator's first bytes (its ellswift encoding) must never read as a

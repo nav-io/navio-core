@@ -337,6 +337,11 @@ bool IsLocal(const CService& addr)
     return mapLocalHost.contains(addr);
 }
 
+bool IsLocalWebSocketOrigin(const CNetAddr& peer, const CNetAddr& local)
+{
+    return !peer.IsRoutable() || peer.IsCJDNS() || (local.IsValid() && peer == local);
+}
+
 CNode* CConnman::FindNode(const CNetAddr& ip)
 {
     LOCK(m_nodes_mutex);
@@ -1740,7 +1745,7 @@ void CConnman::AcceptConnection(const ListenSocket& hListenSocket) {
             // A web page the user visits can open a WebSocket to any address
             // it likes, so refuse browsers (requests with Origin) coming from
             // this machine or its LAN unless the operator allows them.
-            const bool refuse_origin{!m_ws_allow_local_origin && !addr.IsRoutable()};
+            const bool refuse_origin{!m_ws_allow_local_origin && IsLocalWebSocketOrigin(addr, addr_bind)};
             sock = std::make_unique<P2PSniffSock>(std::move(sock), refuse_origin);
             ws_sniff = true;
         }

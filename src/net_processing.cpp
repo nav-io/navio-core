@@ -213,6 +213,13 @@ static constexpr size_t MAX_BLOCK_COMPONENT_LISTS{16};
  *  full block instead. */
 static constexpr size_t MAX_BLOCK_COMPONENT_BYTES{2 * MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR};
 
+bool IsWsExcludedBind(const std::vector<CService>& excluded_binds, const CService& local)
+{
+    return std::any_of(excluded_binds.begin(), excluded_binds.end(), [&](const CService& bind) {
+        return bind.IsBindAny() ? bind.GetPort() == local.GetPort() : bind == local;
+    });
+}
+
 // Internal stuff
 namespace {
 /** Blocks that are in flight, and that are in the queue to be downloaded. */
@@ -4069,8 +4076,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 // An invalid address is GetLocalAddress()'s fallback, which
                 // carries no such knowledge.
                 const CService local{GetLocalAddress(pfrom)};
-                if (local.IsValid() && local.GetPort() != 0 &&
-                    std::find(m_opts.ws_excluded_binds.begin(), m_opts.ws_excluded_binds.end(), local) == m_opts.ws_excluded_binds.end()) {
+                if (local.IsValid() && local.GetPort() != 0 && !IsWsExcludedBind(m_opts.ws_excluded_binds, local)) {
                     ws_port = local.GetPort();
                 }
             }

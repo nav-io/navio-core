@@ -176,6 +176,21 @@ bool SeenLocal(const CService& addr);
 bool IsLocal(const CService& addr);
 CService GetLocalAddress(const CNode& peer);
 
+/**
+ * Whether a browser WebSocket upgrade (one that carries Origin) on the P2P
+ * port (-p2pws) must be refused because it may come from a web page on this
+ * machine or its LAN (unless -p2pwsallowlocalorigin). That holds for peers
+ * that are not publicly routable, for CJDNS peers (with -cjdnsreachable every
+ * fc00::/8 address counts as CJDNS, a LAN's included), and for a peer whose
+ * address equals the local address of the connection (ports ignored): a page
+ * that dials one of this machine's own public addresses connects from that
+ * same address, past any router firewall.
+ *
+ * @param[in] peer The address at the peer's side of the connection.
+ * @param[in] local The address at our side of the connection.
+ */
+bool IsLocalWebSocketOrigin(const CNetAddr& peer, const CNetAddr& local);
+
 extern bool fDiscover;
 extern bool fListen;
 
