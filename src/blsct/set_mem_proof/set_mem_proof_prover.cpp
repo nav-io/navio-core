@@ -198,8 +198,9 @@ SetMemProof<T> SetMemProofProver<T>::Prove(
     Point S1 = h2 * r_alpha + setup.h * r_beta + setup.g * r_tau;
 
     // S2 originally did two independent O(n) naive scalar-mul-and-sum loops.
-    // Combine them into a single 2n-element multi-scalar multiplication
-    // (Pippenger via BlstUtil::MSM) which is several times faster.
+    // Combine them into a single 2n-element multi-scalar multiplication. The
+    // scalars are secret, so this uses the constant-time LazyPoints::Sum
+    // (BlstUtil::MSMConstTime).
     LazyPoints<T> s2_terms;
     s2_terms.Add(h2, rho);
     s2_terms.Add(Ys, sL);
