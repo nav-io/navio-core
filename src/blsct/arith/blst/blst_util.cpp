@@ -108,30 +108,47 @@ void SelectEntry(blst_p1_affine& out, const blst_p1_affine* table, limb_t mag)
         }
     }
     out = acc;
+    memory_cleanse(&acc, sizeof(acc));
+}
+
+// y = neg ? -y : y, without branching. The negation is always computed, with
+// a constant flag: blst defines the flag argument of its cneg functions as an
+// int while its header declares a bool, so a run-time flag is not passed on
+// reliably on every ABI. The result is then chosen with a mask.
+void CondNegateY(blst_p1_affine& p, blst_fp& tmp, limb_t neg)
+{
+    constexpr size_t limbs = sizeof(blst_fp) / sizeof(limb_t);
+    blst_fp_cneg(&tmp, &p.y, true);
+    const limb_t m = MaskFromBit(neg);
+    for (size_t l = 0; l < limbs; ++l) {
+        p.y.l[l] = (p.y.l[l] & ~m) | (tmp.l[l] & m);
+    }
 }
 
 // Interleaved (Straus) evaluation over points [begin, end): one shared
 // doubling chain, and per digit one table lookup and one complete addition
 // per point. blst_p1_add_or_double_affine handles doubling and the point at
 // infinity (on either side) with masked selects, and blst_p1_double and
-// blst_fp_cneg are branch-free, so the sequence of operations is the same for
+// CondNegateY are branch-free, so the sequence of operations is the same for
 // every scalar.
 blst_p1 StrausConstTime(const blst_p1_affine* tables, const uint8_t* mags, const uint8_t* negs,
                         size_t begin, size_t end)
 {
     blst_p1 acc{};
     blst_p1_affine sel;
+    blst_fp neg_y;
     for (size_t k = kCtDigits; k-- > 0;) {
         if (k + 1 < kCtDigits) {
             for (size_t d = 0; d < kCtWindow; ++d) blst_p1_double(&acc, &acc);
         }
         for (size_t i = begin; i < end; ++i) {
             SelectEntry(sel, &tables[i * kCtTableSize], mags[i * kCtDigits + k]);
-            blst_fp_cneg(&sel.y, &sel.y, negs[i * kCtDigits + k]);
+            CondNegateY(sel, neg_y, negs[i * kCtDigits + k]);
             blst_p1_add_or_double_affine(&acc, &acc, &sel);
         }
     }
     memory_cleanse(&sel, sizeof(sel));
+    memory_cleanse(&neg_y, sizeof(neg_y));
     return acc;
 }
 
@@ -236,28 +253,28 @@ BlstG1Point BlstUtil::MSMConstTime(const BlstG1Point* pts, const BlstScalar* sca
     // point goes through the same doubling/addition sequence; a point at
     // infinity yields a table of infinities, which the additions absorb.
     static_assert(sizeof(BlstG1Point) == sizeof(blst_p1));
-    std::vector<blst_p1> jac(n * kCtTableSize);
-    for (size_t i = 0; i < n; ++i) {
-        blst_p1* t = &jac[i * kCtTableSize];
-        t[0] = pts[i].m_point;
-        blst_p1_double(&t[1], &t[0]);
-        for (size_t j = 2; j < kCtTableSize; ++j) {
-            blst_p1_add_or_double(&t[j], &t[j - 1], &t[0]);
-        }
-    }
-    // One batched inversion (blst's is constant-time and maps infinity to the
-    // all-zero affine encoding) so the main loop can use mixed additions.
     std::vector<blst_p1_affine> tables(n * kCtTableSize);
     {
+        std::vector<blst_p1> jac(n * kCtTableSize);
+        for (size_t i = 0; i < n; ++i) {
+            blst_p1* t = &jac[i * kCtTableSize];
+            t[0] = pts[i].m_point;
+            blst_p1_double(&t[1], &t[0]);
+            for (size_t j = 2; j < kCtTableSize; ++j) {
+                blst_p1_add_or_double(&t[j], &t[j - 1], &t[0]);
+            }
+        }
+        // One batched inversion (blst's is constant-time and maps infinity to
+        // the all-zero affine encoding) so the main loop can use mixed
+        // additions. jac is freed at the end of this block.
         const blst_p1* in[2] = {jac.data(), nullptr};
         blst_p1s_to_affine(tables.data(), in, jac.size());
     }
-    jac = {};
 
     // The recoded digits are as secret as the scalars; wiped when freed.
     std::vector<uint8_t, zero_after_free_allocator<uint8_t>> mags(n * kCtDigits), negs(n * kCtDigits);
     {
-        blst_scalar sc;
+        blst_scalar sc{};
         for (size_t i = 0; i < n; ++i) {
             blst_scalar_from_fr(&sc, &scalars[i].m_scalar);
             RecodeScalar(sc, &mags[i * kCtDigits], &negs[i * kCtDigits]);
