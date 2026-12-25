@@ -146,6 +146,16 @@ static size_t CountRewardInputs(wallet::CWallet& wallet, const CMutableTransacti
     return reward;
 }
 
+//! For RPCs that build a transaction with the BLSCT key manager. The flag
+//! decides, so that a wallet answers alike before and after a reload; the key
+//! manager is checked too, as building would dereference it.
+static void EnsureBlsctWallet(const wallet::CWallet& wallet)
+{
+    if (!wallet.IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT) || !wallet.GetBLSCTKeyMan()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "Only BLSCT wallets are supported by this command");
+    }
+}
+
 //! Re-pick `candidates` so their input types mirror the wallet's own half,
 //! keeping the re-pick only when it leaves the half's fee unchanged. Shared by
 //! every aggregating path (SendTransaction, aggregatesend, consolidate) so the
@@ -221,6 +231,7 @@ UniValue SendTransaction(wallet::CWallet& wallet, const blsct::CreateTransaction
     if (wallet.IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         throw JSONRPCError(RPC_WALLET_ERROR, "Error: Private keys are disabled for this wallet");
     }
+    EnsureBlsctWallet(wallet);
     // Override the wallet-built fee rate with the active chainparams' value
     // so the resulting tx satisfies the consensus minimum-fee rule enforced
     // by `blsct::VerifyTx`. Callers can still pre-set
@@ -619,6 +630,16 @@ void ServeCandidateRequests(const std::vector<std::shared_ptr<wallet::CWallet>>&
 }
 } // namespace blsct
 
+//! For RPCs that cannot work without the private spend key.
+static void EnsureSpendKeyAvailable(const wallet::CWallet& wallet)
+{
+    // A wallet without a key manager is left to the RPC's own checks.
+    const blsct::KeyMan* blsct_km = wallet.GetBLSCTKeyMan();
+    if (blsct_km && blsct_km->LacksSpendKeyByDesign()) {
+        throw JSONRPCError(RPC_WALLET_ERROR, "This is a watch-only / audit-key wallet with no private spend key. Use the wallet that holds the spend key.");
+    }
+}
+
 static RPCHelpMan aggregatesend()
 {
     return RPCHelpMan{
@@ -627,7 +648,8 @@ static RPCHelpMan aggregatesend()
         "`max_candidates` fee-0 cover candidates from the node's pool so the\n"
         "broadcast transaction hides which outputs are yours. The wallet builds\n"
         "and signs its own half (over-funding the fee to cover the combined\n"
-        "weight), combines with the pool candidates, and broadcasts.\n",
+        "weight), combines with the pool candidates, and broadcasts.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The destination BLSCT address"},
             {"amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "The amount to send"},
@@ -643,6 +665,9 @@ static RPCHelpMan aggregatesend()
             if (!pwallet) return UniValue::VNULL;
             aggregation::CandidatePool* pool = aggregation::GetActivePool();
             if (!pool) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
+            blsct::EnsureBlsctWallet(*pwallet);
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
 
             CTxDestination dest = DecodeDestination(request.params[0].get_str());
             if (!std::holds_alternative<blsct::DoublePublicKey>(dest)) {
@@ -785,7 +810,8 @@ static RPCHelpMan replycandidate()
         "later aggregate cannot be subtracted out by other bus observers. This is\n"
         "the candidate *producer*: run it against the reply keys queued by the\n"
         "node's AGG_ANN handler (listpendingcandidaterequests), e.g. from\n"
-        "navio-p2pmsg -producecandidates.\n",
+        "navio-p2pmsg -producecandidates.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"reply_pubkey", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The requester's reply session pubkey (from listpendingcandidaterequests)"},
             {"stem", RPCArg::Type::BOOL, RPCArg::Default{true}, "Send via the Dandelion stem variant"},
@@ -801,6 +827,7 @@ static RPCHelpMan replycandidate()
             if (!pwallet) return UniValue::VNULL;
             p2pmsg::Transport* transport = p2pmsg::GetActiveTransport();
             if (!transport) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
+            EnsureSpendKeyAvailable(*pwallet);
             blsct::PublicKey reply_key;
             if (!reply_key.SetVch(ParseHex(request.params[0].get_str()))) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "invalid reply_pubkey");
@@ -840,7 +867,8 @@ static RPCHelpMan acceptquotewallet()
         "error says whether to combine coins first or to choose another quote.\n\n"
         "max_pay / min_recv are slippage bounds: the accept is rejected unless the\n"
         "quote charges at most max_pay of the sell token and delivers at least\n"
-        "min_recv of the buy token.\n",
+        "min_recv of the buy token.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"uuid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The RFQ request uuid"},
             {"quote_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The chosen quote id"},
@@ -854,6 +882,7 @@ static RPCHelpMan acceptquotewallet()
             if (!pwallet) return UniValue::VNULL;
             rfq::MatcherRegistry* matcher = rfq::GetActiveMatcher();
             if (!matcher) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
+            EnsureSpendKeyAvailable(*pwallet);
 
             const uint256 uuid(ParseHashV(request.params[0], "uuid"));
             const uint256 quote_id(ParseHashV(request.params[1], "quote_id"));
@@ -1024,7 +1053,8 @@ static RPCHelpMan broadcastorder()
         "of `want_token`, wraps it in a quote, caches it locally, and broadcasts it\n"
         "over the p2pmsg bus as an ORDER_ANN so peers cache it and can answer RFQs\n"
         "on the maker's behalf. The half over-funds the fee so a taker can accept\n"
-        "with a fee-free half.\n",
+        "with a fee-free half.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"offer_token", RPCArg::Type::STR, RPCArg::Optional::NO, "Token the maker offers: the 64-hex token id, followed by \"#<subid>\" for an NFT; empty for NAV"},
             {"offer_amount", RPCArg::Type::AMOUNT, RPCArg::Optional::NO, "Amount of offer_token to deliver"},
@@ -1040,6 +1070,7 @@ static RPCHelpMan broadcastorder()
             p2pmsg::Transport* transport = p2pmsg::GetActiveTransport();
             rfq::OrderCache* orders = rfq::GetActiveOrderCache();
             if (!transport || !orders) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
+            EnsureSpendKeyAvailable(*pwallet);
 
             const TokenId offer_token = ParseTokenIdV(request.params[0], "offer_token");
             const CAmount offer_amount = AmountFromValue(request.params[1]);
@@ -1048,6 +1079,7 @@ static RPCHelpMan broadcastorder()
             const int64_t expiry = request.params[4].getInt<int64_t>();
 
             LOCK(pwallet->cs_wallet);
+            EnsureWalletIsUnlocked(*pwallet);
             auto km = pwallet->GetOrCreateBLSCTKeyMan();
 
             // Gather offer-token coins covering offer_amount (+ NAV for the fee
@@ -1152,7 +1184,8 @@ static RPCHelpMan replyquote()
         "requested buy token, receiving `sell_cost` of the sell token — wraps it in a\n"
         "quote bound to the request uuid, and sends it encrypted to the requester's\n"
         "reply key over the p2pmsg bus. The half over-funds the fee so the taker can\n"
-        "accept with a fee-free half.\n",
+        "accept with a fee-free half.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"uuid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The pending request uuid to answer"},
         },
@@ -1164,6 +1197,12 @@ static RPCHelpMan replyquote()
             rfq::MatcherRegistry* matcher = rfq::GetActiveMatcher();
             p2pmsg::Transport* transport = p2pmsg::GetActiveTransport();
             if (!matcher || !transport) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
+            EnsureSpendKeyAvailable(*pwallet);
+
+            // Taking the pending request consumes it, so check the lock first,
+            // holding cs_wallet so that a relock cannot follow the check.
+            LOCK(pwallet->cs_wallet);
+            EnsureWalletIsUnlocked(*pwallet);
 
             const uint256 uuid(ParseHashV(request.params[0], "uuid"));
             auto pm = matcher->TakePendingMatch(uuid);
@@ -1174,7 +1213,6 @@ static RPCHelpMan replyquote()
             const TokenId pay_token = pm->req.buy;   // we pay what the taker buys
             const TokenId recv_token = pm->req.sell;  // we receive what the taker sells
 
-            LOCK(pwallet->cs_wallet);
             auto km = pwallet->GetOrCreateBLSCTKeyMan();
 
             std::vector<blsct::InputCandidates> candidates;
@@ -1276,7 +1314,9 @@ UniValue CreateTokenOrNft(const RPCHelpMan& self, const JSONRPCRequest& request,
 
     LOCK(pwallet->cs_wallet);
 
+    EnsureSpendKeyAvailable(*pwallet);
     auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+    EnsureWalletIsUnlocked(*pwallet);
 
     std::map<std::string, UniValue> metadata;
     if (!request.params[0].isNull() && !request.params[0].get_obj().empty())
@@ -1311,7 +1351,6 @@ UniValue CreateTokenOrNft(const RPCHelpMan& self, const JSONRPCRequest& request,
     blsct::CreateTransactionData
         transactionData(tokenInfo);
 
-    EnsureWalletIsUnlocked(*pwallet);
     auto hash = blsct::SendTransaction(*pwallet, transactionData, false);
 
     UniValue ret{UniValue::VOBJ};
@@ -1325,7 +1364,8 @@ RPCHelpMan createnft()
 {
     return RPCHelpMan{
         "createnft",
-        "Submits a transaction creating a NFT\n",
+        "Submits a transaction creating a NFT\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {{
              "metadata",
              RPCArg::Type::OBJ_USER_KEYS,
@@ -1352,7 +1392,8 @@ RPCHelpMan createtoken()
 {
     return RPCHelpMan{
         "createtoken",
-        "Submits a transaction creating a token.\n",
+        "Submits a transaction creating a token.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {{
              "metadata",
              RPCArg::Type::OBJ_USER_KEYS,
@@ -1501,7 +1542,8 @@ RPCHelpMan minttoken()
 {
     return RPCHelpMan{
         "minttoken",
-        "Mints a certain amount of tokens to an address.\n",
+        "Mints a certain amount of tokens to an address.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {{
              "token_id",
              RPCArg::Type::STR_HEX,
@@ -1529,7 +1571,9 @@ RPCHelpMan minttoken()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+            EnsureWalletIsUnlocked(*pwallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
             const std::string address = request.params[1].get_str();
@@ -1554,8 +1598,6 @@ RPCHelpMan minttoken()
             blsct::CreateTransactionData
                 transactionData(token.info, mint_amount, address);
 
-            EnsureWalletIsUnlocked(*pwallet);
-
             auto hash = blsct::SendTransaction(*pwallet, transactionData, false);
 
             return hash;
@@ -1567,7 +1609,8 @@ static RPCHelpMan mintnft()
 {
     return RPCHelpMan{
         "mintnft",
-        "Mints a NFT to an address.\n",
+        "Mints a NFT to an address.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {{
              "token_id",
              RPCArg::Type::STR_HEX,
@@ -1608,7 +1651,9 @@ static RPCHelpMan mintnft()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
+            EnsureWalletIsUnlocked(*pwallet);
 
             uint256 token_id(ParseHashV(request.params[0], "token_id"));
             uint64_t nft_id = request.params[1].get_uint64();
@@ -1646,8 +1691,6 @@ static RPCHelpMan mintnft()
 
             blsct::CreateTransactionData
                 transactionData(token.info, nft_id, address, mapMetadata);
-
-            EnsureWalletIsUnlocked(*pwallet);
 
             auto hash = blsct::SendTransaction(*pwallet, transactionData, false);
 
@@ -2367,6 +2410,9 @@ RPCHelpMan stakelock()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
+
             UniValue address_amounts(UniValue::VOBJ);
             auto op_dest = pwallet->GetNewDestination(OutputType::BLSCT_STAKE, "Locked Stake");
             if (!op_dest) {
@@ -2382,8 +2428,6 @@ RPCHelpMan stakelock()
 
             blsct::CreateTransactionData transactionData(recipients[0].destination, recipients[0].nAmount, recipients[0].sMemo, TokenId(), blsct::CreateTransactionType::STAKED_COMMITMENT, Params().GetConsensus().nPePoSMinStakeAmount);
             transactionData.fConsolidateStakedCommitments = gArgs.GetBoolArg("-consolidatestakedcommitments", blsct::DEFAULT_CONSOLIDATE_STAKED_COMMITMENTS);
-
-            EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },
@@ -2430,6 +2474,9 @@ RPCHelpMan delegatestake()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
+
             BlstG1Point delegateKey;
             if (!IsHex(request.params[1].get_str()) || !delegateKey.SetVch(ParseHex(request.params[1].get_str())) || delegateKey.IsZero()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "delegate_pubkey is not a valid G1 point");
@@ -2465,8 +2512,6 @@ RPCHelpMan delegatestake()
             // delegated elsewhere stay untouched.
             transactionData.fConsolidateStakedCommitments = gArgs.GetBoolArg("-consolidatestakedcommitments", blsct::DEFAULT_CONSOLIDATE_STAKED_COMMITMENTS);
             transactionData.stakeDelegation = blsct::delegation::DelegationRequest{delegateKey, rewardAddress};
-
-            EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },
@@ -2507,6 +2552,9 @@ RPCHelpMan stakeunlock()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
+
             UniValue address_amounts(UniValue::VOBJ);
             // BLSCT_STAKE resolves to the single staking-account destination,
             // which is the same address stakelock writes to. Pass the same
@@ -2528,8 +2576,6 @@ RPCHelpMan stakeunlock()
 
             blsct::CreateTransactionData transactionData(recipients[0].destination, recipients[0].nAmount, recipients[0].sMemo, TokenId(), blsct::CreateTransactionType::STAKED_COMMITMENT_UNSTAKE, Params().GetConsensus().nPePoSMinStakeAmount);
             transactionData.fConsolidateStakedCommitments = gArgs.GetBoolArg("-consolidatestakedcommitments", blsct::DEFAULT_CONSOLIDATE_STAKED_COMMITMENTS);
-
-            EnsureWalletIsUnlocked(*pwallet);
 
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },
@@ -2855,6 +2901,9 @@ RPCHelpMan redelegatestake()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
+
             auto blsct_km = pwallet->GetBLSCTKeyMan();
             if (blsct_km == nullptr) {
                 throw JSONRPCError(RPC_WALLET_ERROR, "This wallet does not have BLSCT keys");
@@ -2920,8 +2969,6 @@ RPCHelpMan redelegatestake()
             transactionData.stakeDelegation = blsct::delegation::DelegationRequest{delegateKey, rewardAddress};
             transactionData.redelegateFromIds = fromIds;
 
-            EnsureWalletIsUnlocked(*pwallet);
-
             return blsct::SendTransaction(*pwallet, transactionData, verbose);
         },
     };
@@ -2954,6 +3001,9 @@ RPCHelpMan compounddelegations()
             pwallet->BlockUntilSyncedToCurrentChain();
 
             LOCK(pwallet->cs_wallet);
+
+            EnsureSpendKeyAvailable(*pwallet);
+            EnsureWalletIsUnlocked(*pwallet);
 
             auto blsct_km = pwallet->GetBLSCTKeyMan();
             if (blsct_km == nullptr) {
@@ -3015,8 +3065,6 @@ RPCHelpMan compounddelegations()
             transactionData.fConsolidateStakedCommitments = true;
             transactionData.stakeDelegation = target;
 
-            EnsureWalletIsUnlocked(*pwallet);
-
             return blsct::SendTransaction(*pwallet, transactionData, false);
         },
     };
@@ -3054,6 +3102,7 @@ RPCHelpMan consolidate()
 
             LOCK(pwallet->cs_wallet);
 
+            EnsureSpendKeyAvailable(*pwallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
 
             const int max_txs = request.params[0].isNull() ? 1 : request.params[0].getInt<int>();
@@ -3251,8 +3300,8 @@ RPCHelpMan listblsctunspent()
                                                                                  {RPCResult::Type::STR, "label", /*optional=*/true, "The associated label, or \"\" for the default label"},
                                                                                  {RPCResult::Type::STR_AMOUNT, "amount", "the transaction output amount in " + CURRENCY_UNIT},
                                                                                  {RPCResult::Type::NUM, "confirmations", "The number of confirmations"},
-                                                                                 {RPCResult::Type::BOOL, "spendable", "Whether the output may be selected for spending right now (depends on coin control / wallet state)"},
-                                                                                 {RPCResult::Type::BOOL, "signable", "Whether the wallet can derive a non-zero spending key for this output. Outputs imported via importblsctscript (e.g. HTLCs) are reported as signable=false because the wallet only holds view material for them."},
+                                                                                 {RPCResult::Type::BOOL, "spendable", "Whether the output may be selected for spending right now (depends on coin control / wallet state). Always false on an audit-key wallet, which has no private spend key."},
+                                                                                 {RPCResult::Type::BOOL, "signable", "Whether the wallet can derive a non-zero spending key for this output. Outputs imported via importblsctscript (e.g. HTLCs) are reported as signable=false because the wallet only holds view material for them. An audit-key wallet, which has no private spend key, reports false for every output."},
                                                                                  {RPCResult::Type::BOOL, "watchonly", "Whether this output matches an imported watch-only scriptPubKey (e.g. an HTLC added via importblsctscript) or pays a destination imported with importblsctdestination"},
                                                                                  {RPCResult::Type::STR, "scriptAddress", /*optional=*/true, "The decoded destination address for the output script, omitted when the script has no standard destination"},
                                                                                  {RPCResult::Type::STR_HEX, "scriptPubKey", "The scriptPubKey of the output"},
@@ -3358,6 +3407,10 @@ RPCHelpMan listblsctunspent()
 
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
 
+            // IsMine() calls an audit-key wallet's own outputs spendable
+            // too, as it has to for building unsigned transactions.
+            const bool lacks_spend_key = blsct_km->LacksSpendKeyByDesign();
+
             for (const wallet::COutput& out : vecOutputs) {
                 CTxDestination address = blsct_km->GetDestination(out.txout);
                 bool fValidAddress = address.index() > 0;
@@ -3414,10 +3467,10 @@ RPCHelpMan listblsctunspent()
                 // care about: "can this wallet produce a signature for this
                 // output?". It is true iff IsMineMode classified the output
                 // as one we own via a subaddress (or staked commitment) and
-                // can therefore derive a non-zero spending key.
+                // the wallet holds a spend key to derive the output's from.
                 const wallet::isminetype mine = pwallet->IsMine(out.txout);
-                const bool signable = (mine & (wallet::ISMINE_SPENDABLE_BLSCT | wallet::ISMINE_STAKED_COMMITMENT_BLSCT)) != 0;
-                entry.pushKV("spendable", out.spendable);
+                const bool signable = !lacks_spend_key && (mine & (wallet::ISMINE_SPENDABLE_BLSCT | wallet::ISMINE_STAKED_COMMITMENT_BLSCT)) != 0;
+                entry.pushKV("spendable", !lacks_spend_key && out.spendable);
                 entry.pushKV("signable", signable);
                 entry.pushKV("watchonly", (mine & wallet::ISMINE_WATCH_ONLY) != 0);
                 results.push_back(entry);
@@ -3500,14 +3553,6 @@ static RPCHelpMan setblsctseed()
     };
 }
 
-//! For RPCs that cannot work without the private spend key.
-static void EnsureSpendKeyAvailable(const blsct::KeyMan& blsct_km)
-{
-    if (blsct_km.LacksSpendKeyByDesign()) {
-        throw JSONRPCError(RPC_WALLET_ERROR, "This is a watch-only / audit-key wallet with no private spend key. Use the wallet that holds the spend key.");
-    }
-}
-
 RPCHelpMan createblsctbalanceproof()
 {
     return RPCHelpMan{
@@ -3538,7 +3583,7 @@ RPCHelpMan createblsctbalanceproof()
 
             LOCK(pwallet->cs_wallet);
 
-            EnsureSpendKeyAvailable(*pwallet->GetOrCreateBLSCTKeyMan());
+            EnsureSpendKeyAvailable(*pwallet);
 
             // The proof is signed with the output's spending key, which a
             // locked wallet cannot derive. Check under cs_wallet so a relock
@@ -5139,7 +5184,8 @@ RPCHelpMan deriveblsctspendingkey()
         "returns the private spending key needed to spend via the corresponding script branch.\n"
         "\nNOTE: this RPC only works correctly with the wallet's top-level (default) BLSCT address.\n"
         "Sub-addresses use a different spend-key point (D = sk + H(vk,i,j)·G) and will not derive\n"
-        "the correct spending key with this call.\n",
+        "the correct spending key with this call.\n" +
+            wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"blinding_key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The 32-byte blinding key (hex) used when creating the HTLC output"},
             {"address", RPCArg::Type::STR, RPCArg::Optional::NO, "The BLSCT address to derive the spending key for (must be owned by this wallet)"},
@@ -5153,8 +5199,11 @@ RPCHelpMan deriveblsctspendingkey()
             if (!pwallet) return UniValue::VNULL;
 
             LOCK(pwallet->cs_wallet);
+            EnsureSpendKeyAvailable(*pwallet);
             auto blsct_km = pwallet->GetOrCreateBLSCTKeyMan();
-            EnsureSpendKeyAvailable(*blsct_km);
+            // A locked wallet cannot derive the key; without this the failure
+            // below blames the address.
+            EnsureWalletIsUnlocked(*pwallet);
 
             auto blinding_key_bytes = ParseHex(request.params[0].get_str());
             if (blinding_key_bytes.size() != 32) {
@@ -5371,6 +5420,8 @@ RPCHelpMan signblsctoutput()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             std::shared_ptr<wallet::CWallet> const pwallet = wallet::GetWalletForJSONRPCRequest(request);
             if (!pwallet) return UniValue::VNULL;
+
+            EnsureSpendKeyAvailable(*pwallet);
 
             // The blinding scalar is a secret of the sender, so this refuses
             // on a locked wallet even when the persisted fast path would have
