@@ -116,6 +116,29 @@ typename SetMemProofProver<Blst>::Points SetMemProofProver<Blst>::ExtendYs(
 );
 
 template <typename T>
+typename T::Point SetMemProofProver<T>::ComputePhi(
+    const SetMemProofSetup<T>& setup,
+    const Scalar& m,
+    const Scalar& f,
+    const blsct::Message& eta_phi
+) {
+    auto gens = setup.Gf().GetInstance(eta_phi);
+    // generators are swapped to make set mem proof
+    // work with proof of stake. originally in PoS paper
+    // h3 = G and g2 = H
+    const Point& g2 = gens.G;
+    const Point& h3 = gens.H;
+    return h3 * f + g2 * m;
+}
+template
+Blst::Point SetMemProofProver<Blst>::ComputePhi(
+    const SetMemProofSetup<Blst>& setup,
+    const Scalar& m,
+    const Scalar& f,
+    const blsct::Message& eta_phi
+);
+
+template <typename T>
 SetMemProof<T> SetMemProofProver<T>::Prove(
     const SetMemProofSetup<T>& setup,
     const Points& Ys_src,
@@ -209,7 +232,7 @@ SetMemProof<T> SetMemProofProver<T>::Prove(
     Point S3 = h3 * r_tau + g2 * r_beta;
 
     // Set element image
-    Point phi = h3 * f + g2 * m;
+    Point phi = ComputePhi(setup, m, f, eta_phi);
 
     // Challenge 1
     auto fiat_shamir = GenInitialFiatShamir(

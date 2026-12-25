@@ -35,6 +35,12 @@ struct PosBlockSetup : public TestBLSCTChain100Setup {
     BlstScalar m_stake_value;
     BlstScalar m_stake_gamma;
 
+    // These cases are about the proof itself, and some blocks here have no
+    // proof at all, so keep the coinbase commitment to phi
+    // (nPoSPhiCommitmentHeight) out of the way; pos_phi_commitment_tests and
+    // blsct_pos_phi_commitment.py cover it.
+    PosBlockSetup() : TestBLSCTChain100Setup(blsct::SubAddress(), ChainType::BLSCTREGTEST, {"-posphicommitheight=1000000"}) {}
+
     //! Put enough staked commitments in the UTXO set to prove membership over.
     void AddStake()
     {

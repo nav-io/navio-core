@@ -58,6 +58,13 @@ bool KernelHashBindsPosProof(const CBlockIndex* pindexPrev, const Consensus::Par
 // header-hash seed supplied by the caller. `header_hash_fallback` is the
 // grindable legacy seed (block header hash) used only before V2 activation.
 uint256 CalculateStakeRingSeed(const CBlockIndex* pindexPrev, const uint256& header_hash_fallback, const uint32_t& block_time, const Consensus::Params& params);
+
+// Whether a PoS block on top of pindexPrev must carry the coinbase commitment
+// to its proof's phi (see PosPhiCommitmentScript in helpers.h): from
+// nPoSPhiCommitmentHeight, and only where the V2 kernel is active, since only
+// there does phi not depend on the block's transactions (V2 eta_phi is derived
+// from pindexPrev alone), which is what lets the coinbase commit to it.
+bool PosPhiCommitmentRequired(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 } // namespace blsct
 
 #endif // NAVIO_BLSCT_POS_POS_H

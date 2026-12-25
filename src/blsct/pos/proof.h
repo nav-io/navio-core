@@ -116,6 +116,11 @@ public:
     static bool VerifyKernelHash(const RangeProof& range_proof, const uint256& kernel_hash, const unsigned int& next_target, const blsct::Message& eta_phi, const Point& phi, bool transcript_v2 = false);
     static bool VerifyKernelHash(const RangeProof& range_proof, const uint64_t& min_value, const blsct::Message& eta_phi, const Point& phi, bool transcript_v2 = false);
 
+    // The `phi` (setMemProof.phi) that a proof built from the staked
+    // commitment opening (m, f) under `eta_phi` carries. Lets a staker commit
+    // to phi in the coinbase before building the proof.
+    static Point CalculatePhi(const Scalar& m, const Scalar& f, const blsct::Message& eta_phi);
+
     static uint256 CalculateMinValue(const uint256& kernel_hash, const unsigned int& next_target);
     static uint64_t SaturateToU64(const uint256& v);
 

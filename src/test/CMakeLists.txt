@@ -62,6 +62,7 @@ add_executable(test_navio
   blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
+  blsct/pos/pos_phi_commitment_tests.cpp
   blsct/pos/pos_spacing_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_logic_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_tests.cpp
