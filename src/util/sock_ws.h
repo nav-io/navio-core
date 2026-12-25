@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 /**
@@ -26,7 +28,9 @@
  * into unmasked binary frames.
  *
  * Supported: the HTTP/1.1 upgrade handshake, binary and continuation frames
- * (payloads are just appended), ping (answered with pong), pong (ignored) and
+ * (payloads are just appended), ping (answered with pong; several pings read
+ * in one `Recv()` get a single pong for the last one, as RFC 6455 section
+ * 5.5.3 allows, so a ping flood costs one write per read), pong (ignored) and
  * close (answered with close, then reported as EOF). Client frames must be
  * masked. Rejected as protocol errors: text frames, unmasked client frames,
  * RSV bits (no extensions are ever negotiated), unknown opcodes, fragmented or
@@ -113,6 +117,16 @@ protected:
     virtual ssize_t RawSend(const void* data, size_t len, int flags) const { return Sock::Send(data, len, flags); }
     virtual ssize_t RawRecv(void* buf, size_t len, int flags) const { return Sock::Recv(buf, len, flags); }
 
+    // Handshake policy. Not protocol state: it stays with this object when a
+    // plain Sock is moved in, and is taken over from a WebSocketSock.
+
+    //! Refuse an upgrade request that carries an `Origin` header, i.e. one
+    //! made by a web page (browsers always send it; other clients need not).
+    bool m_refuse_origin{false};
+    //! Close a refused handshake without the `400 Bad Request` reply, so the
+    //! port does not identify itself as an HTTP server to whoever sends junk.
+    bool m_silent_reject{false};
+
 private:
     enum class RecvState {
         HANDSHAKE,       //!< Reading the HTTP upgrade request.
@@ -139,6 +153,11 @@ private:
     //! MAX_CONTROL_QUEUE_BYTES (a peer flooding pings without reading); the
     //! caller must then fail the connection.
     [[nodiscard]] bool QueueControlFrame(uint8_t opcode, Span<const uint8_t> payload) const;
+    //! Queue the pong owed for the last ping seen, if any. Same return value
+    //! as QueueControlFrame().
+    [[nodiscard]] bool QueuePendingPong() const;
+    //! Reply to a refused handshake (unless m_silent_reject) and fail.
+    void RejectHandshake() const;
     //! Drop the already-sent prefix of m_send_pending so a slow (not stuck)
     //! peer does not accumulate flushed bytes without bound.
     void CompactSendPrefix() const;
@@ -176,12 +195,98 @@ private:
     mutable std::vector<uint8_t> m_app_out;
     mutable size_t m_app_out_pos{0};
     mutable std::vector<uint8_t> m_raw_buf;
+    //! Payload of the last ping not answered yet; queued once per Recv().
+    mutable std::optional<std::vector<uint8_t>> m_pending_pong;
 
     // Send side.
     mutable std::vector<uint8_t> m_send_pending;
     mutable size_t m_send_pending_pos{0};
     mutable std::vector<uint8_t> m_control_out;
     mutable size_t m_frame_remaining{0};
+};
+
+/**
+ * An accepted socket on a regular P2P listener that carries either the plain
+ * P2P byte stream (v1 or v2) or a WebSocket connection (-p2pws), told apart by
+ * the first bytes the client sends.
+ *
+ * A WebSocket client opens with its HTTP upgrade request, "GET ". A v1 peer
+ * opens with the network magic, which is never "GET ". A v2 (BIP324) peer
+ * opens with 64 pseudorandom bytes; Navio's initiators never pick an
+ * encoding that starts with "GET " (see V2Transport), and for any other
+ * implementation the chance is 2^-32 per connection.
+ *
+ * Until the first `WEBSOCKET_PREFIX.size()` bytes have either matched the
+ * prefix or diverged from it, `Recv()` buffers what it reads and reports
+ * `WSAEWOULDBLOCK`, and `Send()` refuses to write (an inbound peer never
+ * speaks first: a v1 node waits for the peer's version and a v2 responder for
+ * its key). Then:
+ * - plain: the buffered bytes are handed back first, followed by the raw
+ *   stream; `Send()` writes raw. Nothing of the WebSocket layer is involved.
+ * - WebSocket: the buffered bytes are fed to the `WebSocketSock` decoder, which
+ *   then behaves exactly as on a dedicated -p2pwsbind listener.
+ *
+ * The buffer never holds more than `WEBSOCKET_PREFIX.size()` bytes and
+ * `CConnman` reads with a 64 KiB buffer, which drains it in one call, so no
+ * bytes are left where `Wait()` on the file descriptor cannot see them.
+ *
+ * Same external synchronisation requirement as `WebSocketSock`.
+ */
+class P2PSniffSock : public WebSocketSock
+{
+public:
+    /** The first bytes of a WebSocket upgrade request. */
+    static constexpr std::string_view WEBSOCKET_PREFIX{"GET "};
+
+    /**
+     * @param[in] refuse_origin Refuse WebSocket upgrades that carry an
+     *            `Origin` header (made by a web page). Set for peers on a
+     *            loopback or private address, which a page the user visits
+     *            must not be able to reach (see `-p2pwsallowlocalorigin`).
+     *
+     * A refused or malformed upgrade request is closed without a reply.
+     */
+    explicit P2PSniffSock(std::unique_ptr<Sock>&& inner, bool refuse_origin = false);
+
+    ~P2PSniffSock() override = default;
+
+    /** Take over `other`'s file descriptor and, if it is a `P2PSniffSock`, its detection state. */
+    P2PSniffSock& operator=(Sock&& other) override;
+
+    [[nodiscard]] ssize_t Send(const void* data, size_t len, int flags) const override;
+    [[nodiscard]] ssize_t Recv(void* buf, size_t len, int flags) const override;
+
+    /** Whether the connection has been classified. */
+    [[nodiscard]] bool Decided() const { return m_mode != Mode::UNDECIDED; }
+    /** Whether the connection was classified as WebSocket. */
+    [[nodiscard]] bool IsWebSocket() const { return m_mode == Mode::WEBSOCKET; }
+
+protected:
+    /** Construct from a raw file descriptor; used by test mocks. */
+    explicit P2PSniffSock(SOCKET s, bool refuse_origin = false);
+
+    /** I/O on the underlying TCP socket, in every mode. Overridden by test mocks. */
+    virtual ssize_t WireSend(const void* data, size_t len, int flags) const { return Sock::Send(data, len, flags); }
+    virtual ssize_t WireRecv(void* buf, size_t len, int flags) const { return Sock::Recv(buf, len, flags); }
+
+    // The WebSocket decoder's transport: the buffered prefix, then the wire.
+    ssize_t RawSend(const void* data, size_t len, int flags) const override { return WireSend(data, len, flags); }
+    ssize_t RawRecv(void* buf, size_t len, int flags) const override;
+
+private:
+    enum class Mode {
+        UNDECIDED, //!< Fewer than WEBSOCKET_PREFIX.size() bytes seen, all matching it.
+        PLAIN,     //!< Ordinary P2P stream.
+        WEBSOCKET, //!< WebSocket connection.
+    };
+
+    /** Copy (and unless peeking, consume) buffered prefix bytes. */
+    size_t DrainSniffed(void* buf, size_t len, bool peek) const;
+
+    mutable Mode m_mode{Mode::UNDECIDED};
+    //! Bytes read while classifying; handed on before anything else is read.
+    mutable std::vector<uint8_t> m_sniff_buf;
+    mutable size_t m_sniff_pos{0};
 };
 
 #endif // BITCOIN_UTIL_SOCK_WS_H

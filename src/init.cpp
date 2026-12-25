@@ -650,7 +650,9 @@ void SetupServerArgs(ArgsManager& argsman)
     argsman.AddArg("-torpassword=<pass>", "Tor control port password (default: empty)", ArgsManager::ALLOW_ANY | ArgsManager::SENSITIVE, OptionsCategory::CONNECTION);
     argsman.AddArg("-natpmp", strprintf("Use NAT-PMP to map the listening port (default: %s)", DEFAULT_NATPMP ? "1 when listening and no -proxy" : "0"), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-p2pwsbind=<addr>[:<port>]", "Additionally listen on the given address for P2P connections carried over WebSocket (RFC 6455), so that browser-based clients can connect as ordinary inbound peers. Use [host]:port notation for IPv6. The listener speaks plain ws:// only; front it with a TLS-terminating reverse proxy for wss://. A non-loopback address (including a private LAN one) is advertised with NODE_P2P_WS, over clearnet connections that are not made through a proxy, and peers dial it at the address they see us on, which behind NAT needs the port forwarded. Can be specified multiple times (default: none)", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
-    argsman.AddArg("-p2pwsexternal=<url>", "Public ws:// or wss:// URL of the -p2pwsbind listener when it sits behind a reverse proxy (e.g. wss://node.example.com/p2p). Announced to peers together with its port, and required to advertise NODE_P2P_WS when every -p2pwsbind address is loopback. Set it when the listener is on a private address that is not port-forwarded. Only announced over clearnet connections, and not over outbound connections made through a proxy (default: none)", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pws", strprintf("Also accept P2P connections carried over WebSocket (RFC 6455) on the regular P2P listeners (onion ones included), told apart from ordinary peers by their first bytes, so browser-based clients can connect without a separate port. Plain ws://, no TLS, like -p2pwsbind. Advertised with NODE_P2P_WS when listening on a non-loopback address. Not offered on a -whitebind that grants permissions, nor to addresses that -whitelist grants permissions, since a WebSocket peer never gets any; use -p2pwsbind for those. Browsers (requests with an Origin header) are refused from loopback, private and CJDNS addresses and from this machine's own addresses (public ones included) unless -p2pwsallowlocalorigin is set (default: %u)", DEFAULT_P2P_WS), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwsallowlocalorigin", strprintf("Accept WebSocket upgrades that carry an Origin header, i.e. that a web page made, on the P2P port (-p2pws) from loopback, private and CJDNS addresses and from this machine's own addresses too. By default they are refused there, because any page the user visits could otherwise reach a node on this machine or its LAN. Needed for a reverse proxy on such an address that forwards browsers to the P2P port, for browsers on the LAN or reaching an onion bind, and for non-browser clients on such an address that send Origin. Does not affect -p2pwsbind (default: %u)", DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pwsexternal=<url>", "Public ws:// or wss:// URL of the WebSocket listener (-p2pwsbind, or the P2P port with -p2pws) when it sits behind a reverse proxy (e.g. wss://node.example.com/p2p). Announced to peers together with its port, and required to advertise NODE_P2P_WS when every listener address is loopback. Set it when the listener is on a private address that is not port-forwarded. Only announced over clearnet connections, and not over outbound connections made through a proxy (default: none)", ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
     argsman.AddArg("-whitebind=<[permissions@]addr>", "Bind to the given address and add permission flags to the peers connecting to it. "
         "Use [host]:port notation for IPv6. Allowed permissions: " + Join(NET_PERMISSIONS_DOC, ", ") + ". "
         "Specify multiple permissions separated by commas (default: download,noban,mempool,relay). Can be specified multiple times.", ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
@@ -1365,8 +1367,10 @@ bool AppInitMain(NodeContext& node)
 
     // WebSocket listener announcement (NODE_P2P_WS + wsendpoint). The port is
     // the public one: from -p2pwsexternal when proxied, else the first
-    // -p2pwsbind that is not loopback-only.
-    if (args.IsArgSet("-p2pwsbind")) {
+    // -p2pwsbind that is not loopback-only, else (-p2pws) the first regular
+    // P2P listener that is not loopback-only.
+    const bool ws_on_p2p_port{args.GetBoolArg("-p2pws", DEFAULT_P2P_WS) && args.GetBoolArg("-listen", DEFAULT_LISTEN)};
+    if (args.IsArgSet("-p2pwsbind") || ws_on_p2p_port) {
         const uint16_t default_ws_port =
             static_cast<uint16_t>(args.GetIntArg("-port", Params().GetDefaultPort()));
         const std::string ws_external{args.GetArg("-p2pwsexternal", "")};
@@ -1385,15 +1389,70 @@ bool AppInitMain(NodeContext& node)
                     break;
                 }
             }
+            if (peerman_opts.ws_port == 0 && ws_on_p2p_port) {
+                // Only listeners that offer WebSocket count: -bind (onion
+                // ones are for Tor only) and -whitebind without permissions.
+                // A -whitebind that grants any (noban included, whose port
+                // GetListenPort() never advertises either) never sniffs.
+                const bool bind_on_any{args.GetArgs("-bind").empty() && args.GetArgs("-whitebind").empty()};
+                std::vector<CService> p2p_binds;
+                for (const std::string& bind_arg : args.GetArgs("-bind")) {
+                    const auto eq{bind_arg.rfind('=')};
+                    if (eq != std::string::npos && bind_arg.substr(eq + 1) == "onion") continue; // Tor only
+                    if (auto bind_addr{Lookup(bind_arg.substr(0, eq), default_ws_port, /*fAllowLookup=*/false)}) p2p_binds.push_back(*bind_addr);
+                }
+                for (const std::string& whitebind_arg : args.GetArgs("-whitebind")) {
+                    NetWhitebindPermissions whitebind;
+                    bilingual_str error;
+                    if (!NetWhitebindPermissions::TryParse(whitebind_arg, whitebind, error)) continue;
+                    if (whitebind.m_flags == NetPermissionFlags::None) {
+                        p2p_binds.push_back(whitebind.m_service);
+                    } else {
+                        peerman_opts.ws_excluded_binds.push_back(whitebind.m_service);
+                    }
+                }
+                if (bind_on_any) {
+                    peerman_opts.ws_port = default_ws_port;
+                } else {
+                    for (const CService& bind_addr : p2p_binds) {
+                        if (bind_addr.IsBindAny() || !bind_addr.IsLocal()) {
+                            peerman_opts.ws_port = bind_addr.GetPort();
+                            break;
+                        }
+                    }
+                }
+                // The endpoint is the P2P port itself, so announce the port
+                // of the address we advertise to each peer (-externalip,
+                // NAT-PMP), falling back to the listener's.
+                peerman_opts.ws_port_is_p2p_port = peerman_opts.ws_port != 0;
+            }
             if (peerman_opts.ws_port == 0) {
-                LogPrintf("WebSocket listener is loopback-only and -p2pwsexternal is unset; not advertising NODE_P2P_WS\n");
+                LogPrintf("No WebSocket listener on a non-loopback address and -p2pwsexternal is unset; not advertising NODE_P2P_WS\n");
+            }
+        }
+        if (!ws_external.empty() && !args.IsArgSet("-p2pwsbind")) {
+            // -p2pwsexternal then names a reverse proxy in front of the P2P
+            // port. Its connections come from the proxy's address, typically
+            // loopback, where two things can refuse them.
+            for (const std::string& net : args.GetArgs("-whitelist")) {
+                NetWhitelistPermissions subnet;
+                bilingual_str error;
+                if (!NetWhitelistPermissions::TryParse(net, subnet, error)) continue;
+                if (subnet.m_flags == NetPermissionFlags::None) continue;
+                if (subnet.m_subnet.Match(LookupNumeric("127.0.0.1")) || subnet.m_subnet.Match(LookupNumeric("::1"))) {
+                    InitWarning(strprintf(_("-whitelist=%s grants permissions to loopback, and WebSocket is never accepted on the P2P port from such an address, so a reverse proxy on this machine for -p2pwsexternal cannot reach it. Use -p2pwsbind for the proxy."), net));
+                    break;
+                }
+            }
+            if (!args.GetBoolArg("-p2pwsallowlocalorigin", DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN)) {
+                LogPrintf("Note: browser WebSocket connections that a reverse proxy forwards to the P2P port from a loopback or private address are refused unless -p2pwsallowlocalorigin is set (or use -p2pwsbind)\n");
             }
         }
         if (peerman_opts.ws_port != 0) {
             nLocalServices = ServiceFlags(nLocalServices | NODE_P2P_WS);
         }
     } else if (args.IsArgSet("-p2pwsexternal")) {
-        return InitError(Untranslated("-p2pwsexternal requires -p2pwsbind"));
+        return InitError(Untranslated("-p2pwsexternal requires -p2pwsbind, or -p2pws with -listen"));
     }
 
     {
@@ -2709,6 +2768,8 @@ bool AppInitMain(NodeContext& node)
     // If the user did not specify -bind= or -whitebind= then we bind
     // on any address - 0.0.0.0 (IPv4) and :: (IPv6).
     connOptions.bind_on_any = args.GetArgs("-bind").empty() && args.GetArgs("-whitebind").empty();
+    connOptions.ws_on_p2p_port = args.GetBoolArg("-p2pws", DEFAULT_P2P_WS);
+    connOptions.ws_allow_local_origin = args.GetBoolArg("-p2pwsallowlocalorigin", DEFAULT_P2P_WS_ALLOW_LOCAL_ORIGIN);
 
     // Emit a warning if a bad port is given to -port= but only if -bind and -whitebind are not
     // given, because if they are, then -port= is ignored.

@@ -227,7 +227,8 @@ P2P and network changes
   The bit is set when a `-p2pwsbind` address is not loopback-only, or when the
   new `-p2pwsexternal=<ws(s)://host[:port][/path]>` option names the public URL
   (its port, or 80/443 by scheme, is the one announced). A loopback-only
-  listener without `-p2pwsexternal` is not advertised. `wsendpoint` is not sent
+  `-p2pwsbind` listener without `-p2pwsexternal` does not set the bit itself;
+  see also `-p2pws`, which advertises the P2P port. `wsendpoint` is not sent
   over Tor, I2P or CJDNS connections, nor over outbound connections made
   through a proxy. The `NODE_P2P_WS` bit is likewise left out of the `version`
   message (and of the node's own address advertised) on those connections.
@@ -1379,7 +1380,8 @@ Startup options
 - `-peeroutkeys` (default off): serve per-block BLSCT output keys to light
   wallets (`NODE_OUTKEYS`). Incompatible with `-prune`.
 - `-p2pwsexternal=<url>`: the public `ws://` or `wss://` URL of the
-  `-p2pwsbind` listener when it sits behind a reverse proxy.
+  WebSocket listener (`-p2pwsbind`, or the P2P port with `-p2pws`) when it
+  sits behind a reverse proxy.
 - `-blsctpadoutputs` (wallet, default `1`): always give an ordinary BLSCT send
   a change output (see [BLSCT wallet](#transaction-shape)).
 - `navio-staker -signetblockkey=<hex>`: the key that signs each staked block on

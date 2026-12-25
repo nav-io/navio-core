@@ -439,7 +439,8 @@ enum ServiceFlags : uint64_t {
     NODE_OUTKEYS = (1 << 28),
 
     // NODE_P2P_WS advertises that the node accepts P2P connections carried
-    // over WebSocket (-p2pwsbind), so browser and other WebSocket-only clients
+    // over WebSocket (on the P2P port with -p2pws, or on a -p2pwsbind
+    // listener), so browser and other WebSocket-only clients
     // know they can dial it. A service bit cannot carry a port, so a node that
     // sets it also sends a `wsendpoint` message right after the version
     // handshake with the port (and, when fronted by a reverse proxy, the full

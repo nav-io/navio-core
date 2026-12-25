@@ -213,6 +213,13 @@ static constexpr size_t MAX_BLOCK_COMPONENT_LISTS{16};
  *  full block instead. */
 static constexpr size_t MAX_BLOCK_COMPONENT_BYTES{2 * MAX_BLOCK_WEIGHT / WITNESS_SCALE_FACTOR};
 
+bool IsWsExcludedBind(const std::vector<CService>& excluded_binds, const CService& local)
+{
+    return std::any_of(excluded_binds.begin(), excluded_binds.end(), [&](const CService& bind) {
+        return bind.IsBindAny() ? bind.GetPort() == local.GetPort() : bind == local;
+    });
+}
+
 // Internal stuff
 namespace {
 /** Blocks that are in flight, and that are in the queue to be downloaded. */
@@ -4068,7 +4075,18 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // exactly where we offered the bit, which InitializeNode withholds
         // wherever MayAnnounceWsEndpoint says no.
         if (m_opts.ws_port != 0 && (peer->m_our_services & NODE_P2P_WS)) {
-            MakeAndPushMessage(pfrom, NetMsgType::WSENDPOINT, m_opts.ws_port, m_opts.ws_url);
+            uint16_t ws_port{m_opts.ws_port};
+            if (m_opts.ws_port_is_p2p_port) {
+                // The port we advertise for P2P to this peer, which differs
+                // from the listener's with -externalip=addr:port or NAT-PMP.
+                // An invalid address is GetLocalAddress()'s fallback, which
+                // carries no such knowledge.
+                const CService local{GetLocalAddress(pfrom)};
+                if (local.IsValid() && local.GetPort() != 0 && !IsWsExcludedBind(m_opts.ws_excluded_binds, local)) {
+                    ws_port = local.GetPort();
+                }
+            }
+            MakeAndPushMessage(pfrom, NetMsgType::WSENDPOINT, ws_port, m_opts.ws_url);
         }
 
         pfrom.fSuccessfullyConnected = true;

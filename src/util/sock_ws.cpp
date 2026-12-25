@@ -108,7 +108,11 @@ WebSocketSock& WebSocketSock::operator=(Sock&& other)
     // accepted one, a WebSocketSock hands over its state and is left fresh.
     WebSocketSock fresh{INVALID_SOCKET};
     SwapProtocolState(fresh);
-    if (auto* const ws{dynamic_cast<WebSocketSock*>(&other)}) SwapProtocolState(*ws);
+    if (auto* const ws{dynamic_cast<WebSocketSock*>(&other)}) {
+        SwapProtocolState(*ws);
+        m_refuse_origin = ws->m_refuse_origin;
+        m_silent_reject = ws->m_silent_reject;
+    }
     Sock::operator=(std::move(other));
     return *this;
 }
@@ -126,6 +130,7 @@ void WebSocketSock::SwapProtocolState(WebSocketSock& other)
     std::swap(m_app_out, other.m_app_out);
     std::swap(m_app_out_pos, other.m_app_out_pos);
     std::swap(m_raw_buf, other.m_raw_buf);
+    std::swap(m_pending_pong, other.m_pending_pong);
     std::swap(m_send_pending, other.m_send_pending);
     std::swap(m_send_pending_pos, other.m_send_pending_pos);
     std::swap(m_control_out, other.m_control_out);
@@ -175,6 +180,21 @@ bool WebSocketSock::QueueControlFrame(uint8_t opcode, Span<const uint8_t> payloa
     dest.insert(dest.end(), hdr.begin(), hdr.end());
     dest.insert(dest.end(), payload.begin(), payload.end());
     return true;
+}
+
+bool WebSocketSock::QueuePendingPong() const
+{
+    if (!m_pending_pong) return true;
+    const std::vector<uint8_t> payload{std::move(*m_pending_pong)};
+    m_pending_pong.reset();
+    return QueueControlFrame(OPCODE_PONG, payload);
+}
+
+void WebSocketSock::RejectHandshake() const
+{
+    if (m_silent_reject) return;
+    QueueRaw(MakeUCharSpan(HTTP_400_RESPONSE));
+    (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
 }
 
 bool WebSocketSock::FlushPending(int flags) const
@@ -303,8 +323,12 @@ ssize_t WebSocketSock::Recv(void* buf, size_t len, int flags) const
         return 0;
     }
 
-    const bool ok{Consume(m_raw_buf.data(), static_cast<size_t>(got))};
+    bool ok{Consume(m_raw_buf.data(), static_cast<size_t>(got))};
+    // Answer the pings of this read with one pong and one write, however
+    // many there were: a flood of tiny pings must not cost a send() each.
+    if (ok && !QueuePendingPong()) ok = false;
     if (!ok) m_recv_state = RecvState::FAILED;
+    (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
 
     // Hand over whatever was decoded before an error or close; the error/EOF
     // is sticky and will be reported on the next call.
@@ -340,14 +364,12 @@ bool WebSocketSock::Consume(const uint8_t* data, size_t len) const
             if (request_len == 0 && m_hs_buf.size() <= MAX_HANDSHAKE_BYTES) break; // need more bytes
             if (request_len == 0 || request_len > MAX_HANDSHAKE_BYTES) {
                 LogPrint(BCLog::NET, "websocket: handshake request exceeds %u bytes\n", MAX_HANDSHAKE_BYTES);
-                QueueRaw(MakeUCharSpan(HTTP_400_RESPONSE));
-                (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
+                RejectHandshake();
                 return false;
             }
             const std::string_view request{reinterpret_cast<const char*>(m_hs_buf.data()), request_len};
             if (!ProcessHandshake(request)) {
-                QueueRaw(MakeUCharSpan(HTTP_400_RESPONSE));
-                (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
+                RejectHandshake();
                 return false;
             }
             m_hs_ok = true;
@@ -460,6 +482,17 @@ bool WebSocketSock::ProcessHandshake(std::string_view request) const
     // Sec-WebSocket-Extensions and Sec-WebSocket-Protocol are deliberately
     // ignored: no extension is ever negotiated and no subprotocol is required.
 
+    // Browsers send Origin with every WebSocket handshake and apply no
+    // same-origin policy to it, so any page could otherwise talk to a node on
+    // the visitor's own machine or LAN. Its mere presence is what counts: a
+    // DNS-rebound page still names its own origin, and "null" (sandboxed
+    // frames, file://) is a browser too.
+    if (m_refuse_origin && headers.contains("origin")) {
+        LogPrint(BCLog::NET, "websocket: refusing upgrade with Origin '%s' from a local address (see -p2pwsallowlocalorigin)\n",
+                 SanitizeString(std::string{get("origin")}));
+        return false;
+    }
+
     const std::string response{
         "HTTP/1.1 101 Switching Protocols\r\n"
         "Upgrade: websocket\r\n"
@@ -558,13 +591,16 @@ bool WebSocketSock::ProcessControlFrame() const
 
     switch (m_opcode) {
     case OPCODE_PING:
-        // A peer that pings without draining our pongs is a memory-DoS; a
-        // full control queue fails the connection rather than buffering more.
-        if (!QueueControlFrame(OPCODE_PONG, payload)) return false;
-        break;
+        // Answered once Recv() has consumed everything it read, and only for
+        // the last ping of that read (QueuePendingPong()).
+        m_pending_pong = std::move(payload);
+        m_recv_state = RecvState::FRAME_HEADER;
+        return true;
     case OPCODE_PONG:
         break;
     case OPCODE_CLOSE: {
+        // The pong owed for an earlier ping goes out before our close.
+        (void)QueuePendingPong();
         // Echo the status code (if any) back and report EOF to the caller.
         const Span<const uint8_t> status{payload.data(), payload.size() >= 2 ? size_t{2} : size_t{0}};
         (void)QueueControlFrame(OPCODE_CLOSE, status); // best-effort; we are closing regardless
@@ -573,7 +609,99 @@ bool WebSocketSock::ProcessControlFrame() const
         return true;
     }
     }
+    // An unsolicited pong needs no reply. Nothing is flushed here: Recv()
+    // flushes once after consuming the whole read, so a flood of pongs to a
+    // client that has stopped reading does not cost a failing send() each.
     m_recv_state = RecvState::FRAME_HEADER;
-    (void)FlushPending(MSG_NOSIGNAL | MSG_DONTWAIT);
     return true;
+}
+
+P2PSniffSock::P2PSniffSock(std::unique_ptr<Sock>&& inner, bool refuse_origin) : WebSocketSock{std::move(inner)}
+{
+    m_refuse_origin = refuse_origin;
+    m_silent_reject = true;
+}
+
+P2PSniffSock::P2PSniffSock(SOCKET s, bool refuse_origin) : WebSocketSock{s}
+{
+    m_refuse_origin = refuse_origin;
+    m_silent_reject = true;
+}
+
+P2PSniffSock& P2PSniffSock::operator=(Sock&& other)
+{
+    if (&other == this) return *this;
+    Mode mode{Mode::UNDECIDED};
+    std::vector<uint8_t> sniffed;
+    size_t pos{0};
+    if (auto* const sniff{dynamic_cast<P2PSniffSock*>(&other)}) {
+        mode = std::exchange(sniff->m_mode, Mode::UNDECIDED);
+        sniffed = std::exchange(sniff->m_sniff_buf, {});
+        pos = std::exchange(sniff->m_sniff_pos, 0);
+    }
+    WebSocketSock::operator=(std::move(other));
+    m_mode = mode;
+    m_sniff_buf = std::move(sniffed);
+    m_sniff_pos = pos;
+    return *this;
+}
+
+size_t P2PSniffSock::DrainSniffed(void* buf, size_t len, bool peek) const
+{
+    const size_t n{std::min(len, m_sniff_buf.size() - m_sniff_pos)};
+    if (n == 0) return 0;
+    std::memcpy(buf, m_sniff_buf.data() + m_sniff_pos, n);
+    if (!peek) m_sniff_pos += n;
+    return n;
+}
+
+ssize_t P2PSniffSock::RawRecv(void* buf, size_t len, int flags) const
+{
+    // WebSocketSock::Recv() never peeks, so the prefix is simply consumed.
+    if (const size_t n{DrainSniffed(buf, len, /*peek=*/false)}; n > 0) return static_cast<ssize_t>(n);
+    return WireRecv(buf, len, flags);
+}
+
+ssize_t P2PSniffSock::Send(const void* data, size_t len, int flags) const
+{
+    switch (m_mode) {
+    case Mode::PLAIN: return WireSend(data, len, flags);
+    case Mode::WEBSOCKET: return WebSocketSock::Send(data, len, flags);
+    case Mode::UNDECIDED: break;
+    }
+    // Writing before the client has identified itself could corrupt a
+    // WebSocket handshake; CConnman never does it for an inbound peer.
+    SetLastNetError(WSAEWOULDBLOCK);
+    return -1;
+}
+
+ssize_t P2PSniffSock::Recv(void* buf, size_t len, int flags) const
+{
+    if (m_mode == Mode::UNDECIDED) {
+        if (flags & MSG_PEEK) {
+            // A peek must not move the classification forward.
+            SetLastNetError(WSAEWOULDBLOCK);
+            return -1;
+        }
+        uint8_t chunk[WEBSOCKET_PREFIX.size()];
+        const size_t want{WEBSOCKET_PREFIX.size() - m_sniff_buf.size()};
+        const ssize_t got{WireRecv(chunk, want, flags)};
+        if (got <= 0) return got; // EOF or error (including would-block).
+        m_sniff_buf.insert(m_sniff_buf.end(), chunk, chunk + got);
+        if (!std::equal(m_sniff_buf.begin(), m_sniff_buf.end(), WEBSOCKET_PREFIX.begin())) {
+            m_mode = Mode::PLAIN;
+        } else if (m_sniff_buf.size() == WEBSOCKET_PREFIX.size()) {
+            m_mode = Mode::WEBSOCKET;
+            LogPrint(BCLog::NET, "websocket: upgrade request on the P2P port\n");
+        } else {
+            SetLastNetError(WSAEWOULDBLOCK);
+            return -1;
+        }
+    }
+
+    if (m_mode == Mode::WEBSOCKET) return WebSocketSock::Recv(buf, len, flags);
+
+    if (len == 0) return 0;
+    if (const size_t n{DrainSniffed(buf, len, (flags & MSG_PEEK) != 0)}; n > 0) return static_cast<ssize_t>(n);
+    return WireRecv(buf, len, flags);
 }
