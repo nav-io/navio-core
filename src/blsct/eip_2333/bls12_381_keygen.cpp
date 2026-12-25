@@ -99,7 +99,8 @@ BLS12_381_KeyGen::LamportChunks BLS12_381_KeyGen::bytes_split(const std::array<u
 
 BlstScalar BLS12_381_KeyGen::HKDF_mod_r(const std::vector<uint8_t>& IKM)
 {
-    const auto L = 48;  // `ceil((3 * ceil(log2(r))) / 16)`, where `r` is the order of the BLS 12-381 curve
+    // `ceil((3 * ceil(log2(r))) / 16)`, where `r` is the order of the BLS 12-381 curve
+    constexpr auto L = BlstScalar::Traits::KEYGEN_HKDF_L;
     const std::string salt_str = "BLS-SIG-KEYGEN-SALT-";
     const BlstScalar zero(0);
 

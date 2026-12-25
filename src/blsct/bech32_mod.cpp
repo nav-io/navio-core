@@ -149,7 +149,7 @@ bool CheckCharacters(const std::string& str, std::vector<int>& errors)
 data ExpandHRP(const std::string& hrp)
 {
     data ret;
-    ret.reserve(hrp.size() + 154 + 5 + 1);  // 154=data part, 5=expanded 2-char hrp, 1=separator
+    ret.reserve(hrp.size() + DOUBLE_PUBKEY_DATA_ENC_SIZE + 5 + 1);  // data part, 5=expanded 2-char hrp, 1=separator
     ret.resize(hrp.size() * 2 + 1);
     for (size_t i = 0; i < hrp.size(); ++i) {
         unsigned char c = hrp[i];
@@ -193,7 +193,10 @@ data CreateChecksum(Encoding encoding, const std::string& hrp, const data& value
 
 /** Encode a Bech32 or Bech32m string. */
 std::string Encode(Encoding encoding, const std::string& hrp, const data& values) {
-    if (values.size() != DOUBLE_PUBKEY_DATA_ENC_SIZE) {
+    // A double public key on the supported curve, or (for the reserved-curve
+    // address recogniser and its tests) on a reserved one.
+    if (values.size() != DOUBLE_PUBKEY_DATA_ENC_SIZE &&
+        values.size() != DoublePubKeyDataEncSize(blsct::CurveId::BLS24_509)) {
         throw std::runtime_error("Expected values to be a double public key");
     }
     // First ensure that the HRP is all lowercase. BIP-173 and BIP350 require an encoder

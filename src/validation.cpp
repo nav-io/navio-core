@@ -1248,6 +1248,12 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs& args, Workspace& ws)
         const int nSpendHeight = m_active_chainstate.m_chain.Tip()->nHeight + 1;
         const int64_t nMTP = m_active_chainstate.m_chain.Tip()->GetMedianTimePast();
 
+        // Curve selection point for mempool acceptance; inert, see ConnectBlock.
+        if (args.m_chainparams.GetConsensus().BLSCTCurveAtHeight(nSpendHeight) != blsct::DEFAULT_CURVE) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, blsct::REJECT_BAD_CURVE_VERSION,
+                                 "BLSCT curve at the next height is not supported by this version");
+        }
+
         if (!blsct::VerifyTx(tx, verify_view, state, 0, args.m_chainparams.GetConsensus().nPePoSMinStakeAmount, nSpendHeight, nMTP, args.m_chainparams.GetConsensus().nBLSCTDefaultFee, args.m_chainparams.GetConsensus().nBLSCTProofV2Height, m_active_chainstate.m_chainman.ParThreads(), blsct::VerifyTxOptions{.enforce_script_pair_limit = true})) {
             return error("MemPoolAccept::ConsensusScriptChecks(): VerifyTx on transaction %s failed with %s",
                          tx.GetHash().ToString(), state.ToString());
@@ -2619,6 +2625,17 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<MillisecondsDouble>(time_check) / num_blocks_total);
 
     auto time_2_{SteadyClock::now()};
+
+    // BLSCT curve selection point. Every BLSCT structure this build parses
+    // and verifies is on the default curve (BLS12-381); the curve-switch
+    // placeholder nBLS24_509Height is std::numeric_limits<int>::max() on
+    // every chain and cannot be overridden, so this never rejects. When a
+    // curve fork is armed, this is where the block's verifier backend is
+    // chosen (doc/design/blsct-curve-agility.md).
+    if (params.GetConsensus().fBLSCT && params.GetConsensus().BLSCTCurveAtHeight(pindex->nHeight) != blsct::DEFAULT_CURVE) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, blsct::REJECT_BAD_CURVE_VERSION,
+                             "BLSCT curve at this height is not supported by this version");
+    }
 
     uint256 pos_kernel_hash;
     if (params.GetConsensus().fBLSCT && block.IsProofOfStake()) {

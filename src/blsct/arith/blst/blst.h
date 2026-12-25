@@ -9,6 +9,9 @@
 #include <blsct/arith/blst/blst_init.h>
 #include <blsct/arith/blst/blst_scalar.h>
 #include <blsct/arith/blst/blst_util.h>
+#include <blsct/curve.h>
+
+#include <type_traits>
 
 /**
  * BLS12-381 arithmetic backend over supranational/blst (src/blst): the type
@@ -20,6 +23,19 @@ struct Blst {
     using Point = BlstG1Point;
     using Util = BlstUtil;
     using Init = BlstInit;
+
+    //! The curve this backend implements, and its constants. Templated
+    //! proof code reads sizes, DSTs and the hash-to-scalar width from here
+    //! (or from Scalar/Point, which expose the same traits) -- never from
+    //! literals.
+    static constexpr blsct::CurveId CURVE = blsct::CurveId::BLS12_381;
+    using Traits = blsct::CurveTraits<CURVE>;
 };
+
+static_assert(std::is_same_v<Blst::Traits, BlstScalar::Traits>);
+static_assert(std::is_same_v<Blst::Traits, BlstG1Point::Traits>);
+static_assert(BlstG1Point::SERIALIZATION_SIZE == Blst::Traits::G1_SIZE);
+static_assert(BlstScalar::SERIALIZATION_SIZE == Blst::Traits::FR_SIZE);
+static_assert(BlstScalar::HASH_TO_SCALAR_BYTES == Blst::Traits::HASH_TO_SCALAR_BYTES);
 
 #endif // NAVIO_BLSCT_ARITH_BLST_BLST_H

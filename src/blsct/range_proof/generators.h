@@ -81,7 +81,7 @@ public:
 
 private:
     inline const static GeneratorDeriver m_deriver =
-        GeneratorDeriver<typename T::Point>("proof-of-stake");
+        GeneratorDeriver<typename T::Point>(std::string{T::Point::Traits::GENERATOR_SALT});
 
     // G generators are cached
     inline static std::map<const Seed, const Point> m_G_cache;

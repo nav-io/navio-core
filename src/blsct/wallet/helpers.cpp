@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blsct/arith/hash_to_scalar.h>
 #include <blsct/common.h>
 #include <blsct/eip_2333/bls12_381_keygen.h>
 #include <blsct/wallet/helpers.h>
@@ -77,7 +78,7 @@ BlstScalar CalculatePrivateSpendingKey(const BlstG1Point& blindingKey, const Bls
 
     BlstG1Point t = blindingKey * viewKey;
 
-    return t.GetHashWithSalt(0) + spendingKey + BlstScalar(string.GetHash());
+    return t.GetHashWithSalt(0) + spendingKey + blsct::HashToScalar<BlstScalar>(string);
 }
 
 BlstG1Point CalculateNonce(const BlstG1Point& blindingKey, const BlstScalar& viewKey)

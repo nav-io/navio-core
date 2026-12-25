@@ -440,7 +440,7 @@ retry:
         hw << proof;
         hw << y << z << omega << x;
         hw << equation_index;
-        Scalar w = hw.GetHash();
+        Scalar w = blsct::HashToScalar<Scalar>(hw);
         return w == 0 ? Scalar(1) : w; // a zero weight would drop its equation
     };
     const Scalar w18 = transcript_v2 ? equation_weight(18) : Scalar(1);
