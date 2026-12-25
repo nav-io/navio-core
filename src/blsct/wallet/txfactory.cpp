@@ -176,12 +176,14 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
             [blsct_km](const Outid& anchor) { return blsct_km->ReserveBlindingGeneration(anchor); });
     };
     if (!bucketed) return build();
-    // The privacy preference is only a preference: it never makes a send
-    // fail that the plain selection could fund (the coins it picked may fall
-    // short of the fee, say, or need more inputs than a tx may have). Any
-    // failure of the preferred build is retried with the plain selection,
-    // which reports a failure of its own as before. Without a bucket the
-    // first build already was the plain one, so there is nothing to retry.
+    // The privacy preference is only a preference: it must not make a send
+    // fail that the plain selection could fund. The coins it picked may fall
+    // short of the fee, say: any failure of the preferred build is retried
+    // with the plain selection, which reports a failure of its own as before.
+    // Without a bucket the first build already was the plain one, so there
+    // is nothing to retry. A coin the mempool could not take another child
+    // of never counts towards a bucket (see AddAvailableCoins), as a broadcast
+    // failure is not retried here.
     std::optional<BuiltTransaction> built;
     try {
         built = build();
@@ -211,7 +213,21 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // BLSCT transactions -- range proofs are large -- that hit the standard
     // tx-size limit and, when chained, the mempool descendant-size limit.
     // Largest-first keeps the input count, and therefore the tx size, minimal.
-    std::vector<std::pair<InputCandidates, std::optional<uint32_t>>> gathered;
+    struct Gathered {
+        InputCandidates candidate;
+        std::optional<uint32_t> privacy_milli_bits;
+        //! Spending it would break the mempool's chain limits (see below).
+        bool chain_full;
+    };
+    std::vector<Gathered> gathered;
+    // The privacy preference keeps change in the bucket it came from, so
+    // repeated sends would chain on the same unconfirmed coin until the
+    // mempool refused the next one (too-long-mempool-chain), while a coin in
+    // another bucket could fund it. Such a coin does not count towards a
+    // bucket; the plain selection takes it as before.
+    const bool check_chains{prefer_similar_privacy && wallet->HaveChain()};
+    unsigned int limit_ancestor_count{0}, limit_descendant_count{0};
+    if (check_chains) wallet->chain().getPackageLimits(limit_ancestor_count, limit_descendant_count);
     for (const wallet::COutput& output : availableCoins.All()) {
         // Before the value limit below counts it, so another coin takes its
         // place.
@@ -221,6 +237,7 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         range_proof::RecoveredData<Blst> recoveredInfo;
 
         bool isStakedCommitment = false;
+        uint256 txid;
         if (wallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
             auto wout = wallet->GetWalletOutput(output.outpoint);
 
@@ -228,6 +245,7 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
                 continue;
 
             out = *(wout->out);
+            txid = wout->m_txid;
 
             recoveredInfo = wout->blsctRecoveryData;
             isStakedCommitment = wout->fStakedCommitment;
@@ -245,6 +263,7 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
             }
 
             out = *txout_iter;
+            txid = tx->GetHash();
 
             recoveredInfo = tx->GetBLSCTRecoveryData(output.outpoint);
             isStakedCommitment = out.IsStakedCommitment();
@@ -282,7 +301,16 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
             if (!blsct_km->GetSpendingKeyForOutput(out, subaddress, spending_key)) {
                 continue;
             }
-            gathered.emplace_back(InputCandidates{value, recoveredInfo.gamma, spending_key, out.tokenId, COutPoint(output.outpoint.hash), isStakedCommitment, delegationId, subaddress}, output.privacy_milli_bits);
+            // A coin's mempool ancestors include the tx that created it, so
+            // a new tx spending it has one more; past either limit the
+            // mempool refuses it. A tx the mempool does not hold has none.
+            bool chain_full{false};
+            if (check_chains && output.depth == 0 && !txid.IsNull()) {
+                size_t ancestors{0}, descendants{0};
+                wallet->chain().getTransactionAncestry(txid, ancestors, descendants);
+                chain_full = ancestors >= limit_ancestor_count || descendants >= limit_descendant_count;
+            }
+            gathered.push_back({InputCandidates{value, recoveredInfo.gamma, spending_key, out.tokenId, COutPoint(output.outpoint.hash), isStakedCommitment, delegationId, subaddress}, output.privacy_milli_bits, chain_full});
         } catch (const std::exception& e) {
             LogPrintf("Error adding input: %s\n", e.what());
             continue;
@@ -297,8 +325,8 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // commitment(s) needed and leaves large stakes intact instead of splitting
     // a big commitment.
     std::sort(gathered.begin(), gathered.end(), [](const auto& lhs, const auto& rhs) {
-        const InputCandidates& a = lhs.first;
-        const InputCandidates& b = rhs.first;
+        const InputCandidates& a = lhs.candidate;
+        const InputCandidates& b = rhs.candidate;
         if (a.is_staked_commitment != b.is_staked_commitment) return a.is_staked_commitment;
         if (a.is_staked_commitment) return a.amount < b.amount;
         return a.amount > b.amount;
@@ -308,18 +336,24 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // well-mixed coin is not spent next to fresh ones (the change scores the
     // lowest of them); see wallet::SelectFromOnePrivacyBucket(). Staked
     // commitments, which an unstake spends smallest-first, are left alone.
-    if (prefer_similar_privacy && std::none_of(gathered.begin(), gathered.end(), [](const auto& c) { return c.first.is_staked_commitment; })) {
+    if (prefer_similar_privacy && std::none_of(gathered.begin(), gathered.end(), [](const auto& g) { return g.candidate.is_staked_commitment; })) {
         std::vector<std::pair<CAmount, std::optional<wallet::PrivacyMilliBits>>> coins;
+        std::vector<size_t> index; // into gathered, for each of coins
         coins.reserve(gathered.size());
-        for (const auto& [candidate, score] : gathered) coins.emplace_back(candidate.amount, score);
+        index.reserve(gathered.size());
+        for (size_t i = 0; i < gathered.size(); ++i) {
+            if (gathered[i].chain_full) continue;
+            coins.emplace_back(gathered[i].candidate.amount, gathered[i].privacy_milli_bits);
+            index.push_back(i);
+        }
         if (const auto chosen = wallet::SelectFromOnePrivacyBucket(coins, nAmountLimit, MAX_TX_INPUT_COUNT)) {
-            for (const size_t i : *chosen) inputCandidates.push_back(gathered[i].first);
+            for (const size_t i : *chosen) inputCandidates.push_back(gathered[index[i]].candidate);
             return true;
         }
     }
 
     CAmount nTotalAdded = 0;
-    for (auto& [candidate, score] : gathered) {
+    for (const auto& [candidate, score, chain_full] : gathered) {
         inputCandidates.push_back(candidate);
         nTotalAdded += candidate.amount;
 
@@ -363,6 +397,10 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
     // Until that mint confirmed they moved with it, and if it was never mined
     // (dropped on a restart, or evicted when another mint filled the supply
     // cap) the wallet kept counting them as spent by it.
+    // The limit is the amount plus 1 NAV, a margin for the fee, which a
+    // privacy bucket must exceed to fund the send alone too. A token send
+    // pays no fee in tokens, so for its token coins the margin is just
+    // caution (the fee coins are gathered below).
     if (type != CreateTransactionType::TX_MINT_TOKEN) {
         bucketed |= AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, nAmountLimit + COIN, coin_control, excluded_inputs, prefer_similar_privacy);
     }

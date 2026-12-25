@@ -53,11 +53,21 @@
   the change scores the lowest coin spent: coins are grouped by whole bits
   (`floor(privacy_bits)`, unknown scores lowest), and if one group can fund
   the send alone the lowest such group is used, spending the least private
-  coins first and keeping well-mixed ones. A group counts only if it can
-  fund the send within the transaction input limit. Otherwise coins are
+  coins first and keeping well-mixed ones. "Alone" means more than the
+  amount plus 1 NAV, a margin for the fee; a token send applies the same
+  margin in token units, where it only makes the preference a little more
+  cautious. A group counts only if it can fund the send within the
+  transaction input limit, and an unconfirmed coin whose chain of mempool
+  transactions is already at the ancestor or descendant count limit
+  (`-limitancestorcount`, `-limitdescendantcount`) does not count towards
+  it: the change of repeated sends stays in its group, and would otherwise
+  chain until the mempool refused the next send. Otherwise coins are
   selected as before (largest first), and a send that the chosen group
-  cannot complete is rebuilt with that plain selection, so the preference
-  never makes a send fail. It can spend many small coins of a low group
+  cannot build is rebuilt with that plain selection, so the preference does
+  not make a send fail that the plain selection would fund. A send can
+  still be refused at broadcast for a reason the selection does not check,
+  such as the mempool's chain size limits, as a plain send can. It can
+  spend many small coins of a low group
   (staking rewards, say) where one large coin would do, with the fee and
   size that come with them. Staking, token creation, minting and
   consolidation select coins as before.
