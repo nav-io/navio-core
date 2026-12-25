@@ -17,7 +17,8 @@ from test_framework.util import (
 )
 from test_framework.wallet_util import WalletUnlock
 
-# Mirrors WALLET_FLAG_EXTERNAL_SIGNER in src/wallet/walletutil.h
+# Mirror flags in src/wallet/walletutil.h
+WALLET_FLAG_LAST_HARDENED_XPUB_CACHED = 1 << 2
 WALLET_FLAG_EXTERNAL_SIGNER = 1 << 35
 
 
@@ -222,6 +223,34 @@ class WalletDescriptorTest(BitcoinTestFramework):
                     exp_addr = exp_rpc.getnewaddress(address_type=addr_type)
                     imp_addr = imp_rpc.getnewaddress(address_type=addr_type)
                 assert_equal(exp_addr, imp_addr)
+
+        self.log.info("Test that a blank wallet records the descriptor cache upgrade once it has descriptors")
+        self.nodes[0].createwallet(wallet_name="late_source", descriptors=True)
+        source = self.nodes[0].get_wallet_rpc("late_source")
+        descriptors = source.listdescriptors(True)["descriptors"]
+        self.nodes[0].createwallet(wallet_name="late", descriptors=True, blank=True)
+        late = self.nodes[0].get_wallet_rpc("late")
+        wallet_db = self.nodes[0].wallets_path / "late" / self.wallet_data_filename
+
+        def cache_upgraded():
+            conn = sqlite3.connect(wallet_db)
+            (flags_value,) = conn.execute('SELECT value FROM main WHERE key = ?', (b'\x05flags',)).fetchone()
+            conn.close()
+            return bool(int.from_bytes(flags_value, 'little') & WALLET_FLAG_LAST_HARDENED_XPUB_CACHED)
+
+        # Loading with no descriptor has nothing to upgrade and records nothing
+        late.unloadwallet()
+        self.nodes[0].loadwallet("late")
+        late.unloadwallet()
+        assert_equal(cache_upgraded(), False)
+
+        self.nodes[0].loadwallet("late")
+        assert all(result["success"] for result in late.importdescriptors(descriptors))
+        late.unloadwallet()
+        self.nodes[0].loadwallet("late")
+        assert_equal(late.getnewaddress(), source.getnewaddress())
+        late.unloadwallet()
+        assert_equal(cache_upgraded(), True)
 
         self.log.info("Test that loading descriptor wallet containing legacy key types throws error")
         self.nodes[0].createwallet(wallet_name="crashme", descriptors=True)

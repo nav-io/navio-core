@@ -62,6 +62,7 @@ add_executable(test_navio
   blsct/curve_fixture_tests.cpp
   blsct/keys_tests.cpp
   blsct/pos/pops_hardening_tests.cpp
+  blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
   blsct/pos/pos_spacing_tests.cpp
@@ -130,6 +131,7 @@ add_executable(test_navio
   p2pmsg_archive_tests.cpp
   p2pmsg_fmd_tests.cpp
   p2pmsg_tests.cpp
+  pcp_tests.cpp
   pmt_tests.cpp
   policy_fee_tests.cpp
   policyestimator_tests.cpp

@@ -669,13 +669,26 @@ static void ListOutputTransaction(const CWallet& wallet,
     ret.emplace_back(OrderingKey(wout.nOrderPos, wout.nTimeReceived), std::move(entry));
 }
 
-//! Walk wallet.mapOutputs, emitting one JSON entry per output that is not
-//! already reachable via the wtxOrdered / mapWallet walk. Local spends and
-//! their change outputs are deduped here via GetWalletTxFromOutpoint. This is
-//! deliberately not the IsOutputCoveredByWalletTx() rule of the balance: that
-//! walk lists a CWalletTx in any state, so an output whose CWalletTx is
-//! neither confirmed nor in the mempool would otherwise be listed twice.
-//! No-op on wallets without WALLET_FLAG_BLSCT_OUTPUT_STORAGE.
+//! Call `fn` on every wallet.mapOutputs entry that is listed as an entry of
+//! its own: those not already reachable via the wtxOrdered / mapWallet walk.
+//! Local spends and their change outputs are deduped here via
+//! GetWalletTxFromOutpoint. This is deliberately not the
+//! IsOutputCoveredByWalletTx() rule of the balance: that walk lists a
+//! CWalletTx in any state, so an output whose CWalletTx is neither confirmed
+//! nor in the mempool would otherwise be listed twice. No-op on wallets
+//! without WALLET_FLAG_BLSCT_OUTPUT_STORAGE.
+template <typename Fn>
+static void ForEachListedOutputRecord(const CWallet& wallet, Fn&& fn)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) return;
+    for (const auto& entry : wallet.mapOutputs) {
+        if (wallet.GetWalletTxFromOutpoint(entry.first) != nullptr) continue;
+        fn(entry);
+    }
+}
+
+//! One JSON entry per output ForEachListedOutputRecord() visits.
 static void ListMapOutputTransactions(const CWallet& wallet,
                                       int nMinDepth, int nMaxDepth,
                                       std::vector<std::pair<int64_t, UniValue>>& ret,
@@ -684,13 +697,11 @@ static void ListMapOutputTransactions(const CWallet& wallet,
                                       bool include_staking = true)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
-    if (!wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) return;
-    for (const auto& entry : wallet.mapOutputs) {
-        if (wallet.GetWalletTxFromOutpoint(entry.first) != nullptr) continue;
+    ForEachListedOutputRecord(wallet, [&](const auto& entry) {
         ListOutputTransaction(wallet, entry.first, entry.second,
                               nMinDepth, nMaxDepth, ret,
                               filter_ismine, filter_label, include_staking);
-    }
+    });
 }
 
 //! Adapter that wraps ListTransactions, attaching the parent CWalletTx's
@@ -841,6 +852,30 @@ RPCHelpMan listtransactions()
             {
                 LOCK(pwallet->cs_wallet);
 
+                // The result is the newest-first stable order of every entry
+                // of every wallet tx (in wtxOrdered order) and then every
+                // output-storage record, sliced to [nFrom, nFrom+nCount).
+                // Building an entry costs ownership and destination checks,
+                // so sort the sources by their ordering key first and build
+                // entries newest first only until the slice is full. Entries
+                // of one source share its key, so the stable order of the
+                // sources yields the same entry order as sorting all entries.
+                struct Source {
+                    int64_t key;
+                    const CWalletTx* wtx;
+                    const std::pair<const COutPoint, CWalletOutput>* output;
+                };
+                std::vector<Source> sources;
+                sources.reserve(pwallet->wtxOrdered.size());
+                for (const auto& [order_pos, pwtx] : pwallet->wtxOrdered) {
+                    sources.push_back({OrderingKey(pwtx->nOrderPos, pwtx->nTimeReceived), pwtx, nullptr});
+                }
+                ForEachListedOutputRecord(*pwallet, [&](const auto& entry) {
+                    sources.push_back({OrderingKey(entry.second.nOrderPos, entry.second.nTimeReceived), nullptr, &entry});
+                });
+                std::stable_sort(sources.begin(), sources.end(),
+                                 [](const Source& a, const Source& b) { return a.key > b.key; });
+
                 // nMinDepth=0 so mempool receives appear alongside mempool
                 // sends. The send side of ListTransactions is ungated, so
                 // keeping this at 1 emitted the "-amount" row immediately but
@@ -848,15 +883,17 @@ RPCHelpMan listtransactions()
                 // giving the appearance that a just-broadcast stake-lock tx
                 // had lost coins. Matches Bitcoin Core's classic behaviour
                 // where listtransactions shows mempool txs in full.
-                for (const auto& [order_pos, pwtx] : pwallet->wtxOrdered) {
-                    ListTransactionsOrdered(*pwallet, *pwtx, 0, 100000000, true, entries, filter, filter_label);
+                const size_t needed = size_t(nFrom) + size_t(nCount);
+                for (const Source& source : sources) {
+                    if (entries.size() >= needed) break;
+                    if (source.wtx) {
+                        ListTransactionsOrdered(*pwallet, *source.wtx, 0, 100000000, true, entries, filter, filter_label);
+                    } else {
+                        ListOutputTransaction(*pwallet, source.output->first, source.output->second,
+                                              0, 100000000, entries, filter, filter_label);
+                    }
                 }
-                ListMapOutputTransactions(*pwallet, 0, 100000000, entries, filter, filter_label);
             }
-
-            // Sort newest first, stably so intra-tx send-then-receive order is preserved.
-            std::stable_sort(entries.begin(), entries.end(),
-                             [](const auto& a, const auto& b) { return a.first > b.first; });
 
             if (nFrom > (int)entries.size())
                 nFrom = entries.size();

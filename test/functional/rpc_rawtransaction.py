@@ -10,6 +10,7 @@ Test the following RPCs:
    - signrawtransactionwithwallet
    - sendrawtransaction
    - decoderawtransaction
+   - combinerawtransaction
 """
 
 from collections import OrderedDict
@@ -40,6 +41,7 @@ from test_framework.wallet import (
     getnewdestination,
     MiniWallet,
 )
+from test_framework.wallet_util import get_generate_key
 
 
 TXID = "1d1d4e24ed99057e84c3f80fd8fbec79ed9e1acee37da269356ecea000000000"
@@ -91,6 +93,7 @@ class RawTransactionsTest(BitcoinTestFramework):
         self.sendrawtransaction_tests()
         self.sendrawtransaction_testmempoolaccept_tests()
         self.decoderawtransaction_tests()
+        self.combinerawtransaction_tests()
         self.transaction_version_number_tests()
         self.getrawtransaction_verbosity_tests()
 
@@ -455,6 +458,21 @@ class RawTransactionsTest(BitcoinTestFramework):
         assert_raises_rpc_error(-22, 'TX decode failed', self.nodes[0].decoderawtransaction, encrawtx, False)  # fails to decode as non-witness transaction
         assert_equal(decrawtx, decrawtx_wit)  # the witness interpretation should be chosen
         assert_equal(decrawtx['vin'][0]['coinbase'], coinbase)
+
+    def combinerawtransaction_tests(self):
+        self.log.info("Test combinerawtransaction merges signatures made by different keys")
+        node = self.nodes[0]
+        keys = [get_generate_key(), get_generate_key()]
+        inputs = []
+        for key in keys:
+            funding = self.wallet.send_to(from_node=node, scriptPubKey=bytes.fromhex(key.p2wpkh_script), amount=COIN)
+            # MiniWallet's "txid" is the output hash in hex without its leading zeros
+            inputs.append({"outid": funding["txid"].zfill(64)})
+        raw_tx = node.createrawtransaction(inputs, {getnewdestination()[2]: Decimal("1.999")})
+        partials = [node.signrawtransactionwithkey(raw_tx, [key.privkey]) for key in keys]
+        assert_equal([partial["complete"] for partial in partials], [False, False])
+        combined = node.combinerawtransaction([partial["hex"] for partial in partials])
+        assert_equal(node.testmempoolaccept([combined])[0]["allowed"], True)
 
     def transaction_version_number_tests(self):
         self.log.info("Test transaction version numbers")

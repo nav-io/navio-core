@@ -225,7 +225,10 @@ bool ExecuteWalletToolFunc(const ArgsManager& args, const std::string& command)
             return false;
         }
         if (!make_legacy && !make_descriptors && !make_blsct) {
-            tfm::format(std::cerr, "One of -legacy, -blsct or -descriptors must be set to true (or omitted)\n");
+            // Do not offer -legacy on a chain that takes no new legacy wallet.
+            bilingual_str unused_error;
+            tfm::format(std::cerr, "One of %s-blsct or -descriptors must be set to true (or omitted)\n",
+                        CheckNewWalletType(/*wallet_creation_flags=*/0, unused_error) ? "-legacy, " : "");
             return false;
         }
         if (make_descriptors) {

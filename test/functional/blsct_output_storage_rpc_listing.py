@@ -26,6 +26,8 @@ is known to the wallet twice. This test pins how the listing RPCs present it:
   nor in the mempool, and the history lists it through that CWalletTx only,
   without a second, output-storage row for an output it created. Its outputs
   are not in the balance, and listunspent does not list them either.
+* getblsctrecoverydata and getblsctrecoverydatawithnonce take the txid of a
+  transaction the wallet does not hold, and list its stored outputs of it.
 """
 
 from collections import Counter
@@ -36,6 +38,8 @@ from test_framework.util import assert_equal, assert_greater_than, assert_raises
 
 SEND_AMOUNT = Decimal("10.00000000")
 CHAIN_LENGTH = 3
+NOT_FOUND = "Transaction or outpoint not found in wallet"
+VOUT_UNKNOWN = "vout is not known for stored outputs: pass the output id instead"
 
 
 def to_dec(value):
@@ -220,6 +224,95 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         sends = [e for e in rows if e["category"] == "send" and e["txid"] in txids]
         assert_equal(sorted(e["txid"] for e in sends), sorted(txids))
         assert all(e["confirmations"] > 0 for e in sends)
+        return merged_txid
+
+    def check_recovery_by_txid(self, wallet, txid, nonce):
+        """The outputs both recovery RPCs list for a transaction the wallet
+        does not hold, each as a lookup by its output id gives it."""
+        outputs = wallet.getblsctrecoverydata(txid)["outputs"]
+        out_hashes = [o["out_hash"] for o in outputs]
+        # Ordered by output id, compared as the node does: from its last byte.
+        assert_equal(out_hashes, sorted(set(out_hashes), key=lambda h: bytes.fromhex(h)[::-1]))
+        # The index of an output in its transaction is not stored.
+        assert_equal([o["vout"] for o in outputs], [0] * len(outputs))
+        assert_equal(wallet.getblsctrecoverydatawithnonce(txid, nonce), {"txid": txid, "outputs": outputs})
+        for o in outputs:
+            assert_equal(wallet.getblsctrecoverydata(o["out_hash"]), {"outputs": [o]})
+            assert_equal(wallet.getblsctrecoverydatawithnonce(o["out_hash"], nonce), {"txid": txid, "outputs": [o]})
+            # A vout given with an output id is ignored.
+            assert_equal(wallet.getblsctrecoverydata(o["out_hash"], 1), {"outputs": [o]})
+            assert_equal(wallet.getblsctrecoverydatawithnonce(o["out_hash"], nonce, 1), {"txid": txid, "outputs": [o]})
+        assert_raises_rpc_error(-8, VOUT_UNKNOWN, wallet.getblsctrecoverydata, txid, 0)
+        assert_raises_rpc_error(-8, VOUT_UNKNOWN, wallet.getblsctrecoverydatawithnonce, txid, nonce, 0)
+        return outputs
+
+    def test_recovery_data(self, receiver, receiver_addr, single_txid, merged_txid, nonce):
+        self.log.info("Recovery data by the txid of stored outputs")
+        outputs = self.check_recovery_by_txid(receiver, single_txid, nonce)
+        assert_equal([to_dec(o["amount"]) for o in outputs], [SEND_AMOUNT])
+        # The merged block tx pays the receiver several times, beside the
+        # sender's change.
+        outputs = self.check_recovery_by_txid(receiver, merged_txid, nonce)
+        assert_equal([to_dec(o["amount"]) for o in outputs], [SEND_AMOUNT] * CHAIN_LENGTH)
+        received = receiver.listreceivedbyaddress(1, True, False, receiver_addr)[0]["outputs"]
+        assert set(o["out_hash"] for o in outputs) <= set(received)
+
+        for unknown in ("ab" * 32, "00" * 32):
+            assert_raises_rpc_error(-8, NOT_FOUND, receiver.getblsctrecoverydata, unknown)
+            assert_raises_rpc_error(-8, NOT_FOUND, receiver.getblsctrecoverydatawithnonce, unknown, nonce)
+
+    def test_merged_self_payment(self, sender, receiver_addr, nonce):
+        node = self.nodes[0]
+        self.log.info("A self-payment the miner merges with another send")
+        self_addr = sender.getnewaddress(label="", address_type="blsct")
+        self_outid = sender.sendtoblsctaddress(self_addr, SEND_AMOUNT)
+        sender.sendtoblsctaddress(receiver_addr, SEND_AMOUNT)
+        self.generate_blsct_blocks(sender.getnewaddress(label="", address_type="blsct"), 1)
+        block_txids = node.getblock(node.getbestblockhash())["tx"]
+        assert_equal(len(block_txids), 2)
+        merged_txid = block_txids[1]
+        assert_equal(node.gettxfromoutputhash(self_outid)["txid"], merged_txid)
+        # The sender's CWalletTx holds the self-payment, so the block tx did
+        # not receive it.
+        assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", sender.gettransaction, merged_txid)
+        assert_equal(sender.gettransaction(self_outid)["txid"], self_outid)
+        # Its rows still record the block tx, so their recovery data is found.
+        outputs = self.check_recovery_by_txid(sender, merged_txid, nonce)
+        assert self_outid in [o["out_hash"] for o in outputs], outputs
+        assert_greater_than(len(outputs), 1)
+
+    def test_restored_wallet(self, receiver, txids):
+        node = self.nodes[0]
+        self.log.info("A wallet restored from the seed lists the rescanned outputs the same way")
+        node.createwallet(wallet_name="restored", blsct=True, storage_output=True, seed=receiver.getblsctseed())
+        restored = node.get_wallet_rpc("restored")
+        restored.rescanblockchain()
+        for txid in txids:
+            expected = receiver.gettransaction(txid)
+            found = restored.gettransaction(txid)
+            assert_equal((found["output_storage"], found["txid"], found["amount"]), (True, txid, expected["amount"]))
+            assert_equal(restored.getblsctrecoverydata(txid), receiver.getblsctrecoverydata(txid))
+
+    def test_full_transaction_wallet(self, sender, sender_addr, nonce):
+        node = self.nodes[0]
+        self.log.info("A wallet holding full transactions looks them up as before")
+        node.createwallet(wallet_name="full", blsct=True, storage_output=False)
+        full = node.get_wallet_rpc("full")
+        outid = sender.sendtoblsctaddress(full.getnewaddress(label="", address_type="blsct"), SEND_AMOUNT)
+        txid = node.getrawmempool()[0]
+        self.generate_blsct_blocks(sender_addr, 1)
+        outputs = full.getblsctrecoverydata(txid)["outputs"]
+        assert_greater_than(len(outputs), 1)
+        assert_equal([o["vout"] for o in outputs], list(range(len(outputs))))
+        ours = [o for o in outputs if o["out_hash"] == outid]
+        assert_equal(len(ours), 1)
+        assert_equal(full.getblsctrecoverydata(txid, ours[0]["vout"]), {"outputs": ours})
+        assert_equal(full.getblsctrecoverydata(outid), {"outputs": ours})
+        # The txid reported for an output id is the transaction's.
+        with_nonce = full.getblsctrecoverydatawithnonce(outid, nonce)
+        assert_equal(with_nonce["txid"], txid)
+        assert_equal([o["out_hash"] for o in with_nonce["outputs"]], [outid])
+        assert_raises_rpc_error(-8, NOT_FOUND, full.getblsctrecoverydatawithnonce, "ab" * 32, nonce)
 
     def test_send_out_of_mempool(self, sender):
         node = self.nodes[0]
@@ -351,8 +444,31 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
             assert_equal(holder["blockhash"], e["blockhash"])
         assert_greater_than(self.check_txids(sender, sender.listtransactions("*", 100000, 0, True), "sender"), 0)
 
+        self.log.info("listtransactions count/skip windows are slices of the full history")
+        for name, wallet in (("sender", sender), ("receiver", receiver)):
+            full = wallet.listtransactions("*", 100000, 0, True)
+            n = len(full)
+            assert_greater_than(n, 1)
+            # The full history itself, checked against the chain rather than
+            # against the same code: oldest first, so confirmations never
+            # rise, and it spans more than one block.
+            confs = [e["confirmations"] for e in full]
+            assert_equal(confs, sorted(confs, reverse=True))
+            assert_greater_than(confs[0], confs[-1])
+            for count in (1, 2, 3, n, n + 5):
+                for skip in (0, 1, 2, n - 1, n, n + 3):
+                    window = wallet.listtransactions("*", count, skip, True)
+                    # Newest-first slice [skip, skip+count), emitted oldest first.
+                    end = max(n - skip, 0)
+                    assert_equal(window, full[max(end - count, 0):end])
+
         self.test_payment_to_change_address(sender, receiver, sender_addr)
-        self.test_merged_chain(sender, receiver_addr)
+        merged_txid = self.test_merged_chain(sender, receiver_addr)
+        nonce = receiver.deriveblsctnonce("11" * 32, receiver_addr)
+        self.test_recovery_data(receiver, receiver_addr, mempool[0], merged_txid, nonce)
+        self.test_restored_wallet(receiver, [mempool[0], merged_txid])
+        self.test_merged_self_payment(sender, receiver_addr, nonce)
+        self.test_full_transaction_wallet(sender, sender_addr, nonce)
         self.test_send_out_of_mempool(sender)
 
         # Some address held several coins, so the address-filtered

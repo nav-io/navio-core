@@ -18,6 +18,7 @@ bool KeyRing::AddViewKey(const PrivateKey& key, const PublicKey& pubkey)
     viewKey = key;
     viewPublicKey = key.GetPublicKey();
     fViewKeyDefined = true;
+    m_key_epoch.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 
@@ -26,6 +27,7 @@ bool KeyRing::AddSpendKey(const PublicKey& pubkey)
     LOCK(cs_KeyStore);
     spendPublicKey = pubkey;
     fSpendKeyDefined = true;
+    m_key_epoch.fetch_add(1, std::memory_order_acq_rel);
     return true;
 }
 

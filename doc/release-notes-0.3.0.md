@@ -96,10 +96,11 @@ Details are in the sections below.
   `external_signer=true` is now an error.
 - **Transparent RPCs refused on BLSCT networks** (mainnet and testnet):
   `generatetoaddress`, `generatetodescriptor`, `generateblock`,
-  `createrawtransaction`, `signrawtransactionwithkey`, `addmultisigaddress`,
-  `newkeypool`, `settxfee`, `sendmany`, `send`, `sendall`,
-  `fundrawtransaction`, `signrawtransactionwithwallet`, `bumpfee`, and
-  `keypoolrefill` on non-BLSCT wallets.
+  `createrawtransaction`, `combinerawtransaction`,
+  `signrawtransactionwithkey`, `addmultisigaddress`, `newkeypool`, `settxfee`,
+  `sendmany`, `send`, `sendall`, `fundrawtransaction`,
+  `signrawtransactionwithwallet`, `bumpfee`, and `keypoolrefill` on non-BLSCT
+  wallets.
 - **Changed RPC results:**
   - `gettransaction` reports a new top-level `amount` and `fee` for BLSCT sends;
     swaps taken with `acceptquotewallet` and block transactions that replaced
@@ -910,6 +911,9 @@ doing work that can never confirm:
 - `createrawtransaction` and `signrawtransactionwithkey` built and signed
   transparent transactions. Use `createblsctrawtransaction` and
   `signblsctrawtransaction`.
+- `combinerawtransaction` only merges transparent signatures. Given different
+  confidential transactions, it returned the first one as if they had been
+  combined.
 - `addmultisigaddress` and `newkeypool` only created transparent (ECDSA)
   multisig scripts and keys.
 - `settxfee` set a rate only transparent transactions use; BLSCT fees follow

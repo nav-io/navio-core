@@ -5,6 +5,7 @@
 
 #include <wallet/walletdb.h>
 
+#include <blsct/arith/blst/blst_g1point.h>
 #include <common/system.h>
 #include <hash.h>
 #include <key_io.h>
@@ -1633,7 +1634,17 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch, std::vecto
                                                 result = DBErrors::CORRUPT;
                                                 return false;
                                             }
-                                            value >> wtx;
+                                            {
+                                                // The wallet stored this transaction after it
+                                                // passed validation (or built it itself), and the
+                                                // txid check below catches a record that changed
+                                                // since. Skip the per-point G1 subgroup check, as
+                                                // ReadBlockFromDisk and the coins view do for data
+                                                // the node already checked: it was most of the
+                                                // load time of a large BLSCT wallet.
+                                                BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
+                                                value >> wtx;
+                                            }
 
                                             if (wtx.GetHash() != hash) return false;
 
@@ -1713,7 +1724,23 @@ static DBErrors LoadOutputs(CWallet* pwallet, DatabaseBatch& batch, bool& any_un
                                                  result = DBErrors::CORRUPT;
                                                  return false;
                                              }
-                                             value >> wout;
+                                             {
+                                                 // The transaction records' reasoning (see
+                                                 // LoadTxRecords) needs an id check after the read.
+                                                 // An output stored whole hashes to its outpoint,
+                                                 // so read without the subgroup check and keep the
+                                                 // result only if it still does. A stripped output
+                                                 // (range proof dropped once its amount was
+                                                 // recovered) no longer hashes to it: read that
+                                                 // again with the check, which costs little as
+                                                 // it holds only a few points.
+                                                 DataStream checked{value};
+                                                 {
+                                                     BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
+                                                     value >> wout;
+                                                 }
+                                                 if (wout.out->GetHash() != outpoint.hash) checked >> wout;
+                                             }
 
                                              if (wout.nOrderPos == -1)
                                                  any_unordered = true;

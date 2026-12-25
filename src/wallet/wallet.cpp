@@ -820,6 +820,12 @@ void CWallet::UpgradeDescriptorCache()
         return;
     }
 
+    // With no descriptor there is no cache to upgrade, and setting the flag
+    // would write to a half-created wallet file that loading goes on to refuse.
+    if (m_spk_managers.empty()) {
+        return;
+    }
+
     for (ScriptPubKeyMan* spkm : GetAllScriptPubKeyMans()) {
         DescriptorScriptPubKeyMan* desc_spkm = dynamic_cast<DescriptorScriptPubKeyMan*>(spkm);
         desc_spkm->UpgradeDescriptorCache();
@@ -4468,11 +4474,21 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_DISABLE_PRIVATE_KEYS) &&
                            !walletInstance->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET);
     if (fFirstRun) {
-        // CreateWallet has already refused a new legacy wallet on such a chain,
-        // so one that gets here is a file with neither keys nor flags, left by
-        // a creation that did not complete. Refuse before any key or flag is written.
-        if (IsRefusedNewLegacyWallet(walletInstance->m_wallet_flags | wallet_creation_flags)) {
-            error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"), walletFile);
+        // A file being created has no flags yet, and CreateWallet has already
+        // refused a new legacy wallet on such a chain. Anything else that gets
+        // here is a keyless file left by a creation that did not complete:
+        // InitWalletFlags would assert on its flags, and a chain that takes no
+        // new legacy wallet must not turn a file without any into one.
+        // Refuse before any key or flag is written.
+        if (walletInstance->m_wallet_flags != 0 || IsRefusedNewLegacyWallet(wallet_creation_flags)) {
+            // BLSCT files never get here, so one with flags is a descriptor or
+            // legacy wallet, which has no mnemonic to restore from. A file
+            // without flags does not say what type it was meant to be.
+            if (walletInstance->m_wallet_flags != 0) {
+                error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from a backup, or create a new one"), walletFile);
+            } else {
+                error = strprintf(_("Error loading %s: Wallet has no keys, so its creation probably did not complete. Restore the wallet from its mnemonic or seed, or from a backup"), walletFile);
+            }
             return nullptr;
         }
 
@@ -4660,6 +4676,35 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
     walletInstance->m_confirm_target = args.GetIntArg("-txconfirmtarget", DEFAULT_TX_CONFIRM_TARGET);
     walletInstance->m_spend_zero_conf_change = args.GetBoolArg("-spendzeroconfchange", DEFAULT_SPEND_ZEROCONF_CHANGE);
     walletInstance->m_signal_rbf = args.GetBoolArg("-walletrbf", DEFAULT_WALLET_RBF);
+
+    // Derive every output's ownership keys once, in parallel, instead of one
+    // by one on the first balance or listing call (20 s on a wallet with
+    // 40k transactions).
+    if (auto* blsct_km = walletInstance->GetBLSCTKeyMan()) {
+        LOCK(walletInstance->cs_wallet);
+        std::vector<blsct::KeyMan::OutputKeys> outputs;
+        auto add = [&](const CTxOut& out) {
+            if (!out.HasBLSCTKeys() || out.blsctData.blindingKey.IsZero()) return;
+            BlstG1Point spending = out.blsctData.spendingKey;
+            if (spending.IsZero()) {
+                blsct::PublicKey extracted;
+                if (blsct_km->ExtractSpendingKeyFromScript(out.scriptPubKey, extracted)) spending = extracted.GetG1Point();
+            }
+            outputs.push_back({out.blsctData.blindingKey, spending, out.blsctData.viewTag});
+        };
+        for (const auto& [_, wtx] : walletInstance->mapWallet) {
+            for (const CTxOut& out : wtx.tx->vout) add(out);
+        }
+        // Outputs of a transaction in mapWallet were added above.
+        for (const auto& [outpoint, wout] : walletInstance->mapOutputs) {
+            if (walletInstance->GetWalletTxFromOutpoint(outpoint) == nullptr) add(*wout.out);
+        }
+        const auto warm_start{SteadyClock::now()};
+        if (const auto cached = blsct_km->WarmDerivationCache(outputs, walletInstance->m_par_threads)) {
+            walletInstance->WalletLogPrintf("Derived ownership keys of %u of %u outputs in %dms\n", *cached, outputs.size(),
+                                            Ticks<std::chrono::milliseconds>(SteadyClock::now() - warm_start));
+        }
+    }
 
     walletInstance->WalletLogPrintf("Wallet completed loading in %15dms\n", Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 
