@@ -5,6 +5,7 @@
 #ifndef NAVIO_BLSCT_WALLET_KEYMAN_H
 #define NAVIO_BLSCT_WALLET_KEYMAN_H
 
+#include <blsct/common.h>
 #include <blsct/double_public_key.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
@@ -20,12 +21,16 @@
 #include <btcsignals.h>
 #include <logging.h>
 #include <support/allocators/secure.h>
+#include <util/bytevectorhash.h>
 #include <util/strencodings.h>
 #include <wallet/crypter.h>
 #include <wallet/scriptpubkeyman.h>
 #include <wallet/walletdb.h>
 
+#include <map>
 #include <optional>
+#include <unordered_map>
+#include <utility>
 
 namespace blsct {
 //! An external destination DoublePublicKey(view_key*G1, spend) imported for
@@ -133,6 +138,47 @@ private:
     //! ask IsMine about the same watched outputs repeatedly, so remember them.
     //! Cleared whenever a destination is removed.
     mutable std::map<uint256, WatchedDestinationMatch> m_watched_destination_matches GUARDED_BY(cs_KeyStore);
+
+    //! Memoised elliptic-curve derivations behind the ownership and
+    //! destination checks. Every balance, listing and coin-selection call asks
+    //! IsMine/GetDestination about every wallet output, and each answer costs
+    //! up to four G1 scalar multiplications; on a wallet with tens of
+    //! thousands of transactions that made getwalletinfo, getbalances and the
+    //! list* RPCs take seconds to minutes. All three maps hold pure functions
+    //! of their key and the view/spend keys, so a hit is exactly the value a
+    //! recomputation would give; `key_epoch` records the KeyRing key epoch the
+    //! entries were derived under, and the cache is dropped when it moves.
+    struct DerivationCache {
+        uint64_t key_epoch{0};
+        //! Compressed blinding key -> blindingKey * viewKey (affine).
+        std::unordered_map<std::vector<unsigned char>, BlstG1Point, ByteVectorHash> nonces;
+        //! Compressed nonce || compressed spending key -> hash id.
+        std::unordered_map<std::vector<unsigned char>, CKeyID, ByteVectorHash> hash_ids;
+        //! (account, address) -> derived subaddress.
+        std::map<std::pair<int64_t, uint64_t>, SubAddress> sub_addresses;
+    };
+    //! Bound on each map. The nonce and hash id maps only take entries for
+    //! outputs that may be ours (see CachedNonce()), so they grow with the
+    //! wallet, not with the chain; a full map keeps what it holds and the
+    //! values it cannot store are just recomputed on every call.
+    static constexpr size_t MAX_DERIVATION_CACHE_ENTRIES{1 << 20};
+    mutable Mutex m_derivation_mutex;
+    mutable DerivationCache m_derivation_cache GUARDED_BY(m_derivation_mutex);
+    //! The cache, emptied first if the keys changed since it was filled.
+    DerivationCache& FreshDerivationCache() const EXCLUSIVE_LOCKS_REQUIRED(m_derivation_mutex);
+    //! blindingKey * viewKey through the cache. Requires a valid view key.
+    //! The value is stored only when `view_tag` is given and is the tag the
+    //! nonce yields, i.e. when the output may be ours: a sync or rescan asks
+    //! about every output on the chain, and storing the nonces of other
+    //! people's outputs would grow the map with the chain. Without a tag the
+    //! cache is only read.
+    BlstG1Point CachedNonce(const BlstG1Point& blindingKey, std::optional<uint16_t> view_tag) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! CalculateHashId(nonce, spendingKey) through the cache, stored on the
+    //! same terms as CachedNonce().
+    CKeyID CachedHashId(const BlstG1Point& nonce, const BlstG1Point& spendingKey, std::optional<uint16_t> view_tag) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! The spending key GetHashId() derives `txout`'s hash id from: blsctData's,
+    //! else the one in a standard script. Nullopt when there is none.
+    std::optional<BlstG1Point> HashIdSpendingKey(const CTxOut& txout) const;
     //! How many outputs MatchWatchedDestination() checked against every
     //! destination, i.e. missed the cache (for tests).
     mutable uint64_t m_watched_destination_scans GUARDED_BY(cs_KeyStore){0};
@@ -147,7 +193,7 @@ public:
     KeyMan(wallet::WalletStorage& storage, int64_t keypool_size)
         : Manager(storage), KeyRing(), m_keypool_size(keypool_size) {}
 
-    bool SetupGeneration(const std::vector<unsigned char>& seed, const SeedType& type = IMPORT_MASTER_KEY, bool force = false, const std::string& seedphrase_extension = "", const std::optional<int64_t>& creation_time = std::nullopt) override;
+    bool SetupGeneration(const std::vector<unsigned char>& seed, const SeedType& type = IMPORT_MASTER_KEY, bool force = false, const std::string& seedphrase_extension = "", const std::optional<int64_t>& creation_time = std::nullopt) override EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     bool IsHDEnabled() const override;
 
     void LoadMnemonicEntropy(const std::vector<unsigned char>& entropy)
@@ -223,9 +269,9 @@ public:
     bool CheckDecryptionKey(const wallet::CKeyingMaterial& master_key, bool accept_no_keys);
     void ClearMnemonicEntropy();
 
-    SubAddress GenerateNewSubAddress(const int64_t& account, SubAddressIdentifier& id);
-    SubAddress GetSubAddress(const SubAddressIdentifier& id = {0, 0}) const;
-    util::Result<CTxDestination> GetNewDestination(const int64_t& account = 0);
+    SubAddress GenerateNewSubAddress(const int64_t& account, SubAddressIdentifier& id) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    SubAddress GetSubAddress(const SubAddressIdentifier& id = {0, 0}) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    util::Result<CTxDestination> GetNewDestination(const int64_t& account = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
 
     /* Set the HD chain model (chain child index counters) and writes it to the database */
     void AddHDChain(const blsct::HDChain& chain);
@@ -248,7 +294,7 @@ public:
     bool DeleteKeys();
 
     /** Detect ownership of outputs **/
-    bool IsMine(const CTxOut& txout)
+    bool IsMine(const CTxOut& txout) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex)
     {
         return IsMineMode(txout) != wallet::ISMINE_NO;
     };
@@ -266,7 +312,7 @@ public:
      *                                     is available.
      *   ISMINE_NO                       - not ours.
      */
-    wallet::isminetype IsMineMode(const CTxOut& txout);
+    wallet::isminetype IsMineMode(const CTxOut& txout) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     bool IsMine(const CScript& script) const;
 
     //! The nonce an output addressed to this wallet would share with us:
@@ -279,53 +325,49 @@ public:
     //! Returns nullopt when the output cannot be ours (no view key / not a
     //! BLSCT output / zero blinding key) or when derivation throws (malformed
     //! blsctData), so callers outside a handler stay exception-safe.
-    std::optional<BlstG1Point> GetExpectedNonce(const CTxOut& txout) const;
+    std::optional<BlstG1Point> GetExpectedNonce(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     //! IsMineMode / IsMine / MarkUnusedSubAddress variants that take the
     //! precomputed nonce instead of re-deriving it. A nullopt nonce (output
     //! cannot be a BLSCT output of ours) makes the BLSCT ownership checks
     //! fail without any EC work, falling through to the scriptPubKey
     //! watch-only path exactly as the original did. The hash id is computed
     //! from the nonce directly, so these need no view key access at all.
-    wallet::isminetype IsMineMode(const CTxOut& txout, const std::optional<BlstG1Point>& expectedNonce);
-    bool IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag, const std::optional<BlstG1Point>& expectedNonce);
+    wallet::isminetype IsMineMode(const CTxOut& txout, const std::optional<BlstG1Point>& expectedNonce) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    bool IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag, const std::optional<BlstG1Point>& expectedNonce) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     //! The id of the subaddress `txout` would pay, to look up among ours.
     //! Deriving it takes the view key: std::nullopt for a wallet without one
     //! (blank, or private keys disabled), which owns no subaddress. An output
     //! no subaddress could match gets a null id.
-    std::optional<CKeyID> GetHashId(const CTxOut& txout) const
-    {
-        if (!HaveViewKey()) return std::nullopt;
-        if (!txout.scriptPubKey.IsSpendable() && !txout.IsStakedCommitment()) {
-            return CKeyID();
-        }
-        if (txout.blsctData.spendingKey.IsZero()) {
-            blsct::PublicKey extractedSpendingKey;
-            if (ExtractSpendingKeyFromScript(txout.scriptPubKey, extractedSpendingKey)) {
-                return GetHashId(txout.blsctData.blindingKey, extractedSpendingKey);
-            }
-            return CKeyID();
-        }
-        return GetHashId(txout.blsctData.blindingKey, txout.blsctData.spendingKey);
-    }
+    std::optional<CKeyID> GetHashId(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     //! Same key selection as GetHashId(txout), but derives the id from a
     //! precomputed nonce (blindingKey * viewKey), so it needs no view key and
     //! pays no extra scalar multiplication.
-    CKeyID GetHashId(const CTxOut& txout, const BlstG1Point& expectedNonce) const
-    {
-        if (!txout.scriptPubKey.IsSpendable() && !txout.IsStakedCommitment()) {
-            return CKeyID();
-        }
-        if (txout.blsctData.spendingKey.IsZero()) {
-            blsct::PublicKey extractedSpendingKey;
-            if (ExtractSpendingKeyFromScript(txout.scriptPubKey, extractedSpendingKey)) {
-                return CalculateHashId(expectedNonce, extractedSpendingKey.GetG1Point());
-            }
-            return CKeyID();
-        }
-        return CalculateHashId(expectedNonce, txout.blsctData.spendingKey);
-    }
-    std::optional<CKeyID> GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const;
-    CTxDestination GetDestination(const CTxOut& txout) const;
+    CKeyID GetHashId(const CTxOut& txout, const BlstG1Point& expectedNonce) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    std::optional<CKeyID> GetHashId(const blsct::PublicKey& blindingKey, const blsct::PublicKey& spendingKey) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! Entries in each derivation cache map (for tests).
+    struct DerivationCacheSizes {
+        size_t nonces;
+        size_t hash_ids;
+        size_t sub_addresses;
+    };
+    DerivationCacheSizes GetDerivationCacheSizes() const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    //! An output's keys, for WarmDerivationCache().
+    struct OutputKeys {
+        BlstG1Point blinding_key;
+        //! Zero when the output has none (no hash id is derived then).
+        BlstG1Point spending_key;
+        uint16_t view_tag;
+    };
+    //! Fills the derivation cache for these outputs on up to `threads`
+    //! threads, so the first balance and listing calls after a wallet loads
+    //! do not derive them one by one. As elsewhere, only outputs whose view
+    //! tag matches are cached, and only those get a hash id derived. A thread
+    //! that cannot be started just leaves its share to the others (see
+    //! Common::RunWorkers()). Returns how many outputs were cached, or nullopt
+    //! without a view key.
+    std::optional<size_t> WarmDerivationCache(const std::vector<OutputKeys>& outputs, size_t threads,
+                                              const Common::ThreadSpawner& spawn = Common::SpawnThread) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    CTxDestination GetDestination(const CTxOut& txout) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     blsct::PrivateKey GetMasterSeedKey() const;
 
     //! The 32-byte seed material recoverable output blinding keys are derived
@@ -395,12 +437,12 @@ public:
         return m_storage.IsWalletFlagSet(wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS) && !IsHDEnabled();
     }
     blsct::PrivateKey GetSpendingKey() const;
-    bool GetSpendingKeyForOutput(const CTxOut& out, blsct::PrivateKey& key) const;
-    bool GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& id, blsct::PrivateKey& key) const;
-    bool GetSpendingKeyForOutput(const CTxOut& out, const SubAddressIdentifier& id, blsct::PrivateKey& key) const;
+    bool GetSpendingKeyForOutput(const CTxOut& out, blsct::PrivateKey& key) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    bool GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& id, blsct::PrivateKey& key) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    bool GetSpendingKeyForOutput(const CTxOut& out, const SubAddressIdentifier& id, blsct::PrivateKey& key) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     // `threads` caps the view-tag and amount-recovery worker pools; 0 means
     // std::thread::hardware_concurrency().
-    bulletproofs_plus::AmountRecoveryResult<Blst> RecoverOutputs(const std::vector<CTxOut>& outs, size_t threads = 0);
+    bulletproofs_plus::AmountRecoveryResult<Blst> RecoverOutputs(const std::vector<CTxOut>& outs, size_t threads = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     bulletproofs_plus::AmountRecoveryResult<Blst> RecoverOutputsWithNonce(const std::vector<CTxOut>& outs, const Point& nonce);
 
     blsct::PrivateKey GetTokenKey(const uint256& tokenId) const;
@@ -410,24 +452,24 @@ public:
     void LoadSubAddress(const CKeyID& hashId, const SubAddressIdentifier& index);
     bool AddSubAddress(const CKeyID& hashId, const SubAddressIdentifier& index);
     bool HaveSubAddress(const CKeyID& hashId) const EXCLUSIVE_LOCKS_REQUIRED(cs_KeyStore);
-    bool GetSubAddress(const CKeyID& hashId, SubAddress& address) const;
+    bool GetSubAddress(const CKeyID& hashId, SubAddress& address) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     bool GetSubAddressId(const CKeyID& hashId, SubAddressIdentifier& subAddId) const;
     void LoadSubAddressStr(const SubAddress& subAddress, const CKeyID& hashId);
     bool AddSubAddressStr(const SubAddress& subAddress, const CKeyID& hashId);
     bool HaveSubAddressStr(const SubAddress& subAddress) const;
-    bool NewSubAddressPool(const int64_t& account = 0);
-    bool TopUp(const unsigned int& size = 0);
-    bool TopUpAccount(const int64_t& account, const unsigned int& size = 0);
-    std::optional<wallet::WalletDestination> MarkUnusedSubAddress(const CTxOut& txout);
-    std::optional<wallet::WalletDestination> MarkUnusedSubAddress(const CTxOut& txout, const BlstG1Point& expectedNonce);
-    void ReserveSubAddressFromPool(const int64_t& account, int64_t& nIndex, SubAddressPool& keypool);
+    bool NewSubAddressPool(const int64_t& account = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    bool TopUp(const unsigned int& size = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    bool TopUpAccount(const int64_t& account, const unsigned int& size = 0) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    std::optional<wallet::WalletDestination> MarkUnusedSubAddress(const CTxOut& txout) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    std::optional<wallet::WalletDestination> MarkUnusedSubAddress(const CTxOut& txout, const BlstG1Point& expectedNonce) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
+    void ReserveSubAddressFromPool(const int64_t& account, int64_t& nIndex, SubAddressPool& keypool) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     void KeepSubAddress(const SubAddressIdentifier& id);
     void ReturnSubAddress(const SubAddressIdentifier& id);
-    bool GetSubAddressFromPool(const int64_t& account, CKeyID& result, SubAddressIdentifier& id);
+    bool GetSubAddressFromPool(const int64_t& account, CKeyID& result, SubAddressIdentifier& id) EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
     int64_t GetOldestSubAddressPoolTime(const int64_t& account);
     int GetSubAddressPoolSize(const int64_t& account) const;
 
-    bool OutputIsChange(const CTxOut& out) const;
+    bool OutputIsChange(const CTxOut& out) const EXCLUSIVE_LOCKS_REQUIRED(!m_derivation_mutex);
 
     int64_t GetTimeFirstKey() const;
 

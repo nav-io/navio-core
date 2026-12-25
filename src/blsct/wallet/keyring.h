@@ -10,6 +10,9 @@
 #include <blsct/public_key.h>
 #include <sync.h>
 
+#include <atomic>
+#include <cstdint>
+
 namespace blsct {
 class KeyRing
 {
@@ -40,6 +43,13 @@ public:
 
     bool fSpendKeyDefined{false};
     bool fViewKeyDefined{false};
+
+    //! Bumped whenever the view or spend key changes. Caches of values derived
+    //! from those keys compare it to know when they are stale.
+    uint64_t GetKeyEpoch() const { return m_key_epoch.load(std::memory_order_acquire); }
+
+protected:
+    std::atomic<uint64_t> m_key_epoch{0};
 };
 } // namespace blsct
 

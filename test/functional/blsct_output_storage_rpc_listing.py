@@ -351,6 +351,24 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
             assert_equal(holder["blockhash"], e["blockhash"])
         assert_greater_than(self.check_txids(sender, sender.listtransactions("*", 100000, 0, True), "sender"), 0)
 
+        self.log.info("listtransactions count/skip windows are slices of the full history")
+        for name, wallet in (("sender", sender), ("receiver", receiver)):
+            full = wallet.listtransactions("*", 100000, 0, True)
+            n = len(full)
+            assert_greater_than(n, 1)
+            # The full history itself, checked against the chain rather than
+            # against the same code: oldest first, so confirmations never
+            # rise, and it spans more than one block.
+            confs = [e["confirmations"] for e in full]
+            assert_equal(confs, sorted(confs, reverse=True))
+            assert_greater_than(confs[0], confs[-1])
+            for count in (1, 2, 3, n, n + 5):
+                for skip in (0, 1, 2, n - 1, n, n + 3):
+                    window = wallet.listtransactions("*", count, skip, True)
+                    # Newest-first slice [skip, skip+count), emitted oldest first.
+                    end = max(n - skip, 0)
+                    assert_equal(window, full[max(end - count, 0):end])
+
         self.test_payment_to_change_address(sender, receiver, sender_addr)
         self.test_merged_chain(sender, receiver_addr)
         self.test_send_out_of_mempool(sender)
