@@ -93,17 +93,32 @@ BOOST_FIXTURE_TEST_CASE(wallet_output_score_serialization, BasicTestingSetup)
         BOOST_CHECK(read.fCoverReturn);
     }
 
-    // A row written before scores were recorded ends at fCoverReturn: its
-    // score is unknown, and everything else still reads.
+    // A row written before scores were recorded ends at m_txid: its score is
+    // unknown, and everything else still reads.
     wout.m_privacy_milli_bits = 1000;
+    wout.m_txid = uint256::ONE;
     DataStream ss{};
     ss << wout;
-    std::vector<std::byte> old_row{ss.begin(), ss.end() - sizeof(PrivacyMilliBits)};
-    DataStream old_ss{old_row};
-    CWalletOutput read(std::make_shared<const CTxOut>(), TxStateInactive{});
-    old_ss >> read;
-    BOOST_CHECK(read.m_privacy_milli_bits == std::nullopt);
-    BOOST_CHECK(read.fCoverReturn);
+    {
+        std::vector<std::byte> old_row{ss.begin(), ss.end() - sizeof(PrivacyMilliBits)};
+        DataStream old_ss{old_row};
+        CWalletOutput read(std::make_shared<const CTxOut>(), TxStateInactive{});
+        old_ss >> read;
+        BOOST_CHECK(read.m_privacy_milli_bits == std::nullopt);
+        BOOST_CHECK(read.m_txid == uint256::ONE);
+        BOOST_CHECK(read.fCoverReturn);
+    }
+    // An even older row, written before m_txid, ends at fCoverReturn: no
+    // txid and no score.
+    {
+        std::vector<std::byte> old_row{ss.begin(), ss.end() - sizeof(PrivacyMilliBits) - uint256::size()};
+        DataStream old_ss{old_row};
+        CWalletOutput read(std::make_shared<const CTxOut>(), TxStateInactive{});
+        old_ss >> read;
+        BOOST_CHECK(read.m_privacy_milli_bits == std::nullopt);
+        BOOST_CHECK(read.m_txid.IsNull());
+        BOOST_CHECK(read.fCoverReturn);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_tx_score_serialization, BasicTestingSetup)
@@ -322,6 +337,31 @@ static void CheckSyncedScores(interfaces::Chain* chain, bool output_storage)
     ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{coin_e.GetHash()}}, 5, {change_e}));
     BOOST_CHECK(Score(wallet, change_e) == PrivacyMilliBits{2000});
 
+    // A block-first tx where someone pays us P and we spend P in the same
+    // tx: as relayed, P's send spent none of our coins and the send spending
+    // P had only P, so its change scores 0. Without the foreign inputs to
+    // count, P is an own input scoring 0, not a source already counted, so
+    // the change does not take the 3 bits of the other coin we spend.
+    const CTxOut paid_then_spent{blsct::CreateOutput(w.receive, 6 * COIN, "").out};
+    const CTxOut change_from_paid{blsct::CreateOutput(w.change, 5 * COIN, "").out};
+    const CTxOut change_from_cover{blsct::CreateOutput(w.change, 17 * COIN, "").out};
+    ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{paid_then_spent.GetHash()}, COutPoint{cover_back3.GetHash()}}, 2,
+                                          {paid_then_spent, change_from_paid, change_from_cover}));
+    BOOST_CHECK(Score(wallet, paid_then_spent) == PrivacyMilliBits{0});
+    BOOST_CHECK(Score(wallet, change_from_paid) == PrivacyMilliBits{0});
+    BOOST_CHECK(Score(wallet, change_from_cover) == PrivacyMilliBits{0});
+    // Our own change spent in the same block tx is still no source of its
+    // own: the coin it came from (2 bits) sets the score.
+    const CTxOut coin_g{blsct::CreateOutput(w.receive, 12 * COIN, "g").out};
+    wallet.transactionAddedToMempool(ScoreWallet::MakeTx({}, 1, {coin_g}));
+    const CTxOut change_g{blsct::CreateOutput(w.change, 11 * COIN, "").out};
+    wallet.transactionAddedToMempool(ScoreWallet::MakeTx({COutPoint{coin_g.GetHash()}}, 3, {change_g}));
+    BOOST_REQUIRE(Score(wallet, change_g) == PrivacyMilliBits{2000});
+    const CTxOut block_mid{blsct::CreateOutput(w.change, 10 * COIN, "").out};
+    const CTxOut block_end{blsct::CreateOutput(w.change, 9 * COIN, "").out};
+    ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{change_g.GetHash()}, COutPoint{block_mid.GetHash()}}, 4, {block_mid, block_end}));
+    BOOST_CHECK(Score(wallet, block_end) == PrivacyMilliBits{2000});
+
     // An input spending an output of the same tx (a chain of our sends the
     // staker merged into one tx) is no source of its own: neither a foreign
     // input nor an unknown own coin.
@@ -366,6 +406,47 @@ BOOST_FIXTURE_TEST_CASE(synced_scores_full_tx, TestingSetup)
 {
     SeedInsecureRand(SeedRand::ZEROS);
     CheckSyncedScores(m_node.chain.get(), /*output_storage=*/false);
+}
+
+//! A wallet without a view key that watches a destination scores the
+//! watched coins without failing, a block-first tx included: no watched
+//! output can be our change or a cover coming back, so a block-first one
+//! scores 0, and a relayed one by the plain rule.
+BOOST_FIXTURE_TEST_CASE(keyless_watch_wallet_scores, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+    const BlstScalar v(uint256(uint64_t{0x1111}));
+    const auto S = blsct::PrivateKey(BlstScalar(uint256(uint64_t{0x2222}))).GetPoint();
+    for (const bool storage : {true, false}) {
+        auto wallet = std::make_shared<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+        wallet->InitWalletFlags(WALLET_FLAG_BLSCT | WALLET_FLAG_DISABLE_PRIVATE_KEYS | (storage ? uint64_t{WALLET_FLAG_BLSCT_OUTPUT_STORAGE} : uint64_t{0}));
+        LOCK(wallet->cs_wallet);
+        wallet->SetBirthTime(0);
+        wallet->SetLastBlockProcessed(1, InsecureRand256());
+        auto* km = wallet->GetOrCreateBLSCTKeyMan();
+        BOOST_REQUIRE(!km->HaveViewKey());
+        const auto watched = km->AddWatchedDestination(v, S, "watched");
+        BOOST_REQUIRE(watched);
+
+        // A payment first seen in a block.
+        const CTxOut w1{blsct::CreateOutput(*watched, 8 * COIN, "").out};
+        ConnectTx(*wallet, ScoreWallet::MakeTx({}, 2, {w1}));
+        BOOST_REQUIRE(wallet->IsMine(w1) != ISMINE_NO);
+        BOOST_CHECK(Score(*wallet, w1) == PrivacyMilliBits{0});
+
+        // A block-first tx spending it, paying the watched destination back,
+        // once with the cover memo and the same amount: neither is a return.
+        const CTxOut w2{blsct::CreateOutput(*watched, 1 * COIN, "").out};
+        const CTxOut w3{blsct::CreateOutput(*watched, 8 * COIN, std::string{blsct::COVER_CANDIDATE_MEMO}).out};
+        ConnectTx(*wallet, ScoreWallet::MakeTx({COutPoint{w1.GetHash()}}, 3, {w2, w3}));
+        BOOST_CHECK(Score(*wallet, w2) == PrivacyMilliBits{0});
+        BOOST_CHECK(Score(*wallet, w3) == PrivacyMilliBits{0});
+
+        // Relayed: a spend of a watched coin with one foreign input.
+        const CTxOut w4{blsct::CreateOutput(*watched, 4 * COIN, "").out};
+        wallet->transactionAddedToMempool(ScoreWallet::MakeTx({COutPoint{w2.GetHash()}}, 1, {w4}));
+        BOOST_CHECK(Score(*wallet, w4) == PrivacyMilliBits{1000});
+    }
 }
 
 //! A send the wallet commits scores its change at once, before any sync.

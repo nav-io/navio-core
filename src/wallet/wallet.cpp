@@ -5490,8 +5490,11 @@ std::optional<PrivacyMilliBits> MinPrivacyMilliBits(const std::optional<PrivacyM
     return std::min(*known, *computed);
 }
 //! Whether output `txout` of a tx moves one of our own coins on: change, or
-//! a served cover coming back (`cover_return`). Only these descend from our
-//! inputs; any other output of ours is a payment from someone else.
+//! a served cover coming back (`cover_return`). Only these are taken to
+//! descend from our inputs. Any other output of ours is treated as a payment
+//! from someone else, which is what it is in a block tx merging sends; a
+//! self-send to a receive address or a stake output lands here too, and 0
+//! is a safe (never overstated) score for those.
 bool OutputIsOwnTransfer(const CWallet& wallet, const CTxOut& txout, bool cover_return) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     AssertLockHeld(wallet.cs_wallet);
@@ -5508,18 +5511,27 @@ std::optional<PrivacyMilliBits> CWallet::GetCoinPrivacyMilliBits(const COutPoint
     return LookupOwnCoinScore(*this, outpoint).value_or(std::nullopt);
 }
 
-std::optional<PrivacyMilliBits> CWallet::ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign) const
+std::optional<PrivacyMilliBits> CWallet::ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign, const std::function<bool(uint32_t)>& own_transfer) const
 {
     AssertLockHeld(cs_wallet);
     // An input spending an output of the same tx (a chain of sends the
-    // staker merged into one block tx) is no source of its own: it comes out
-    // of the tx's other inputs, which are already counted.
-    std::set<COutPoint> created;
-    for (const Outid& out_id : tx.GetOutputIds()) created.emplace(out_id);
+    // staker merged into one block tx) has no sources of its own outside
+    // the tx. Our change or a cover coming back descends from our other
+    // inputs, which are counted, so it is left out. Anything else came from
+    // someone else's send merged into the tx: as relayed, those sends'
+    // inputs are counted as foreign, so it is left out too. Without them
+    // (a tx first seen in a block), a payment to us spent this way is a
+    // coin of ours its sender knows, so it counts as an own input scoring 0.
+    std::map<COutPoint, uint32_t> created;
+    for (uint32_t i = 0; i < tx.vout.size(); ++i) created.emplace(COutPoint{tx.GetOutputId(i)}, i);
     uint64_t foreign{0};
     std::vector<std::optional<PrivacyMilliBits>> own;
     for (const CTxIn& txin : tx.vin) {
-        if (created.contains(txin.prevout)) continue;
+        if (const auto it = created.find(txin.prevout); it != created.end()) {
+            const uint32_t j{it->second};
+            if (!count_foreign && IsMine(tx.vout[j]) != ISMINE_NO && !own_transfer(j)) own.emplace_back(PrivacyMilliBits{0});
+            continue;
+        }
         if (const auto score = LookupOwnCoinScore(*this, txin.prevout)) {
             own.push_back(*score);
         } else if (count_foreign) {
@@ -5550,6 +5562,21 @@ bool CWallet::UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map
         // Computed once, and only when some coin needs it.
         std::optional<std::optional<PrivacyMilliBits>> computed;
         std::optional<std::set<uint32_t>> cover_returns;
+        // Whether our output `j` is change or a cover coming back. Covers
+        // are matched over every output in order, as the listing does.
+        const auto own_transfer = [&](uint32_t j) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+            if (!cover_returns) {
+                cover_returns.emplace();
+                OwnSpentCoins own_spent{GetOwnSpentCoins(*this, tx)};
+                for (uint32_t k = 0; k < tx.vout.size(); ++k) {
+                    if (tx.vout[k].HasBLSCTRangeProof() &&
+                        OutputIsCoverReturn(*this, tx.vout[k], wtx.GetBLSCTRecoveryData(k), own_spent)) {
+                        cover_returns->insert(k);
+                    }
+                }
+            }
+            return OutputIsOwnTransfer(*this, tx.vout[j], cover_returns->contains(j));
+        };
         for (uint32_t i = 0; i < tx.vout.size(); ++i) {
             if (IsMine(tx.vout[i]) == ISMINE_NO) continue;
             std::optional<PrivacyMilliBits> known;
@@ -5562,27 +5589,14 @@ bool CWallet::UpdateTxPrivacyScores(CWalletTx& wtx, bool relayed, const std::map
                 scores.emplace(i, *known);
                 continue;
             }
-            if (!relayed) {
+            if (!relayed && !own_transfer(i)) {
                 // First seen in a block: only change and cover returns come
                 // from our inputs; a payment merged in from someone else's
                 // send spent none of our coins as relayed.
-                if (!cover_returns) {
-                    // Matched over every output in order, as the listing does.
-                    cover_returns.emplace();
-                    OwnSpentCoins own_spent{GetOwnSpentCoins(*this, tx)};
-                    for (uint32_t j = 0; j < tx.vout.size(); ++j) {
-                        if (tx.vout[j].HasBLSCTRangeProof() &&
-                            OutputIsCoverReturn(*this, tx.vout[j], wtx.GetBLSCTRecoveryData(j), own_spent)) {
-                            cover_returns->insert(j);
-                        }
-                    }
-                }
-                if (!OutputIsOwnTransfer(*this, tx.vout[i], cover_returns->contains(i))) {
-                    scores.emplace(i, PrivacyMilliBits{0});
-                    continue;
-                }
+                scores.emplace(i, PrivacyMilliBits{0});
+                continue;
             }
-            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
+            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed, own_transfer);
             const auto score{MinPrivacyMilliBits(known, *computed)};
             if (score) scores.emplace(i, *score);
         }
@@ -5610,6 +5624,11 @@ void CWallet::UpdateOutputPrivacyScores(const CTransaction& tx, bool relayed)
     std::optional<std::optional<PrivacyMilliBits>> computed;
     std::optional<WalletBatch> batch;
     bool write_failed{false};
+    // Whether our output `j` is change or a cover coming back, as its row says.
+    const auto own_transfer = [&](uint32_t j) EXCLUSIVE_LOCKS_REQUIRED(cs_wallet) {
+        const auto it = mapOutputs.find(COutPoint{tx.GetOutputId(j)});
+        return OutputIsOwnTransfer(*this, tx.vout[j], it != mapOutputs.end() && it->second.fCoverReturn);
+    };
     for (size_t i = 0; i < tx.vout.size(); ++i) {
         const auto it = mapOutputs.find(COutPoint{tx.GetOutputId(i)});
         if (it == mapOutputs.end()) continue;
@@ -5618,12 +5637,12 @@ void CWallet::UpdateOutputPrivacyScores(const CTransaction& tx, bool relayed)
         if (!relayed && wout.m_privacy_milli_bits) {
             // A block sync keeps the score the relayed tx gave the row.
             continue;
-        } else if (!relayed && !OutputIsOwnTransfer(*this, tx.vout[i], wout.fCoverReturn)) {
+        } else if (!relayed && !own_transfer(i)) {
             // First seen in a block, and not change or a cover return: a
             // payment merged in from a send that spent none of our coins.
             score = PrivacyMilliBits{0};
         } else {
-            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed);
+            if (!computed) computed = ComputeTxPrivacyMilliBits(tx, /*count_foreign=*/relayed, own_transfer);
             score = MinPrivacyMilliBits(wout.m_privacy_milli_bits, *computed);
         }
         if (wout.m_privacy_milli_bits == score) continue;

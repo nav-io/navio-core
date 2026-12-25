@@ -596,14 +596,20 @@ public:
      * (a payment merged in from a send we never saw) scores 0, so a score
      * never overstates the ambiguity.
      *
-     * A coin's descendants are not rescored when its score changes; they are
-     * when their own transaction is synced again.
+     * A coin's descendants are not rescored when its score drops: they keep
+     * the score they were given, and a later sync of their own transaction
+     * only lowers it if that sync is a relayed (mempool) one. A block sync or
+     * a rescan keeps it, so a descendant can score above a parent whose
+     * score dropped after the descendant was scored.
      */
     //! The stored score of our coin `outpoint`; nullopt if it is unknown or not ours.
     std::optional<PrivacyMilliBits> GetCoinPrivacyMilliBits(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! The score of the coins of ours that `tx` creates, from what it spends.
-    //! Without `count_foreign`, only our own inputs count (see above).
-    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Without `count_foreign`, only our own inputs count (see above), and an
+    //! input spending an output of ours that `tx` itself creates counts as an
+    //! own coin scoring 0 unless `own_transfer` says that output is our change
+    //! or a cover coming back (`own_transfer` takes the output's index).
+    std::optional<PrivacyMilliBits> ComputeTxPrivacyMilliBits(const CTransaction& tx, bool count_foreign, const std::function<bool(uint32_t)>& own_transfer) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
     //! Our coins' known scores among `tx`'s outputs, by outid: taken before a
     //! block tx replaces the sends it merged, to carry their scores over.
     std::map<uint256, PrivacyMilliBits> GetKnownOutputPrivacyScores(const CTransaction& tx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
@@ -1269,9 +1275,12 @@ bool RemoveWalletSetting(interfaces::Chain& chain, const std::string& wallet_nam
 //! blsct::COVER_CANDIDATE_MEMO, and pays the same subaddress and the same
 //! amount as one of our coins the same transaction spends. A payer that
 //! knows one of our coins (it paid it to us) can mimic a return only inside a
-//! transaction that also spends that coin, which only an aggregate merging
-//! our served cover does; there it can at most swap which of the two outputs
-//! is listed as the receive, not change any amount.
+//! transaction that also spends that coin: an aggregate merging our served
+//! cover, or a block tx the staker merged the payer's send into alongside a
+//! send of ours spending that coin. There it can at most swap which output
+//! is listed as the receive, not change any amount; but the copy is taken
+//! for a cover return, so it also takes the spent coin's privacy score
+//! rather than the 0 of a payment.
 //!
 //! Our BLSCT NAV coins `tx` spends, as (subaddress hash id, amount) pairs.
 //! Each cover return found by OutputIsCoverReturn() uses one pair up.

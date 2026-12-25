@@ -25,9 +25,19 @@
   or a transaction that never reached the node's mempool) counts only its
   own inputs, and only for change and a served cover coming back; any other
   coin of ours in it, such as a payment from a send the staker merged into
-  the same block transaction, scores 0. So the score never overstates the
-  ambiguity. It is stored with the coin, for both output-storage and
-  full-transaction wallets; the storage format is backward compatible.
+  the same block transaction, scores 0, and so does change from spending
+  such a payment in the same block transaction. It is stored with the coin,
+  for both output-storage and full-transaction wallets; the storage format
+  is backward compatible.
+- The score is meant never to overstate the ambiguity, with two known
+  exceptions. A coin's score is not recomputed when the score of a coin it
+  descends from drops later (a lower-scoring relayed form of the parent's
+  transaction); only a relayed form of the coin's own transaction lowers
+  it, and a block sync or a rescan keeps it. And a payer who knows the
+  address and amount of one of our coins can copy a served cover's return,
+  with the `candidate` memo, if the staker merges the payer's send into the
+  block transaction that holds our send spending that coin: the copy is
+  then taken for the coin coming back and scores as the coin did, not 0.
 - The score measures ambiguity towards an outside observer only. The
   parties to an aggregate know more: the wallet that merged a served cover
   knows which input was the cover, and a cover's server knows which outputs
