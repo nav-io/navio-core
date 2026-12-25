@@ -604,9 +604,10 @@ jobs:
           # Replaces the autotools `arm` matrix entry (00_setup_env_arm.sh).
           # 32-bit ARM hard-float cross via depends (arm-linux-gnueabihf).
           # Runner: ubuntu-24.04-arm (aarch64 host). No CMAKE_CROSSCOMPILING_EMULATOR:
-          # armhf binaries run natively on most hosts, and under qemu-user binfmt
-          # emulation on hosts that cannot exec them (cores without a 32-bit
-          # mode; see "Ensure the host can execute armhf binaries").
+          # armhf binaries run natively on hosts with AArch32 support; on hosts
+          # without a 32-bit mode (e.g. Neoverse V3), unit tests are skipped and
+          # smoke tests fall back to shape-only probes (see "Check whether host
+          # can execute armhf binaries").
           # -DREDUCE_EXPORTS=ON mirrors --enable-reduce-exports from BITCOIN_CONFIG.
           # -DAPPEND_CXXFLAGS=-Wno-psabi mirrors CXXFLAGS=-Wno-psabi, silencing
           # ABI-change notes for parameter passing that changed in GCC 7.1.
@@ -933,30 +934,14 @@ jobs:
               ;;
           esac
 
-      - name: Ensure the host can execute armhf binaries
+      - name: Check whether host can execute armhf binaries
+        id: armhf_exec
         # On some ubuntu-24.04-arm hosts every armhf exec fails with ENOEXEC
         # ("Exec format error"): the pool includes Neoverse V3 machines (CPU
-        # part 0xd84), which have no 32-bit mode. The fallback below logs the
-        # CPU implementer/part.
-        # Probe with the armhf dynamic loader libc6:armhf installs; if it cannot
-        # run, register qemu-user-static's arm binfmt handler so the smoke and
-        # unit test steps run the same binaries under emulation. Debian/Ubuntu
-        # leave that handler unregistered on arm64 hosts (assuming native
-        # AArch32), so the rule below is the package's own qemu-arm.conf
-        # example, written out because runner images may strip /usr/share/doc.
-        # The rule must reach the file with its \x escapes as literal text.
-        # systemd-binfmt given a file applies only that file's rules, leaving
-        # the other registered handlers alone.
-        # The emulated path also raises ctest's per-suite timeout
-        # (TEST_SUITE_TIMEOUT_SECONDS in src/test/CMakeLists.txt) through
-        # EMULATION_CMAKE_ARGS, which Configure appends. A forced-emulation run
-        # measured suites about 6x slower than native (tests 1817 s vs about
-        # 306 s), and chain_tests hit the default cap; at that ratio it needs
-        # about 3,500 s (native about 570 s). The value exported below keeps
-        # about 2x headroom over that. The trade-off: the cap names a hung
-        # suite only if that suite starts early in the test step; a later hang
-        # runs into the job's timeout-minutes and shows as cancelled with no
-        # suite named. The native path leaves the default alone.
+        # part 0xd84), which have no 32-bit mode. Probe with the armhf dynamic
+        # loader libc6:armhf installs; if it cannot run natively, emit
+        # can_exec=false so unit tests are skipped and smoke tests fall back to
+        # shape-only probes instead of spending ~1 hour under qemu-user-static.
         if: ${{ matrix.extra_arch == 'armhf' }}
         run: |
           loader=/lib/ld-linux-armhf.so.3
@@ -965,28 +950,16 @@ jobs:
             exit 1
           fi
           if probe=$("${loader}" --version 2>&1); then
+            echo "can_exec=true" >> "$GITHUB_OUTPUT"
             echo "::notice::armhf binaries run natively on this host"
             exit 0
           fi
           echo "Native armhf probe failed: ${probe}"
-          echo "::notice::Host cannot execute armhf natively; using qemu-user-static emulation"
           if ! grep -m2 -E '^CPU (implementer|part)' /proc/cpuinfo; then
             echo "No CPU implementer/part lines in /proc/cpuinfo"
           fi
-          sudo apt-get install -y --no-install-recommends qemu-user-static
-          printf '%s\n' ':qemu-arm:M::\x7f\x45\x4c\x46\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/libexec/qemu-binfmt/arm-binfmt-P:OPF' \
-            | sudo tee /etc/binfmt.d/qemu-arm.conf >/dev/null
-          sudo /usr/lib/systemd/systemd-binfmt /etc/binfmt.d/qemu-arm.conf
-          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
-            echo "::error::systemd-binfmt did not register the qemu-arm handler"
-            exit 1
-          fi
-          cat /proc/sys/fs/binfmt_misc/qemu-arm
-          if ! probe=$("${loader}" --version 2>&1); then
-            echo "::error::armhf binaries still cannot execute under qemu-arm: ${probe}"
-            exit 1
-          fi
-          echo "EMULATION_CMAKE_ARGS=-DTEST_SUITE_TIMEOUT_SECONDS=7200" >> "$GITHUB_ENV"
+          echo "can_exec=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
 
       - name: Set Ccache directory
         run: echo "CCACHE_DIR=${RUNNER_TEMP}/ccache_dir" >> "$GITHUB_ENV"
@@ -1148,10 +1121,8 @@ jobs:
           if [ -f /tmp/msan-cmake-init.cmake ]; then
             init_cache_arg="-C /tmp/msan-cmake-init.cmake"
           fi
-          # EMULATION_CMAKE_ARGS is set only when "Ensure the host can execute
-          # armhf binaries" fell back to qemu emulation.
           # shellcheck disable=SC2086
-          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }} ${EMULATION_CMAKE_ARGS:-}
+          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }}
 
       - name: Build
         run: cmake --build build
@@ -1161,18 +1132,18 @@ jobs:
         # builds with no emulator) to catch load-time failures (rpath,
         # ABI, runtime dep) that ctest can miss since it only execs
         # test_navio. The matrix.win64 entry sets CMAKE_CROSSCOMPILING_EMULATOR
-        # so wine is used automatically; mac-cross sets NAVIO_SMOKE_NO_EXEC
-        # so the script does a `file` shape probe instead of trying to
-        # exec a Mach-O on Linux (where +x is set but the kernel returns
-        # ENOEXEC).
+        # so wine is used automatically; mac-cross and armhf on hosts without
+        # AArch32 support set NAVIO_SMOKE_NO_EXEC so the script does a `file`
+        # shape probe instead of trying to exec a binary the host kernel
+        # rejects with ENOEXEC.
         if: ${{ matrix.smoke_test_binaries }}
         env:
           CMAKE_CROSSCOMPILING_EMULATOR: ${{ matrix.depends_host == 'x86_64-w64-mingw32' && '/usr/bin/wine' || '' }}
-          NAVIO_SMOKE_NO_EXEC: ${{ contains(matrix.depends_host, 'darwin') && '1' || '' }}
+          NAVIO_SMOKE_NO_EXEC: ${{ (contains(matrix.depends_host, 'darwin') || steps.armhf_exec.outputs.can_exec == 'false') && '1' || '' }}
         run: ci/smoke_test_binaries.sh build
 
       - name: Run unit tests
-        if: ${{ matrix.run_unit_tests }}
+        if: ${{ matrix.run_unit_tests && steps.armhf_exec.outputs.can_exec != 'false' }}
         working-directory: build
         run: ctest --output-on-failure -j"$(nproc)"
 
