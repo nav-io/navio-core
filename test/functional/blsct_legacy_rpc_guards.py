@@ -24,10 +24,11 @@ This test asserts that:
    BLSCT-flagged ones. importprivkey/dumpprivkey/importaddress/importpubkey/
    importmulti are guarded on Params().GetConsensus().fBLSCT (a chain-level
    property, not the wallet's BLSCT flag) and now raise a clear error here.
- - The same chain-level guard covers the RPCs that only build, sign, mine or
-   price transparent transactions: generatetoaddress/generatetodescriptor/
-   generateblock (a block here must pay a BLSCT coinbase reward),
-   createrawtransaction/signrawtransactionwithkey, and the wallet RPCs
+ - The same chain-level guard covers the RPCs that only build, combine, sign,
+   mine or price transparent transactions: generatetoaddress/
+   generatetodescriptor/generateblock (a block here must pay a BLSCT coinbase
+   reward), createrawtransaction/combinerawtransaction/
+   signrawtransactionwithkey, and the wallet RPCs
    addmultisigaddress/newkeypool/settxfee.
  - The transparent wallet spend RPCs (sendmany/send/sendall/
    fundrawtransaction/signrawtransactionwithwallet/bumpfee) are refused on
@@ -262,14 +263,15 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
         )
 
     def test_transparent_tx_rpcs_guarded(self, wallet):
-        """The RPCs that only build, sign, mine or price transparent
+        """The RPCs that only build, combine, sign, mine or price transparent
         transactions are dead on an fBLSCT chain for the same reason as the
         key RPCs above. Every block here must carry a BLSCT coinbase reward,
         so the transparent-coinbase miners can never produce a valid block;
         createrawtransaction/signrawtransactionwithkey only yield transparent
-        transactions, which consensus rejects; and settxfee sets a rate that
-        only transparent transactions use. The wallet RPCs are guarded on the
-        chain, so a plain wallet is refused as well as a BLSCT one."""
+        transactions, which consensus rejects; combinerawtransaction only merges
+        transparent signatures; and settxfee sets a rate that only transparent
+        transactions use. The wallet RPCs are guarded on the chain, so a plain
+        wallet is refused as well as a BLSCT one."""
         self.log.info("Transparent-only transaction, mining and fee RPCs raise a clear guard error on an fBLSCT chain")
         node = self.nodes[0]
         plain_wallet = node.get_wallet_rpc("transparent_addr_source")
@@ -340,6 +342,12 @@ class BLSCTLegacyRPCGuardsTest(BitcoinTestFramework):
             node.signrawtransactionwithkey,
             "00",
             [],
+        )
+        assert_raises_rpc_error(
+            -1,
+            "a transparent transaction can never confirm here, so combinerawtransaction is not available.",
+            node.combinerawtransaction,
+            ["00"],
         )
 
         for w in (wallet, plain_wallet):

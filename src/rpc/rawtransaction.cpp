@@ -574,7 +574,8 @@ static RPCHelpMan combinerawtransaction()
         "combinerawtransaction",
         "\nCombine multiple partially signed transactions into one transaction.\n"
         "The combined transaction may be another partially signed transaction or a \n"
-        "fully signed transaction.",
+        "fully signed transaction.\n"
+        "Note: This command is not available on networks that only accept confidential (BLSCT) transactions.\n",
         {
             {
                 "txs",
@@ -591,6 +592,14 @@ static RPCHelpMan combinerawtransaction()
         RPCExamples{
             HelpExampleCli("combinerawtransaction", R"('["myhex1", "myhex2", "myhex3"]')")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            // On an fBLSCT chain, ConnectBlock rejects any non-coinbase transparent
+            // transaction ("non-blsct-tx-not-allowed"), and this RPC only merges
+            // transparent signatures: given different confidential transactions
+            // it would hand back the first as if they had been combined.
+            if (EnsureAnyChainman(request.context).GetConsensus().fBLSCT) {
+                throw JSONRPCError(RPC_MISC_ERROR, "This network only supports confidential (BLSCT) transactions; a transparent transaction can never confirm here, so combinerawtransaction is not available.");
+            }
+
             UniValue txs = request.params[0].get_array();
             std::vector<CMutableTransaction> txVariants(txs.size());
 
