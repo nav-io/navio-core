@@ -788,6 +788,9 @@ RPCHelpMan listunspent()
 
     const bool avoid_reuse = pwallet->IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
     blsct::KeyMan* blsct_km = pwallet->GetBLSCTKeyMan();
+    // IsMine() calls an audit-key wallet's own outputs spendable too, as it
+    // has to for building unsigned transactions.
+    const bool lacks_spend_key = blsct_km && blsct_km->LacksSpendKeyByDesign();
 
     // Emits one listunspent entry for `out`, unless the addresses filter
     // drops it; returns whether it emitted one. BLSCT coins are rendered using
@@ -880,9 +883,11 @@ RPCHelpMan listunspent()
                 entry.pushKV("ancestorfees", uint64_t(ancestor_fees));
             }
         }
-        entry.pushKV("spendable", out.spendable);
+        entry.pushKV("spendable", out.spendable && (!is_blsct || !lacks_spend_key));
         // AvailableBlsctCoins() calls every coin solvable. A watch-only one is
-        // not, as the full-transaction listing says.
+        // not, as the full-transaction listing says. An audit-key wallet's own
+        // output stays solvable: the wallet knows how to spend it, ignoring the
+        // lack of keys.
         entry.pushKV("solvable", out.solvable && (!is_blsct || out.spendable));
         if (!is_blsct && out.solvable) {
             std::unique_ptr<SigningProvider> provider = pwallet->GetSolvingProvider(scriptPubKey);
