@@ -1013,6 +1013,11 @@ jobs:
           key: ${{ github.job }}-${{ matrix.name }}-ccache-${{ github.run_id }}
           restore-keys: ${{ github.job }}-${{ matrix.name }}-ccache-
 
+      # The cache restore below unpacks as the runner user, who can't create /msan.
+      - name: Create MSan libc++ directory
+        if: ${{ matrix.msan }}
+        run: sudo mkdir -p /msan && sudo chown "$USER:$USER" /msan
+
       # MSan requires libc++/libc++abi instrumented with -fsanitize=memory so that
       # every memory operation in the C++ standard library is tracked. System libc++
       # is not instrumented. We build from LLVM 17.0.2 source (matching the autotools
@@ -1029,7 +1034,6 @@ jobs:
       - name: Build instrumented libc++
         if: ${{ matrix.msan && steps.msan-libcxx-cache.outputs.cache-hit != 'true' }}
         run: |
-          sudo mkdir -p /msan && sudo chown "$USER:$USER" /msan
           git clone --depth=1 -b llvmorg-17.0.2 \
             https://github.com/llvm/llvm-project /msan/llvm-project
           cmake -G Ninja -B /msan/cxx_build \
