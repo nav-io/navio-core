@@ -596,8 +596,9 @@ std::optional<CTransactionRef> BuildAndSendCandidate(wallet::CWallet& wallet, co
                 return std::nullopt;
             }
             // A transaction spending this coin could have entered the mempool
-            // while cs_wallet was held during BuildCandidate(); drop it and
-            // try another coin rather than serving a dead candidate.
+            // since the pre-check above (the mempool is not locked by
+            // cs_wallet); drop it and try another coin rather than serving a
+            // dead candidate.
             if (wallet.chain().isSpentInMempool(outpoint)) {
                 ReleaseCandidateInput(outpoint);
                 continue;
@@ -4762,7 +4763,7 @@ static RPCHelpMan getblsctrecoverydata()
         "not keep its index in the transaction, so its vout is 0, also when looked up by output id.\n",
         {
             {"txid_or_hex", RPCArg::Type::STR, RPCArg::Optional::NO, "The transaction id, raw transaction hex, or output outpoint hash"},
-            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "The output index. If omitted, shows data for all outputs. Ignored when an outpoint hash is provided. Refused for a txid answered from stored outputs."},
+            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "The output index (must be non-negative). If omitted, shows data for all outputs. For an outpoint hash, ignored for a stored output and must match the outpoint's index in a full-transaction wallet. Refused for a txid answered from stored outputs."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "", {
@@ -4946,7 +4947,7 @@ static RPCHelpMan getblsctrecoverydatawithnonce()
         {
             {"hexstring", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction hex string, txid or output outpoint hash"},
             {"nonce", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The shared public nonce to use for recovery (48-byte hex public key)"},
-            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "If specified, only return data for this output index. Ignored when an outpoint hash is provided. Refused for a txid answered from stored outputs."},
+            {"vout", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "If specified, only return data for this output index (must be non-negative). For an outpoint hash, ignored for a stored output and must match the outpoint's index in a full-transaction wallet. Refused for a txid answered from stored outputs."},
         },
         RPCResult{
             RPCResult::Type::OBJ, "", "", {

@@ -67,8 +67,9 @@ private:
 };
 
 /** Whether the components in component_list (a coinbase followed by
- *  components, no two spending the same output) account for every input and
- *  every non-fee output of aggregate. */
+ *  components) account for every input and every non-fee output of aggregate.
+ *  Caller precondition: each component in component_list[1..] satisfies
+ *  BlockOutids::Contains for the block and no two components share an input. */
 inline bool AccountsForAggregate(const CTransaction& aggregate, const std::vector<CTransactionRef>& component_list)
 {
     const auto count_non_fee{[](const CTransaction& tx) {

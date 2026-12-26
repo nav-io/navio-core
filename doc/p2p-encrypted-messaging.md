@@ -509,10 +509,11 @@ never sends first, so the node waits for those four bytes before answering.
 After that a WebSocket connection behaves exactly as on a `-p2pwsbind` listener
 (framing, handshake, limits and rules below), except that a refused or
 malformed upgrade request is closed without the `400 Bad Request` reply, so a
-plain HTTP probe of the port gets no HTTP answer. This only hides it from such a
-probe: a complete, valid upgrade request still gets `101 Switching Protocols`. A plain connection is untouched. Because the transport is chosen the
-same way as for any inbound peer, a WebSocket client may also run BIP324 inside
-the WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
+plain HTTP probe of the port gets no HTTP answer. This only hides it from such
+a probe: a complete, valid upgrade request still gets `101 Switching Protocols`.
+A plain connection is untouched. Because the transport is chosen the same way
+as for any inbound peer, a WebSocket client may also run BIP324 inside the
+WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
 
 - **Browsers from local addresses.** Browsers apply no same-origin policy to
   WebSocket, so without a guard any web page the user visits could open a P2P

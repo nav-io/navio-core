@@ -1642,11 +1642,21 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch, std::vecto
                                                 // ReadBlockFromDisk and the coins view do for data
                                                 // the node already checked: it was most of the
                                                 // load time of a large BLSCT wallet.
-                                                BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
-                                                value >> wtx;
-                                            }
+                                                DataStream checked{value};
+                                                {
+                                                    BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
+                                                    value >> wtx;
+                                                }
 
-                                            if (wtx.GetHash() != hash) return false;
+                                                if (wtx.GetHash() != hash) {
+                                                    // A damaged on-curve, off-subgroup point changes
+                                                    // the txid without failing the skipped read above.
+                                                    // Re-read with the subgroup check enabled so that
+                                                    // case throws (CORRUPT) instead of NEED_RESCAN.
+                                                    checked >> wtx;
+                                                    return false;
+                                                }
+                                            }
 
                                             // Undo serialize changes in 31600
                                             if (31404 <= wtx.fTimeReceivedIsTxTime && wtx.fTimeReceivedIsTxTime <= 31703) {

@@ -114,8 +114,10 @@ and bench_navio link it, consensus targets do not. The typed tests in
 `Elements` and generator tests on both backends.
 
 `FixedBaseWindow` / `FixedBaseCache` hold blst wbits tables and serve only
-the `Blst` backend; any other backend takes the generic `T::Util::MSM` path
-(the BP+ verifier selects on `T::Point == BlstG1Point`).
+the `Blst` backend; another backend may provide a fixed-base `Gi`/`Hi`
+hook via `T::Util::FixedBaseGiHi` (`Bls24` does, via
+`Bls24Util::FixedBaseGiHi`), falling back to the generic `T::Util::MSM`
+path when no fixed-base hook applies.
 
 Not yet backend-generic (BLS12-381-only code that a second curve has to
 reimplement rather than re-instantiate): the consensus BLS signature layer
