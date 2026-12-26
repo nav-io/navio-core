@@ -175,9 +175,11 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
     // skipping outputs already represented by a CWalletTx (local sends whose
     // change returns to us are covered by the wtx path).
     if (wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
+        const std::set<uint256> spent_by_txids{OutputSpentByTxids(wallet)};
         for (const auto& [outpoint, wout] : wallet.mapOutputs) {
             if (!wout.out->tokenId.IsNull()) continue;
             if (wallet.GetWalletTxFromOutpoint(outpoint) != nullptr) continue;
+            if (StoredOutputIsChange(wallet, wout, spent_by_txids)) continue;
 
             const int nDepth = wallet.GetOutputDepthInMainChain(wout);
             if (nDepth < nMinDepth) continue;
@@ -612,6 +614,7 @@ static void ListOutputTransaction(const CWallet& wallet,
                                   std::vector<std::pair<int64_t, UniValue>>& ret,
                                   const isminefilter& filter_ismine,
                                   const std::optional<std::string>& filter_label,
+                                  const std::set<uint256>& spent_by_txids,
                                   bool include_staking = true,
                                   bool fLong = true)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
@@ -628,7 +631,7 @@ static void ListOutputTransaction(const CWallet& wallet,
     // receive entries would double-count them against the balance invariant.
     // A served cover candidate's output is our own coin coming back to its
     // address, which the spent coin's row already shows.
-    if (OutputIsChange(wallet, *wout.out) || wout.fCoverReturn) return;
+    if (StoredOutputIsChange(wallet, wout, spent_by_txids) || wout.fCoverReturn) return;
 
     // Do NOT filter immature coinbase here — the RPC contract requires
     // emitting category="immature" entries with their amount visible. The
@@ -714,10 +717,12 @@ static void ListMapOutputTransactions(const CWallet& wallet,
                                       bool include_staking = true)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
+    if (!wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) return;
+    const std::set<uint256> spent_by_txids{OutputSpentByTxids(wallet)};
     ForEachListedOutputRecord(wallet, [&](const auto& entry) {
         ListOutputTransaction(wallet, entry.first, entry.second,
                               nMinDepth, nMaxDepth, ret,
-                              filter_ismine, filter_label, include_staking);
+                              filter_ismine, filter_label, spent_by_txids, include_staking);
     });
 }
 
@@ -900,6 +905,9 @@ RPCHelpMan listtransactions()
                 // giving the appearance that a just-broadcast stake-lock tx
                 // had lost coins. Matches Bitcoin Core's classic behaviour
                 // where listtransactions shows mempool txs in full.
+                const std::set<uint256> spent_by_txids{
+                    pwallet->IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? OutputSpentByTxids(*pwallet) : std::set<uint256>{}
+                };
                 const size_t needed = size_t(nFrom) + size_t(nCount);
                 for (const Source& source : sources) {
                     if (entries.size() >= needed) break;
@@ -907,7 +915,7 @@ RPCHelpMan listtransactions()
                         ListTransactionsOrdered(*pwallet, *source.wtx, 0, 100000000, true, entries, filter, filter_label);
                     } else {
                         ListOutputTransaction(*pwallet, source.output->first, source.output->second,
-                                              0, 100000000, entries, filter, filter_label);
+                                              0, 100000000, entries, filter, filter_label, spent_by_txids);
                     }
                 }
             }
@@ -1153,6 +1161,9 @@ RPCHelpMan listsinceblock()
 
     // Output-storage wallets: receive-side entries (staking, external receives)
     // live in mapOutputs without a CWalletTx. Include them alongside mapWallet.
+    const std::set<uint256> spent_by_txids{
+        wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? OutputSpentByTxids(wallet) : std::set<uint256>{}
+    };
     if (wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
         std::vector<std::pair<int64_t, UniValue>> out_entries;
         for (const auto& entry : wallet.mapOutputs) {
@@ -1160,7 +1171,7 @@ RPCHelpMan listsinceblock()
             const CWalletOutput& wout = entry.second;
             if (wallet.GetWalletTxFromOutpoint(outpoint) != nullptr) continue;
             if (depth != -1 && abs(wallet.GetOutputDepthInMainChain(wout)) >= depth) continue;
-            ListOutputTransaction(wallet, outpoint, wout, -100000000, 100000000, out_entries, filter, filter_label);
+            ListOutputTransaction(wallet, outpoint, wout, -100000000, 100000000, out_entries, filter, filter_label, spent_by_txids);
         }
         for (auto& [_, e] : out_entries) transactions.push_back(std::move(e));
     }
@@ -1188,7 +1199,7 @@ RPCHelpMan listsinceblock()
                     auto mit = wallet.mapOutputs.find(op);
                     if (mit == wallet.mapOutputs.end()) continue;
                     if (wallet.GetWalletTxFromOutpoint(op) != nullptr) continue;
-                    ListOutputTransaction(wallet, op, mit->second, -100000000, 100000000, out_entries, filter, filter_label);
+                    ListOutputTransaction(wallet, op, mit->second, -100000000, 100000000, out_entries, filter, filter_label, spent_by_txids);
                 }
                 // These come from a block read, so name the detached
                 // transaction even when the row does not record it.
@@ -1350,14 +1361,17 @@ RPCHelpMan gettransaction()
         // Output-storage fallback: the tx may exist only as mapOutputs entries
         // (BLSCT receive / staking reward that never became a CWalletTx).
         std::vector<std::pair<COutPoint, const CWalletOutput*>> matched;
+        const std::set<uint256> spent_by_txids{
+            pwallet->IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? OutputSpentByTxids(*pwallet) : std::set<uint256>{}
+        };
         // Whether a lookup by the row's transaction returns it. An output a
         // CWalletTx holds is reported through that CWalletTx, such as the
         // change of a send the staker merged into a block transaction, which
         // is not a receive. The rest follows the listings, which leave out
-        // what OutputIsChange() calls change, and cover returns.
+        // stored change outputs and cover returns.
         const auto received_by_tx = [&](const COutPoint& op, const CWalletOutput& wout) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
             return pwallet->GetWalletTxFromOutpoint(op) == nullptr &&
-                   !OutputIsChange(*pwallet, *wout.out) && !wout.fCoverReturn;
+                   !StoredOutputIsChange(*pwallet, wout, spent_by_txids) && !wout.fCoverReturn;
         };
         if (pwallet->IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
             for (const auto& [op, wout] : pwallet->mapOutputs) {
@@ -1429,6 +1443,7 @@ RPCHelpMan gettransaction()
         for (const auto& [op, pw] : matched) {
             ListOutputTransaction(*pwallet, op, *pw, -100000000, 100000000,
                                   det_entries, filter, /*filter_label=*/std::nullopt,
+                                  spent_by_txids,
                                   /*include_staking=*/true, /*fLong=*/false);
         }
         for (auto& [_, e] : det_entries) details.push_back(std::move(e));

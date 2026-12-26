@@ -132,9 +132,11 @@ static CAmount GetReceived(const CWallet& wallet, const UniValue& params, bool b
     // entries the mapWallet pass above already tallied (see
     // IsOutputCoveredByWalletTx()).
     if (!blsct_destinations.empty() && wallet.IsWalletFlagSet(WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
+        const std::set<uint256> spent_by_txids{OutputSpentByTxids(wallet)};
         for (const auto& [outpoint, wout] : wallet.mapOutputs) {
             if (!wout.out->tokenId.IsNull()) continue;
             if (IsOutputCoveredByWalletTx(wallet, outpoint)) continue;
+            if (StoredOutputIsChange(wallet, wout, spent_by_txids)) continue;
 
             const int depth{wallet.GetOutputDepthInMainChain(wout)};
             if (depth < min_depth
