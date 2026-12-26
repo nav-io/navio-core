@@ -169,6 +169,7 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
 
     def test_payment_to_change_address(self, sender, receiver, sender_addr):
         self.log.info("A payment to our change address is listed as received")
+        start_block = self.nodes[0].getbestblockhash()
         address = receiver.getrawchangeaddress()
         sender.sendtoblsctaddress(address, SEND_AMOUNT)
         mempool = self.nodes[0].getrawmempool()
@@ -177,7 +178,86 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
         self.generate_blsct_blocks(sender_addr, 1)
         rows = [e for e in receiver.listtransactions("*", 100000, 0, True) if e.get("txid") == txid]
         assert_equal([(e["category"], to_dec(e["amount"])) for e in rows], [("receive", SEND_AMOUNT)])
+        since = [e for e in receiver.listsinceblock(start_block)["transactions"] if e.get("txid") == txid]
+        assert_equal([(e["category"], to_dec(e["amount"])) for e in since], [("receive", SEND_AMOUNT)])
         assert_equal(to_dec(receiver.gettransaction(txid)["amount"]), SEND_AMOUNT)
+        assert_equal(to_dec(receiver.getreceivedbyaddress(address)), SEND_AMOUNT)
+
+    def test_merged_sibling_change_hidden(self, sender, sender_addr, receiver_addr):
+        node = self.nodes[0]
+        self.log.info("Change of a sibling wallet's send merged with ours is hidden from received listings")
+        node.createwallet(wallet_name="copy_a", blsct=True, storage_output=True)
+        copy_a = node.get_wallet_rpc("copy_a")
+        node.createwallet(wallet_name="copy_b", blsct=True, storage_output=False, seed=copy_a.getblsctseed())
+        copy_b = node.get_wallet_rpc("copy_b")
+
+        fund_addr = copy_a.getnewaddress(label="", address_type="blsct")
+        sender.sendtoblsctaddress(fund_addr, 3 * SEND_AMOUNT)
+        sender.sendtoblsctaddress(fund_addr, 3 * SEND_AMOUNT)
+        self.generate_blsct_blocks(sender_addr, 1)
+        start_block = node.getbestblockhash()
+
+        assert_equal(len(copy_a.listunspent()), 2)
+        assert_equal(len(copy_b.listunspent()), 2)
+
+        # copy_a spends one of the two confirmed UTXOs and goes offline before
+        # copy_b spends the other.
+        copy_a.sendtoblsctaddress(receiver_addr, SEND_AMOUNT)
+        node.unloadwallet("copy_a")
+        node.syncwithvalidationinterfacequeue()
+
+        # copy_b observes copy_a's mempool send via transactionAddedToMempool:
+        # one confirmed UTXO remains, and copy_a's unconfirmed change is
+        # locked so copy_b must spend the remaining confirmed UTXO.
+        assert_equal(len(copy_b.listunspent(1)), 1)
+        unconf_b = [u for u in copy_b.listunspent(0) if u["confirmations"] == 0]
+        assert_equal(len(unconf_b), 1)
+        change_a_amount = to_dec(unconf_b[0]["amount"])
+        change_a_addr = unconf_b[0]["address"]
+        copy_b.lockunspent(False, [{"outid": u["outid"]} for u in unconf_b])
+
+        before_b = {u["outid"] for u in copy_b.listunspent(0)}
+        copy_b.sendtoblsctaddress(receiver_addr, SEND_AMOUNT)
+        change_b = [u for u in copy_b.listunspent(0) if u["outid"] not in before_b]
+        assert_equal(len(change_b), 1)
+        change_b_outid = change_b[0]["outid"]
+        change_b_addr = change_b[0]["address"]
+        assert_equal(change_b_addr, change_a_addr)
+
+        # Mining merges both sends into one block tx. Reloading copy_a learns
+        # copy_b's change only in mapOutputs (no CWalletTx, because copy_a's
+        # spent input is already tracked in copy_a's mapTxSpends), while the
+        # other confirmed UTXO's m_spent_by records merged_txid.
+        self.generate_blsct_blocks(sender_addr, 1)
+        block_txids = node.getblock(node.getbestblockhash())["tx"]
+        assert_equal(len(block_txids), 2)
+        merged_txid = block_txids[1]
+        assert_equal(node.gettxfromoutputhash(change_b_outid)["txid"], merged_txid)
+
+        node.loadwallet("copy_a")
+        copy_a = node.get_wallet_rpc("copy_a")
+
+        # copy_b's change is still a spendable coin, but must not appear as
+        # received in any listing or gettransaction(merged_txid).
+        assert change_b_outid in [u["outid"] for u in copy_a.listunspent()]
+        for listed in (
+            copy_a.listtransactions("*", 100000, 0, True),
+            copy_a.listsinceblock(start_block)["transactions"],
+        ):
+            assert_equal([e for e in listed if e.get("outid") == change_b_outid], [])
+        assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", copy_a.gettransaction, merged_txid)
+        by_outid = copy_a.gettransaction(change_b_outid)
+        assert_equal(by_outid["txid"], change_b_outid)
+        assert_equal(by_outid["details"], [])
+        # Both wallets' change outputs pay to the shared BLSCT change subaddress:
+        # getreceivedbyaddress counts copy_a's own CWalletTx change, while
+        # copy_b's mapOutputs-only change is excluded.
+        assert_equal(to_dec(copy_a.getreceivedbyaddress(change_b_addr)), change_a_amount)
+        assert_equal(copy_a.listreceivedbyaddress(1, False, True, change_b_addr), [])
+        assert all(change_b_outid not in r["outputs"] for r in copy_a.listreceivedbyaddress(1, False, True))
+
+        node.unloadwallet("copy_a")
+        node.unloadwallet("copy_b")
 
     def test_merged_chain(self, sender, receiver_addr):
         node = self.nodes[0]
@@ -463,6 +543,7 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
                     assert_equal(window, full[max(end - count, 0):end])
 
         self.test_payment_to_change_address(sender, receiver, sender_addr)
+        self.test_merged_sibling_change_hidden(sender, sender_addr, receiver_addr)
         merged_txid = self.test_merged_chain(sender, receiver_addr)
         nonce = receiver.deriveblsctnonce("11" * 32, receiver_addr)
         self.test_recovery_data(receiver, receiver_addr, mempool[0], merged_txid, nonce)

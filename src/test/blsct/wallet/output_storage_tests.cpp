@@ -2768,4 +2768,70 @@ BOOST_FIXTURE_TEST_CASE(output_storage_txid_backfill, TestChain100Setup)
     BOOST_CHECK(wallet->mapOutputs.at(unconfirmed).m_txid.IsNull());
 }
 
+// StoredOutputIsChange() hides a stripped BLSCT mapOutputs change row only
+// when its transaction also spent one of our own outputs; genuine receives to
+// a change address (or post-funding rescan change whose spend is unknown) and
+// receive-subaddress outputs of a spending tx stay visible.
+BOOST_FIXTURE_TEST_CASE(output_storage_stored_output_is_change, TestingSetup)
+{
+    SeedInsecureRand(SeedRand::ZEROS);
+
+    auto wallet = std::make_unique<CWallet>(m_node.chain.get(), "", CreateMockableWalletDatabase());
+    wallet->InitWalletFlags(WALLET_FLAG_BLSCT | WALLET_FLAG_BLSCT_OUTPUT_STORAGE);
+
+    LOCK(wallet->cs_wallet);
+    auto* blsct_km = wallet->GetOrCreateBLSCTKeyMan();
+    BOOST_REQUIRE(blsct_km->SetupGeneration({}, blsct::IMPORT_MASTER_KEY, true));
+
+    const auto recv_addr = std::get<blsct::DoublePublicKey>(blsct_km->GetNewDestination(0).value());
+    const auto change_addr = std::get<blsct::DoublePublicKey>(blsct_km->GetNewDestination(blsct::CHANGE_ACCOUNT).value());
+
+    const uint256 block1{InsecureRand256()};
+    const uint256 block2{InsecureRand256()};
+    const uint256 funding_txid{InsecureRand256()};
+    const uint256 spend_txid{InsecureRand256()};
+    const uint256 external_txid{InsecureRand256()};
+
+    auto add_stored = [&](const blsct::DoublePublicKey& dest, CAmount amount, const uint256& block_hash, int height, const uint256& txid) {
+        const CTxOut txout = blsct::CreateOutput(dest, amount, "").out;
+        const COutPoint op{txout.GetHash()};
+        BOOST_REQUIRE(wallet->AddToWallet(op, std::make_shared<const CTxOut>(txout),
+                                          TxStateConfirmed{block_hash, height, 0}, nullptr, true, false,
+                                          TxStateInactive{}, false, uint256{}, txid) != nullptr);
+        const CWalletOutput& stored = wallet->mapOutputs.at(op);
+        BOOST_REQUIRE(!stored.out->HasBLSCTRangeProof());
+        BOOST_REQUIRE(stored.out->HasBLSCTKeys());
+        return op;
+    };
+
+    // A funding coin of ours, spent by spend_txid.
+    const COutPoint funding_op = add_stored(recv_addr, 50 * COIN, block1, 1, funding_txid);
+    BOOST_REQUIRE(wallet->AddToWallet(funding_op, nullptr, TxStateInactive{}, nullptr, true, false,
+                                      TxStateConfirmed{block2, 2, 0}, false, spend_txid) != nullptr);
+
+    // Stripped change output created by spend_txid (which spent funding_op).
+    const COutPoint change_from_spend = add_stored(change_addr, 30 * COIN, block2, 2, spend_txid);
+    // Stripped output paying a change address from an external tx (no own spend).
+    const COutPoint receive_to_change = add_stored(change_addr, 10 * COIN, block2, 2, external_txid);
+    // Stripped output paying a receive address in spend_txid (not change).
+    const COutPoint receive_from_spend = add_stored(recv_addr, 5 * COIN, block2, 2, spend_txid);
+    // Legacy change row with no m_txid recorded.
+    const COutPoint change_no_txid = add_stored(change_addr, 2 * COIN, block2, 2, uint256{});
+
+    // OutputIsChange() itself still gates on HasBLSCTRangeProof() so it does
+    // not hide real receives to getrawchangeaddress.
+    for (const COutPoint& op : {change_from_spend, receive_to_change, receive_from_spend, change_no_txid}) {
+        BOOST_CHECK(!OutputIsChange(*wallet, *wallet->mapOutputs.at(op).out));
+    }
+
+    const std::set<uint256> spent_by_txids{OutputSpentByTxids(*wallet)};
+    BOOST_CHECK(spent_by_txids.contains(spend_txid));
+    BOOST_CHECK(!spent_by_txids.contains(external_txid));
+
+    BOOST_CHECK(StoredOutputIsChange(*wallet, wallet->mapOutputs.at(change_from_spend), spent_by_txids));
+    BOOST_CHECK(!StoredOutputIsChange(*wallet, wallet->mapOutputs.at(receive_to_change), spent_by_txids));
+    BOOST_CHECK(!StoredOutputIsChange(*wallet, wallet->mapOutputs.at(receive_from_spend), spent_by_txids));
+    BOOST_CHECK(!StoredOutputIsChange(*wallet, wallet->mapOutputs.at(change_no_txid), spent_by_txids));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

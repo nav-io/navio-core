@@ -25,6 +25,22 @@ CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminef
 
 bool ScriptIsChange(const CWallet& wallet, const CScript& script) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 bool OutputIsChange(const CWallet& wallet, const CTxOut& txout, const TokenId& token_id = TokenId()) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+//! Transaction ids recorded as spending an output in wallet.mapOutputs.
+std::set<uint256> OutputSpentByTxids(const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+/**
+ * Whether a stored mapOutputs row is change that should be hidden from
+ * received listings.
+ *
+ * Output storage strips BLSCT range proofs, so OutputIsChange() (which gates
+ * on HasBLSCTRangeProof()) returns false for stripped rows. Checking the
+ * change subaddress unconditionally would hide genuine payments to
+ * getrawchangeaddress and post-funding rescan change whose spend is unknown,
+ * breaking the history-to-balance invariant. Treat a BLSCT mapOutputs row on
+ * the change subaddress as change only when its transaction (m_txid) also
+ * spent a coin of ours (present in `spent_by_txids`, built by
+ * OutputSpentByTxids()).
+ */
+bool StoredOutputIsChange(const CWallet& wallet, const CWalletOutput& wout, const std::set<uint256>& spent_by_txids, const TokenId& token_id = TokenId()) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 CAmount OutputGetChange(const CWallet& wallet, const CTxOut& txout, const TokenId& token_id = TokenId()) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx, const TokenId& token_id = TokenId());
 
