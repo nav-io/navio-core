@@ -7,13 +7,17 @@ on:
   # See: https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request.
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, closed]
   # See: https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#push.
   push:
     branches: [master]
 
 concurrency:
+  # `closed` enters the same PR concurrency group so merging or closing a PR
+  # cancels any in-progress run for it.
   group:
-    ${{ github.event_name != 'pull_request' && github.run_id || github.ref }}
+    ${{ github.event_name != 'pull_request' && github.run_id || format('pr-{0}',
+    github.event.pull_request.number) }}
   cancel-in-progress: true
 
 env:
@@ -23,6 +27,7 @@ jobs:
   lint:
     name: '[lint]'
     runs-on: ubuntu-24.04
+    if: github.event.action != 'closed'
     timeout-minutes: 60
 
     steps:
@@ -94,8 +99,8 @@ jobs:
     name: '[commits]'
     runs-on: ubuntu-24.04
     if:
-      github.event_name == 'pull_request' && github.event.pull_request.commits
-      != 1
+      github.event_name == 'pull_request' && github.event.action != 'closed' &&
+      github.event.pull_request.commits != 1
     timeout-minutes: 360 # Use maximum time, see https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes. Assuming a worst case time of 1 hour per commit, this leads to a --max-count=6 below.
     env:
       MAX_COUNT: 6
@@ -197,8 +202,8 @@ jobs:
 
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.repository != 'navio-core/gui' || github.event_name ==
-      'pull_request'
+      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
+      || github.event_name == 'pull_request')
 
     timeout-minutes: 120
 
@@ -292,8 +297,8 @@ jobs:
 
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.repository != 'navio-core/gui' || github.event_name ==
-      'pull_request'
+      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
+      || github.event_name == 'pull_request')
 
     env:
       PYTHONUTF8: 1
@@ -467,6 +472,7 @@ jobs:
   linux-cmake:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
+    if: github.event.action != 'closed'
     # container is only set for entries that supply matrix.container.
     # When the field is absent the expression evaluates to empty string,
     # which GitHub Actions treats as "no container", so entries without
@@ -1335,6 +1341,7 @@ jobs:
   linux-cmake-centos:
     name: 'CentOS Stream 9, 32-bit, unit + functional tests (CMake)'
     runs-on: ubuntu-24.04
+    if: github.event.action != 'closed'
     timeout-minutes: 180
 
     env:
