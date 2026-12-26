@@ -46,15 +46,6 @@ struct WeightedInnerProdArg {
     );
 
     template <typename T>
-    static typename T::Point UpdateP(
-        const typename T::Point& P,
-        const typename T::Point& L,
-        const typename T::Point& R,
-        const typename T::Scalar& e_sq,
-        const typename T::Scalar& e_inv_sq
-    );
-
-    template <typename T>
     static std::optional<WeightedInnerProdArgResult<T>> Run(
         const size_t& N,
         const typename T::Scalar& y,
@@ -62,7 +53,6 @@ struct WeightedInnerProdArg {
         Elements<typename T::Point>& hs,
         typename T::Point& g,
         typename T::Point& h,
-        typename T::Point& P,
         Elements<typename T::Scalar>& a,
         Elements<typename T::Scalar>& b,
         const typename T::Scalar& alpha_src,  // alpha is a part of the proof and shouldn't be modified

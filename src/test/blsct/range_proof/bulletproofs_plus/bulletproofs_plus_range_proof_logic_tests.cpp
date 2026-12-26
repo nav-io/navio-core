@@ -90,6 +90,29 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_prove_verify_one_value, T, ArithB
     BOOST_CHECK(is_valid);
 }
 
+// The prover's inputs include secret values and blinding factors, so every
+// multi-scalar multiplication it does must take the constant-time path. Both
+// paths give the same result, so check the call counters instead.
+BOOST_AUTO_TEST_CASE(test_range_proof_prove_uses_only_const_time_msm)
+{
+    auto nonce = GenNonce();
+    auto msg = GenMsgPair();
+    auto token_id = GenTokenId();
+    RangeProofLogic rpl;
+
+    for (const bool transcript_v2 : {false, true}) {
+        Scalars vs;
+        vs.Add(Scalar(2));
+        vs.Add(Scalar(5));
+
+        const auto before = BlstUtil::GetMSMCallCounts();
+        (void)rpl.Prove(vs, nonce, msg.second, token_id, 0, transcript_v2);
+        const auto after = BlstUtil::GetMSMCallCounts();
+        BOOST_CHECK_EQUAL(after.vartime - before.vartime, 0U);
+        BOOST_CHECK_GT(after.const_time - before.const_time, 0U);
+    }
+}
+
 // Pins the curve-dependent size of a serialized proof to the closed form
 // that doc/research/bls-curve-size-2026.md (contrib/curve-eval/summarize.py)
 // uses to project proof sizes on other curves:
