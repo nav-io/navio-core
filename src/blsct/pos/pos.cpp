@@ -21,10 +21,13 @@ const CBlockIndex* GetLastBlockIndex(const CBlockIndex* pindex, bool fProofOfSta
 
 std::optional<PosSpacing> GetAveragePosSpacing(const CBlockIndex* tip, int window)
 {
+    if (window <= 0) return std::nullopt;
+    const int64_t max_scan{int64_t{window} * 10};
     const CBlockIndex* newest{nullptr};
     const CBlockIndex* oldest{nullptr};
     int gaps{0};
-    for (const CBlockIndex* index{tip}; index && gaps < window; index = index->pprev) {
+    int64_t scanned{0};
+    for (const CBlockIndex* index{tip}; index && gaps < window && scanned < max_scan; index = index->pprev, ++scanned) {
         if (!index->IsProofOfStake()) continue;
         if (newest) {
             ++gaps;
@@ -319,5 +322,11 @@ uint256 CalculateKernelHash(const CBlockIndex* pindexPrev, const CBlock& block, 
         pindexPrev->nChainWork,
         block.nTime,
         params.fPoPSHardened);
+}
+
+bool PosPhiCommitmentRequired(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    const int height = pindexPrev->nHeight + 1;
+    return height >= params.nPoSPhiCommitmentHeight && height >= params.nPoPSKernelV2Height;
 }
 } // namespace blsct

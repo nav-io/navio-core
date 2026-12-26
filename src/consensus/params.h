@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CONSENSUS_PARAMS_H
 #define BITCOIN_CONSENSUS_PARAMS_H
 
+#include <blsct/curve.h>
 #include <consensus/amount.h>
 #include <uint256.h>
 
@@ -158,6 +159,26 @@ struct Params {
      */
     int nBLSCTProofV2Height;
     /**
+     * Activation height of BLSCT on BLS24-509 (doc/research/bls-curve-size-2026.md,
+     * doc/design/blsct-curve-agility.md). PLACEHOLDER: no consensus backend exists
+     * (the BLS24-509 arith backend in src/blsct/arith/bls24 is test-only), so
+     * it is std::numeric_limits<int>::max() (never active) on every chain and
+     * there is no way to set it -- -testactivationheight=bls24@<h> is refused.
+     * It is plumbed to the places that would pick the curve (BLSCTCurveAtHeight)
+     * so that arming a fork is a parameter change plus the new backend.
+     * Like nBLSCTProofV2Height it is a plain height, not a BIP9 deployment:
+     * a curve switch is a hard fork that must not depend on miner signalling,
+     * and keeping it out of the versionbits table leaves getdeploymentinfo,
+     * getblocktemplate and the version-bit warning logic untouched.
+     */
+    int nBLS24_509Height{std::numeric_limits<int>::max()};
+
+    /** Curve BLSCT data must use in a block at `height`. */
+    blsct::CurveId BLSCTCurveAtHeight(int height) const
+    {
+        return height >= nBLS24_509Height ? blsct::CurveId::BLS24_509 : blsct::CurveId::BLS12_381;
+    }
+    /**
      * If true, only the first block (height 1) receives a PoW block
      * reward; every subsequent block in the PoW phase
      * (heights (1, nLastPOWHeight]) has a reward of 0. PoS blocks
@@ -183,6 +204,25 @@ struct Params {
      * independent kernel draw. 
      */
     int nPoPSKernelV2Height{0};
+    /**
+     * Block height from which the coinbase of a proof-of-stake block must
+     * commit to the set-membership image point `phi` of the block's posProof
+     * (see blsct::PosPhiCommitmentScript). The block hash does not cover
+     * posProof, while the V2 kernel hash, which is stored in the block index
+     * and feeds the stake modifier, is computed from `phi`; the commitment
+     * makes the block hash fix `phi`, and with it the kernel hash. Only
+     * enforced at heights where the V2 kernel is also active
+     * (nPoPSKernelV2Height), because only there is `phi` independent of the
+     * block's transactions. Set to std::numeric_limits<int>::max() to keep it
+     * dormant until an activation height is chosen.
+     *
+     * Blocks that are already connected are not checked again on upgrade. A
+     * node that connected blocks above this height before it enforced the
+     * rule (an older version, or a different height) keeps them in its active
+     * chain; restarting with -reindex-chainstate reconnects them under the
+     * rule (ConnectBlock checks it too).
+     */
+    int nPoSPhiCommitmentHeight{std::numeric_limits<int>::max()};
     /**
      * Hard finality checkpoints. (height -> expected block hash).
      * Any fork whose block at a listed height has a different hash is

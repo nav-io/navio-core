@@ -4,6 +4,7 @@
 
 #include <rfq/matcher.h>
 
+#include <p2pmsg/transport.h>
 #include <util/overflow.h>
 #include <util/time.h>
 
@@ -148,15 +149,20 @@ std::optional<MatcherRegistry::Claim> MatcherRegistry::ClaimQuote(const uint256&
 void MatcherRegistry::ReleaseClaim(const uint256& uuid, uint64_t token)
 {
     LOCK(m_mutex);
-    auto it = m_active.find(uuid);
-    if (token != 0 && it != m_active.end() && it->second.claim == token) it->second.claim = 0;
+    if (token == 0) return;
+    if (auto it = m_active.find(uuid); it != m_active.end() && it->second.claim == token) it->second.claim = 0;
+    if (auto it = m_pending.find(uuid); it != m_pending.end() && it->second.claim == token) {
+        it->second.claim = 0;
+        it->second.failed = true;
+    }
 }
 
 void MatcherRegistry::FinishClaim(const uint256& uuid, uint64_t token)
 {
     LOCK(m_mutex);
-    auto it = m_active.find(uuid);
-    if (token != 0 && it != m_active.end() && it->second.claim == token) m_active.erase(it);
+    if (token == 0) return;
+    if (auto it = m_active.find(uuid); it != m_active.end() && it->second.claim == token) m_active.erase(it);
+    if (auto it = m_pending.find(uuid); it != m_pending.end() && it->second.claim == token) m_pending.erase(it);
 }
 
 MatcherRegistry::CancelResult MatcherRegistry::Cancel(const uint256& uuid)
@@ -188,6 +194,8 @@ size_t MatcherRegistry::Size() const
 
 void MatcherRegistry::AddPendingMatch(const RfqRequest& req, CAmount fill, CAmount sell_cost)
 {
+    // No quote can be sent to an invalid reply key, so ignore the request.
+    if (!p2pmsg::Transport::IsValidRecipient(req.reply_key)) return;
     LOCK(m_mutex);
     // Clamp an attacker-supplied expiry to a sane window BEFORE it is used as a
     // trim key: an unbounded expiry would make this entry immune to the
@@ -199,24 +207,38 @@ void MatcherRegistry::AddPendingMatch(const RfqRequest& req, CAmount fill, CAmou
     }
     // Drop any pending matches whose request collection window has closed, so
     // the map self-trims from network traffic rather than growing forever.
-    std::erase_if(m_pending, [now](const auto& e) { return e.second.req.expiry <= now; });
-    // Hard cap as a backstop: refuse new uuids once full (existing uuids may
-    // still be refreshed). Prevents a flood of distinct uuids from OOMing us.
-    if (m_pending.size() >= MAX_PENDING_MATCHES && !m_pending.contains(req.uuid)) return;
+    std::erase_if(m_pending, [now](const auto& e) { return e.second.match.req.expiry <= now; });
+    // Hard cap as a backstop against a flood of distinct uuids OOMing us. Once
+    // full, make room for a new one by dropping the unclaimed match with a
+    // failed reply that expires first; with none, refuse the new one.
+    if (m_pending.size() >= MAX_PENDING_MATCHES && !m_pending.contains(req.uuid)) {
+        auto drop = m_pending.end();
+        for (auto it = m_pending.begin(); it != m_pending.end(); ++it) {
+            if (!it->second.failed || it->second.claim != 0) continue;
+            if (drop == m_pending.end() || it->second.match.req.expiry < drop->second.match.req.expiry) drop = it;
+        }
+        if (drop == m_pending.end()) return;
+        m_pending.erase(drop);
+    }
     // First-write-wins: uuid is public in the broadcast request, so once we have
     // matched a uuid we must not let a later same-uuid request (an attacker
     // re-broadcasting with their own reply_key) overwrite the entry and redirect
     // our maker reply to them. Only the first matching request for a uuid is
     // answered; a genuine duplicate is a no-op.
-    m_pending.emplace(bounded.uuid, PendingMatch{bounded, fill, sell_cost});
+    m_pending.emplace(bounded.uuid, Pending{PendingMatch{bounded, fill, sell_cost}});
 }
 
 std::vector<MatcherRegistry::PendingMatch> MatcherRegistry::ListPendingMatches() const
 {
     LOCK(m_mutex);
+    const int64_t now = GetTime<std::chrono::seconds>().count();
     std::vector<PendingMatch> out;
     out.reserve(m_pending.size());
-    for (const auto& [uuid, pm] : m_pending) out.push_back(pm);
+    for (const auto& [uuid, p] : m_pending) {
+        // A failed reply leaves its match behind, and only new matches trim
+        // the map, so skip the expired here: they can no longer be claimed.
+        if (p.claim == 0 && p.match.req.expiry > now) out.push_back(p.match);
+    }
     return out;
 }
 
@@ -225,9 +247,19 @@ std::optional<MatcherRegistry::PendingMatch> MatcherRegistry::TakePendingMatch(c
     LOCK(m_mutex);
     auto it = m_pending.find(uuid);
     if (it == m_pending.end()) return std::nullopt;
-    PendingMatch pm = it->second;
+    PendingMatch pm = it->second.match;
     m_pending.erase(it);
     return pm;
+}
+
+std::optional<MatcherRegistry::PendingClaim> MatcherRegistry::ClaimPendingMatch(const uint256& uuid)
+{
+    LOCK(m_mutex);
+    auto it = m_pending.find(uuid);
+    if (it == m_pending.end() || it->second.claim != 0) return std::nullopt;
+    if (it->second.match.req.expiry <= GetTime<std::chrono::seconds>().count()) return std::nullopt;
+    it->second.claim = ++m_last_claim;
+    return PendingClaim{it->second.match, it->second.claim};
 }
 
 namespace {

@@ -235,6 +235,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             "navio-cli": ("naviocli", "BITCOINCLI"),
             "navio-util": ("navioutil", "BITCOINUTIL"),
             "navio-wallet": ("naviowallet", "BITCOINWALLET"),
+            "navio-p2pmsg": ("naviop2pmsg", "BITCOINP2PMSG"),
         }
         for binary, [attribute_name, env_variable_name] in binaries.items():
             default_filename = os.path.join(

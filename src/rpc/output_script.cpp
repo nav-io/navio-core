@@ -43,6 +43,9 @@ static RPCHelpMan validateaddress()
                 {RPCResult::Type::BOOL, "iswitness", /*optional=*/true, "If the address is a witness address"},
                 {RPCResult::Type::NUM, "witness_version", /*optional=*/true, "The version number of the witness program"},
                 {RPCResult::Type::STR_HEX, "witness_program", /*optional=*/true, "The hex value of the witness program"},
+                {RPCResult::Type::BOOL, "isblsct", /*optional=*/true, "If the address is a BLSCT (double public key) address"},
+                {RPCResult::Type::STR_HEX, "spendKey", /*optional=*/true, "BLSCT address: the hex-encoded spend public key"},
+                {RPCResult::Type::STR_HEX, "viewKey", /*optional=*/true, "BLSCT address: the hex-encoded view public key"},
                 {RPCResult::Type::STR, "error", /*optional=*/true, "Error message, if any"},
                 {RPCResult::Type::ARR, "error_locations", /*optional=*/true, "Indices of likely error locations in address, if known (e.g. Bech32 errors)",
                     {

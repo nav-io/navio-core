@@ -72,7 +72,9 @@ def find_included_cpps():
         if e.returncode > 1:
             raise e
 
-    return included_cpps
+    # The Bls24 backend instantiates the BLSCT templates by including their
+    # .cpp files, one per translation unit (src/blsct/arith/bls24/instantiate/README.md).
+    return [line for line in included_cpps if not line.startswith("src/blsct/arith/bls24/instantiate/")]
 
 
 def find_extra_boosts():

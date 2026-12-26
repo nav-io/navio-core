@@ -71,7 +71,11 @@ bool DoublePublicKey::operator==(const DoublePublicKey& rhs) const
 
 bool DoublePublicKey::operator<(const DoublePublicKey& rhs) const
 {
-    return this->GetVkVch() == rhs.GetVkVch() ? this->GetSkVch() < rhs.GetSkVch() : this->GetVkVch() < rhs.GetVkVch();
+    // Each GetVch() compresses a point: compute every operand once.
+    const auto vk_lhs = GetVkVch();
+    const auto vk_rhs = rhs.GetVkVch();
+    if (vk_lhs != vk_rhs) return vk_lhs < vk_rhs;
+    return GetSkVch() < rhs.GetSkVch();
 };
 
 

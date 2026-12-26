@@ -40,11 +40,12 @@ struct LazyPoints {
     );
 
     // Σ exp * base in constant time with respect to the exponents. Use this
-    // whenever any exponent may be secret (proving).
+    // whenever any exponent may be secret (proving). Blst uses
+    // BlstUtil::MSMConstTime; Bls24 uses its own constant-time MSM.
     Point Sum() const;
-
-    // Same result as Sum(), via the faster variable-time Pippenger MSM. Only
-    // for public exponents and bases (verification).
+    //! Same sum, for public scalars only (verifiers, Fiat-Shamir challenge
+    //! terms): uses the backend's faster variable-time MSM (Pippenger on
+    //! Blst), or Sum() on a backend without one.
     Point SumVartime() const;
 
     LazyPoints<T> operator+(const LazyPoints<T>& rhs) const;

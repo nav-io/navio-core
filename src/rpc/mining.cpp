@@ -672,7 +672,7 @@ static RPCHelpMan getblocktemplate()
                                                                                                                                  }},
                     {"rules", RPCArg::Type::ARR, RPCArg::Optional::NO, "A list of strings", {
                                                                                                 {"segwit", RPCArg::Type::STR, RPCArg::Optional::NO, "(literal) indicates client side segwit support"},
-                                                                                                {"str", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "other client side supported softfork deployment"},
+                                                                                                {"str", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "other client side supported softfork deployment, e.g. \"signet\", or \"phicommit\" (required on BLSCT chains once proof-of-stake blocks must commit to their proof's phi, see pops_phi_commitment)"},
                                                                                             }},
                     {"longpollid", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "delay processing request until the result would vary significantly from the \"longpollid\" of a prior template"},
                     {"data", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "proposed block data to check, encoded in hexadecimal; valid only for mode=\"proposal\""},
@@ -737,6 +737,7 @@ static RPCHelpMan getblocktemplate()
                                                                      {RPCResult::Type::BOOL, "pops_hardened", /*optional=*/true, "Whether PoPS hardening (time-bucketing + chain-work binding in the kernel hash) is in force for the next block. Stakers MUST construct the kernel hash accordingly; otherwise the resulting block is rejected with bad-blsct-pos-proof."},
                                                                      {RPCResult::Type::BOOL, "pops_bind_phi", /*optional=*/true, "Whether the V2 PoPS kernel is active at the next height (>= nPoPSKernelV2Height): the kernel hash binds the set-membership image point phi. Stakers MUST bind phi accordingly; otherwise the resulting block is rejected with bad-blsct-pos-proof."},
                                                                      {RPCResult::Type::BOOL, "pops_transcript_v2", /*optional=*/true, "Whether the BLSCT proof transcript v2 is active at the next height (>= nBLSCTProofV2Height): the PoS set-membership and range proofs must use the v2 Fiat-Shamir transcript. Stakers MUST match this; otherwise the resulting block is rejected with bad-blsct-pos-proof."},
+                                                                     {RPCResult::Type::BOOL, "pops_phi_commitment", /*optional=*/true, "Whether a PoS block at the next height must commit to its proof's phi in the coinbase; when true, the request must include the \"phicommit\" rule. The staker then computes phi (the 48-byte compressed G1 point posProof.setMemProof.phi, known before the proof from the staked commitment opening and eta_phi), and appends exactly one zero-value coinbase output with no BLSCT data whose scriptPubKey is the 38 bytes 0x6a 0x24 \"phic\" H, where H = SHA256d(0x18 \"NAVIO_POS_PHI_COMMITMENT\" || phi), i.e. double SHA256 over the length-prefixed (compact size) tag followed by the 48 bytes of phi; H is the 32 bytes of the digest as output, not reversed. It then recomputes eta_fiat_shamir over the changed transactions before building the proof. A block without the output is rejected with bad-cb-pos-phi-commitment-missing, one with more than one with bad-cb-pos-phi-commitment-multiple, and a proof whose phi differs with bad-blsct-pos-phi-commitment."},
                                                                      {RPCResult::Type::ARR, "staked_commitments", /*optional=*/true, "Only on Proof of Stake", {
                                                                                                                                                                    {RPCResult::Type::STR_HEX, "", "staked_commitment"},
                                                                                                                                                                }},
@@ -944,6 +945,16 @@ static RPCHelpMan getblocktemplate()
             }
 
             CHECK_NONFATAL(pindexPrev);
+
+            // From nPoSPhiCommitmentHeight a PoS block must commit to its
+            // proof's phi in the coinbase. Require the client to say it does
+            // so (like 'signet'), so a staker that predates the rule gets an
+            // error here instead of building blocks that are refused.
+            const bool phi_commitment_required{consensusParams.fBLSCT && blsct::PosPhiCommitmentRequired(pindexPrev, consensusParams)};
+            if (phi_commitment_required && !setClientRules.contains("phicommit")) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate must be called with the phicommit rule set: proof-of-stake blocks must commit to their proof's phi in the coinbase (see pops_phi_commitment; call with {\"rules\": [\"phicommit\"]})");
+            }
+
             CBlock* pblock = &pblocktemplate->block; // pointer for convenience
 
             // Update nTime
@@ -1023,6 +1034,10 @@ static RPCHelpMan getblocktemplate()
                 // indicate to miner that they must understand signet rules
                 // when attempting to mine with this template
                 aRules.push_back("!signet");
+            }
+            if (phi_commitment_required) {
+                // The client must add the coinbase commitment to phi.
+                aRules.push_back("!phicommit");
             }
 
             UniValue vbavailable(UniValue::VOBJ);
@@ -1135,6 +1150,10 @@ static RPCHelpMan getblocktemplate()
                 // process stakers MUST match this; a v1 proof at/above the
                 // height is rejected as bad-blsct-pos-proof.
                 result.pushKV("pops_transcript_v2", (pindexPrev->nHeight + 1) >= consensusParams.nBLSCTProofV2Height);
+                // Coinbase commitment to the proof's phi (nPoSPhiCommitmentHeight).
+                // eta_fiat_shamir above is over the template's transactions, so
+                // a staker that adds the commitment must recompute it.
+                result.pushKV("pops_phi_commitment", phi_commitment_required);
             }
 
             if (consensusParams.signet_blocks) {

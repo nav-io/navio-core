@@ -443,6 +443,10 @@ CoinsResult AvailableCoins(const CWallet& wallet,
                 is_from_p2sh = true;
             }
 
+            // A BLSCT coin has no descriptor to infer solvability from, but
+            // the wallet knows how to spend the ones paying its own keys.
+            if (mine & (ISMINE_SPENDABLE_BLSCT | ISMINE_STAKED_COMMITMENT_BLSCT)) solvable = true;
+
             mutableOutput.nValue = nValue;
             result.Add(GetOutputType(type, is_from_p2sh),
                        COutput(outpoint, mutableOutput, nDepth, input_bytes, spendable, solvable, safe_output, wtx.GetTxTime(), tx_from_me, feerate));

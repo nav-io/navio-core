@@ -97,6 +97,18 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         assert_equal([(u["outid"], to_dec(u["amount"])) for u in unspent],
                      [(outid, FUND_AMOUNT)])
 
+    def restart_to_forget_merge(self, name):
+        """Restart node 0, so that it no longer knows what its blocks merged and
+        disconnecting one returns the merged transaction to the mempool. Returns
+        the wallet `name`."""
+        node = self.nodes[0]
+        self.restart_node(0)
+        self.connect_nodes(0, 1)
+        node.loadwallet("miner")
+        node.loadwallet(name)
+        self.miner = node.get_wallet_rpc("miner")
+        return node.get_wallet_rpc(name)
+
     def fund_send_and_forget(self, storage_output):
         """Fund a fresh wallet, send from it with change, mine the send, then
         removeprunedfunds it. Returns (wallet name, funding coin outid)."""
@@ -206,6 +218,7 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         # Disconnecting the block puts the merged transaction back in the
         # mempool, so the change row is no longer confirmed when the send is
         # forgotten.
+        wallet = self.restart_to_forget_merge(name)
         node.invalidateblock(block_hash)
         # The wallet learns of the mempool re-add asynchronously.
         node.syncwithvalidationinterfacequeue()
@@ -264,6 +277,7 @@ class BlsctOutputStorageRemovePrunedFundsTest(BitcoinTestFramework):
         (change,) = [to_dec(u["amount"]) for u in wallet.listblsctunspent(0, 9999999)
                      if u["outid"] not in funding_outids]
 
+        wallet = self.restart_to_forget_merge(name)
         node.invalidateblock(block_hash)
         node.syncwithvalidationinterfacequeue()
         assert_equal(node.getrawmempool(), [merged_txid])

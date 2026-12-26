@@ -95,8 +95,8 @@ TxFactory::BuildCandidate()
 {
     // Guard the destination derivation: BuildCandidate runs on the background
     // candidate-serving thread, where a raw .value() on a keypool-exhaustion
-    // error would throw bad_optional_access past TraceThread and abort the
-    // node. Return nullopt so the serve tick fails the one candidate instead.
+    // error would assert and abort the node. Return nullopt so the serve tick
+    // fails the one candidate instead.
     auto dest = km->GetNewDestination(-1);
     if (!dest) return std::nullopt;
     return LogPastSearchBound(TxFactoryBase::BuildTx(
@@ -140,6 +140,11 @@ std::optional<BuiltTransaction> TxFactory::CreateTransaction(wallet::CWallet* wa
     // height >= tip + 1 it is actually mined at.
     const int tip_height = wallet->chain().getHeight().value_or(-1);
     transactionData.transcript_v2 = (tip_height + 1) >= Params().GetConsensus().nBLSCTProofV2Height;
+    // Curve selection point for building: inert placeholder (never active),
+    // see Consensus::Params::nBLS24_509Height.
+    if (Params().GetConsensus().BLSCTCurveAtHeight(tip_height + 1) != blsct::DEFAULT_CURVE) {
+        return std::nullopt;
+    }
 
     std::vector<InputCandidates> inputCandidates;
 
@@ -342,7 +347,13 @@ void TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
 
     if ((type == CreateTransactionType::NORMAL && !token_id.IsNull()) || type == CreateTransactionType::TX_MINT_TOKEN) {
         coins_params.token_id.SetNull();
-        coins_params.min_sum_amount = COIN;
+        // Surface all spendable native coins, not just enough to reach COIN in
+        // wallet-iteration order: the inner AddAvailableCoins filters out any
+        // output it cannot derive a spending key for and then selects
+        // largest-first up to the COIN limit. Stopping AvailableCoins early at
+        // min_sum_amount = COIN could return only a skipped coin (leaving zero
+        // inputs) or small outputs ahead of a large one.
+        coins_params.min_sum_amount = MAX_MONEY;
         AddAvailableCoins(wallet, blsct_km, coins_params, inputCandidates, COIN, /*coin_control=*/nullptr, excluded_inputs);
     }
 }

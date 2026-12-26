@@ -27,9 +27,11 @@ add_executable(bench_navio
   addrman.cpp
   base58.cpp
   bech32.cpp
+  bls24.cpp
   bech32_mod.cpp
   bip324_ecdh.cpp
   blsct.cpp
+  blsct_curves.cpp
   blsct_fixed_base_msm.cpp
   blsct_generators.cpp
   blsct_msm.cpp
@@ -80,6 +82,8 @@ target_link_libraries(bench_navio
   core_interface
   test_util
   navio_node
+  blsct_bls24
+  bls24
   blst_interface
   Boost::headers
 )

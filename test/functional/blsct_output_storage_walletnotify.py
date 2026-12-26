@@ -6,7 +6,9 @@
 
 A received output is stored without a CWalletTx. -walletnotify's %s names the
 transaction carrying it, or its output id when the row records none (written
-by an older version), and such a row is not found by the null txid.
+by an older version), and such a row is not found by the null txid, neither
+by gettransaction nor by the recovery data RPCs. An output marked as a cover
+return is not received by its transaction.
 """
 
 import os
@@ -85,20 +87,32 @@ class BlsctOutputStorageWalletNotifyTest(BitcoinTestFramework):
 
         self.wait_until(removed, timeout=10)
 
-    def make_row_legacy(self, wallet_name, outid, blockhash):
-        """Rewrite a confirmed output row as an older version's: without the
-        trailing txid, and with a block position that does not let the load
-        recover it."""
+    def edit_row(self, wallet_name, outid, edit):
+        """Rewrite the stored output row of an unloaded wallet."""
         import sqlite3
         path = os.path.join(self.nodes[1].wallets_path, wallet_name, self.wallet_data_filename)
         key = b"\x06output" + bytes.fromhex(outid)[::-1]
         conn = sqlite3.connect(path)
         with conn:
             value = conn.execute("SELECT value FROM main WHERE key = ?", (key,)).fetchone()[0]
-            pos = value.index(bytes.fromhex(blockhash)[::-1]) + 32
-            value = value[:pos] + (1000).to_bytes(4, "little") + value[pos + 4:-32]
-            conn.execute("UPDATE main SET value = ? WHERE key = ?", (value, key))
+            conn.execute("UPDATE main SET value = ? WHERE key = ?", (edit(value), key))
         conn.close()
+
+    def set_cover_return(self, wallet_name, outid, flag):
+        """The flag is the byte before the row's trailing txid."""
+        def edit(value):
+            assert_equal(value[-33], int(not flag))
+            return value[:-33] + bytes([flag]) + value[-32:]
+        self.edit_row(wallet_name, outid, edit)
+
+    def make_row_legacy(self, wallet_name, outid, blockhash):
+        """Rewrite a confirmed output row as an older version's: without the
+        trailing txid, and with a block position that does not let the load
+        recover it."""
+        def edit(value):
+            pos = value.index(bytes.fromhex(blockhash)[::-1]) + 32
+            return value[:pos] + (1000).to_bytes(4, "little") + value[pos + 4:-32]
+        self.edit_row(wallet_name, outid, edit)
 
     def run_test(self):
         n0, n1 = self.nodes
@@ -133,7 +147,7 @@ class BlsctOutputStorageWalletNotifyTest(BitcoinTestFramework):
         n1.reconsiderblock(block)
         self.expect_notify(txid, height, block)
 
-        self.log.info("A row that records no transaction")
+        self.log.info("A cover return is not received by its transaction")
         # A block on top, and a load to record it as scanned, so that loading
         # the edited wallet does not scan the row's block again.
         self.generate_blsct_blocks(sender_addr, 1)
@@ -145,6 +159,17 @@ class BlsctOutputStorageWalletNotifyTest(BitcoinTestFramework):
         outid = coins[0]["outid"]
         assert_equal(receiver.gettransaction(outid)["txid"], txid)
         n1.unloadwallet("receiver")
+        self.set_cover_return("receiver", outid, True)
+        n1.loadwallet("receiver")
+        assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", receiver.gettransaction, txid)
+        assert_equal(receiver.gettransaction(outid)["txid"], outid)
+        n1.unloadwallet("receiver")
+        self.set_cover_return("receiver", outid, False)
+        n1.loadwallet("receiver")
+        assert_equal(receiver.gettransaction(txid)["txid"], txid)
+
+        self.log.info("A row that records no transaction")
+        n1.unloadwallet("receiver")
         self.make_row_legacy("receiver", outid, block)
         n1.loadwallet("receiver")
         rows = receiver.listtransactions()
@@ -152,12 +177,39 @@ class BlsctOutputStorageWalletNotifyTest(BitcoinTestFramework):
         assert "txid" not in rows[0], rows
         assert_equal(receiver.gettransaction(outid)["txid"], outid)
         assert_raises_rpc_error(-5, "Invalid or non-wallet transaction id", receiver.gettransaction, "00" * 32)
+        assert_raises_rpc_error(-8, "Transaction or outpoint not found in wallet", receiver.getblsctrecoverydata, "00" * 32)
+        nonce = receiver.deriveblsctnonce("11" * 32, receiver_addr)
+        assert_raises_rpc_error(-8, "Transaction or outpoint not found in wallet", receiver.getblsctrecoverydatawithnonce, "00" * 32, nonce)
+        # With no transaction recorded, the output id is echoed as the txid.
+        assert_equal(receiver.getblsctrecoverydatawithnonce(outid, nonce)["txid"], outid)
 
         self.log.info("-walletnotify names it by its output id")
         self.clear_notifications()
         # Spending the coin updates the row without telling its transaction.
         receiver.sendtoblsctaddress(sender_addr, Decimal("1"))
         self.expect_notify(outid, height, block)
+
+        self.log.info("Change that records no transaction is named by the send holding it")
+        mempool = n1.getrawmempool()
+        assert_equal(len(mempool), 1)
+        send_txid = mempool[0]
+        self.sync_mempools()
+        self.generate_blsct_blocks(sender_addr, 1)
+        change_block = n0.getbestblockhash()
+        assert send_txid in n0.getblock(change_block)["tx"]
+        self.generate_blsct_blocks(sender_addr, 1)
+        self.sync_all()
+        n1.unloadwallet("receiver")
+        n1.loadwallet("receiver")
+        coins = receiver.listunspent()
+        assert_equal(len(coins), 1)
+        change_outid = coins[0]["outid"]
+        n1.unloadwallet("receiver")
+        self.make_row_legacy("receiver", change_outid, change_block)
+        n1.loadwallet("receiver")
+        # The row itself records none: gettransaction echoes the output id.
+        assert_equal(receiver.gettransaction(change_outid)["txid"], change_outid)
+        assert_equal(receiver.getblsctrecoverydatawithnonce(change_outid, nonce)["txid"], send_txid)
 
 
 if __name__ == '__main__':

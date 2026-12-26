@@ -42,6 +42,8 @@ from subprocess import check_output, CalledProcessError
 
 
 KNOWN_VIOLATIONS = [
+    "contrib/curve-eval/curve_eval.cpp:.*printf",  # standalone benchmark, emits integers and %.0f only
+    "src/bls24/ctime_tests.cpp:.*(printf|strtoull)",  # standalone constant-time harness, C locale output
     "src/dbwrapper.cpp:.*vsnprintf",
     "src/navio-staker.cpp:.*stoi",
     "src/test/fuzz/locale.cpp:.*setlocale",

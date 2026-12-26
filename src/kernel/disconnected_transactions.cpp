@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <core_memusage.h>
+#include <kernel/block_components.h>
 #include <memusage.h>
 #include <primitives/transaction.h>
 #include <util/hasher.h>
@@ -50,19 +51,23 @@ size_t DisconnectedBlockTransactions::DynamicMemoryUsage() const
 {
     iters_by_txid.reserve(iters_by_txid.size() + vtx.size());
     for (auto block_it = vtx.rbegin(); block_it != vtx.rend(); ++block_it) {
-        auto it = queuedTx.insert(queuedTx.end(), *block_it);
-        auto [_, inserted] = iters_by_txid.emplace((*block_it)->GetHash(), it);
-        assert(inserted); // callers may never pass multiple transactions with the same txid
+        auto [entry, inserted] = iters_by_txid.try_emplace((*block_it)->GetHash());
+        if (!inserted) {
+            queuedTx.splice(queuedTx.end(), queuedTx, entry->second);
+            continue;
+        }
+        entry->second = queuedTx.insert(queuedTx.end(), *block_it);
         cachedInnerUsage += RecursiveDynamicUsage(*block_it);
     }
     return LimitMemoryUsage();
 }
 
-void DisconnectedBlockTransactions::removeForBlock(const std::vector<CTransactionRef>& vtx)
+std::vector<CTransactionRef> DisconnectedBlockTransactions::removeForBlock(const std::vector<CTransactionRef>& vtx)
 {
+    std::vector<CTransactionRef> contained;
     // Short-circuit in the common case of a block being added to the tip
     if (queuedTx.empty()) {
-        return;
+        return contained;
     }
     for (const auto& tx : vtx) {
         auto iter = iters_by_txid.find(tx->GetHash());
@@ -73,6 +78,18 @@ void DisconnectedBlockTransactions::removeForBlock(const std::vector<CTransactio
             queuedTx.erase(list_iter);
         }
     }
+
+    const BlockOutids block_outids{vtx};
+    // From the back, where the earliest confirmed are.
+    for (auto it = queuedTx.end(); it != queuedTx.begin();) {
+        --it;
+        if (!(*it)->IsBLSCT() || !block_outids.Contains(**it)) continue;
+        contained.push_back(*it);
+        iters_by_txid.erase((*it)->GetHash());
+        cachedInnerUsage -= RecursiveDynamicUsage(*it);
+        it = queuedTx.erase(it);
+    }
+    return contained;
 }
 
 void DisconnectedBlockTransactions::clear()

@@ -492,7 +492,9 @@ public:
      * poisons every block template built by aggregation. Analogous to
      * removeConflicts() for spent inputs. */
     void removeStakedCommitmentConflicts(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
-    void removeForBlock(const std::vector<CTransactionRef>& vtx, unsigned int nBlockHeight) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** @returns the transactions removed because the block holds them inside its
+     *  aggregate (see GetContainedInBlock). */
+    std::vector<CTransactionRef> removeForBlock(const std::vector<CTransactionRef>& vtx, unsigned int nBlockHeight) EXCLUSIVE_LOCKS_REQUIRED(cs);
     /**
      * Mempool transactions that a block confirms without listing their txid.
      *
@@ -506,6 +508,11 @@ public:
      * @returns the contained transactions, parents before children.
      */
     std::vector<CTransactionRef> GetContainedInBlock(const std::vector<CTransactionRef>& vtx) const EXCLUSIVE_LOCKS_REQUIRED(cs);
+
+    /** Mempool transactions with no non-fee output whose every input a block
+     *  spends. GetContainedInBlock() leaves them out: nothing but the block
+     *  accounting for all its inputs shows that it holds one. */
+    std::vector<CTransactionRef> GetFeeOnlyInBlock(const std::vector<CTransactionRef>& vtx) const EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     bool CompareDepthAndScore(const uint256& hasha, const uint256& hashb, bool wtxid=false);
     bool isSpent(const COutPoint& outpoint) const;

@@ -18,6 +18,7 @@
 #include <kernel/chain.h>
 #include <consensus/amount.h>
 #include <deploymentstatus.h>
+#include <kernel/block_components.h>
 #include <kernel/chainparams.h>
 #include <kernel/chainstatemanager_opts.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
@@ -514,6 +515,10 @@ protected:
     //! Optional mempool that is kept in sync with the chain.
     //! Only the active chainstate has a mempool.
     CTxMemPool* m_mempool;
+
+    //! What the aggregates of recently connected blocks were built from, so that
+    //! a reorg can return those transactions to the mempool.
+    RecentBlockComponents m_block_components GUARDED_BY(::cs_main){MAX_REORG_COMPONENT_LISTS, MAX_REORG_COMPONENT_BYTES};
 
     //! Manages the UTXO set, which is a reflection of the contents of `m_chain`.
     std::unique_ptr<CoinsViews> m_coins_views;
@@ -1214,15 +1219,18 @@ public:
 
     /**
      * Forget the stored body of a block whose proof of stake failed to verify,
-     * returning its index entry to the "header only" state so a different body
-     * for the same hash can still be downloaded and accepted.
+     * or did not match the phi its coinbase commits to, returning its index
+     * entry to the "header only" state so a different body for the same hash
+     * can still be downloaded and accepted.
      *
      * The block hash does not commit to posProof, so a failing proof says
      * nothing about the block that hash names: it may be a copy altered in
      * transit. Descendants lose their chain-tx counts and wait in
      * m_blocks_unlinked until the body arrives again.
+     *
+     * @param[in] reason  The reject reason, for the log.
      */
-    void DiscardBlockData(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void DiscardBlockData(CBlockIndex* pindex, const std::string& reason) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     /**
      * Try to add a transaction to the memory pool.

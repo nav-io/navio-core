@@ -120,6 +120,10 @@ class P2PBlsctTxRelayTest(BitcoinTestFramework):
         # Each takes the other's signature: well formed, but signing something else.
         bad_parent = parent_hex[:-2 * SIGNATURE_SIZE] + child_hex[-2 * SIGNATURE_SIZE:]
         bad_child = child_hex[:-2 * SIGNATURE_SIZE] + parent_hex[-2 * SIGNATURE_SIZE:]
+        assert_equal(len(bad_parent), len(parent_hex))
+        assert_equal(len(bad_child), len(child_hex))
+        node0.decoderawtransaction(bad_parent)
+        node0.decoderawtransaction(bad_child)
 
         peer = node1.add_p2p_connection(RelayPeer())
 

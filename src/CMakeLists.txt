@@ -56,6 +56,7 @@ add_dependencies(navio_clientversion generate_build_info)
 
 add_subdirectory(crypto)
 add_subdirectory(util)
+add_subdirectory(bls24)
 
 # blsct sources shared across multiple libraries
 set(BLSCT_SOURCES
@@ -158,6 +159,53 @@ if(NOT BUILD_LIBBLSCT_ONLY)
       univalue
       Boost::headers
     PUBLIC
+      blst_interface
+  )
+
+  # BLS24-509 arith backend (struct Bls24) and the proof templates
+  # instantiated for it. Like bls24 itself, only test_navio and bench_navio
+  # link it: no consensus, node or wallet target does, so nothing on chain
+  # can reach BLS24-509 code before the fork.
+  add_library(blsct_bls24 STATIC EXCLUDE_FROM_ALL
+    blsct/arith/bls24/bls24_g1point.cpp
+    blsct/arith/bls24/bls24_scalar.cpp
+    blsct/arith/bls24/bls24_util.cpp
+    blsct/arith/bls24/curve_signature.cpp
+    blsct/arith/bls24/instantiate/arith_elements.cpp
+    blsct/arith/bls24/instantiate/building_block_g_h_gi_hi_zero_verifier.cpp
+    blsct/arith/bls24/instantiate/building_block_generator_deriver.cpp
+    blsct/arith/bls24/instantiate/building_block_imp_inner_prod_arg.cpp
+    blsct/arith/bls24/instantiate/building_block_lazy_point.cpp
+    blsct/arith/bls24/instantiate/building_block_lazy_points.cpp
+    blsct/arith/bls24/instantiate/building_block_weighted_inner_prod_arg.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_amount_recovery_request.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_amount_recovery_result.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_range_proof.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_range_proof_logic.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_range_proof_with_transcript.cpp
+    blsct/arith/bls24/instantiate/range_proof_bulletproofs_plus_util.cpp
+    blsct/arith/bls24/instantiate/range_proof_common.cpp
+    blsct/arith/bls24/instantiate/range_proof_generators.cpp
+    blsct/arith/bls24/instantiate/range_proof_msg_amt_cipher.cpp
+    blsct/arith/bls24/instantiate/range_proof_proof_base.cpp
+    blsct/arith/bls24/instantiate/set_mem_proof_set_mem_proof.cpp
+    blsct/arith/bls24/instantiate/set_mem_proof_set_mem_proof_prover.cpp
+    blsct/arith/bls24/instantiate/set_mem_proof_set_mem_proof_setup.cpp
+  )
+  if(BUILD_TESTS)
+    # Same reason as navio_blsct_core: the instantiated headers gate
+    # `private:` on BOOST_UNIT_TEST.
+    target_compile_definitions(blsct_bls24 PRIVATE BOOST_UNIT_TEST)
+  endif()
+  target_link_libraries(blsct_bls24
+    PRIVATE
+      core_interface
+      Boost::headers
+    PUBLIC
+      bls24
+      navio_blsct_core
+      navio_crypto
+      navio_util
       blst_interface
   )
 

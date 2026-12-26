@@ -11,6 +11,7 @@
 #include <blst.h>
 #include <blsct/arith/blst/blst_scalar.h>
 #include <blsct/arith/endianness.h>
+#include <blsct/curve.h>
 #include <uint256.h>
 
 #include <span>
@@ -164,7 +165,7 @@ public:
         std::vector<unsigned char> vec(SERIALIZATION_SIZE);
         s.read(MakeWritableByteSpan(vec));
         // Fail loudly on undecodable input: any malformed or non-canonical
-        // 48-byte field is a deserialization error, never a silent identity
+        // SERIALIZATION_SIZE-byte field is a deserialization error, never a silent identity
         // commitment/key. The legacy-decode scope keeps the historical
         // lenient behaviour for binary-baked consensus parameters ONLY.
         const bool legacy = IsLegacyDecodeActive();
@@ -192,11 +193,17 @@ public:
     // assembly writes it.
     Underlying m_point{};
 
-    static constexpr int SERIALIZATION_SIZE = 384 / 8;
+    //! Curve this backend implements; every size below comes from its traits.
+    using Traits = blsct::CurveTraits<blsct::CurveId::BLS12_381>;
+
+    //! Compressed encoding of a G1 point.
+    static constexpr int SERIALIZATION_SIZE = Traits::G1_SIZE;
+    //! Big-endian Fp coordinate (GetString/SetString, MapToPoint input bound).
+    static constexpr size_t FP_SIZE = Traits::FP_SIZE;
 
     // Domain separation tag for HashAndMap (RFC 9380 hash-to-curve, the
     // BLS-signature G1 "POP" ciphersuite tag; consensus-critical).
-    static constexpr const char* HASH_TO_G1_DST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_";
+    static constexpr std::string_view HASH_TO_G1_DST = Traits::HASH_TO_G1_DST;
 
 private:
     // Set this point to the group identity (point at infinity).

@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -288,6 +289,11 @@ struct PollStats {
     uint64_t errors{0};
     uint64_t pending{0};
     std::string last_event{"starting up"};
+    //! Listed requests whose reply failed, which the daemon passes over: a try
+    //! can use up a receive address of the wallet. replyquote by hand can still
+    //! answer them; one tried that way while the daemon polls can get one more
+    //! try from it.
+    std::set<std::string> failed;
 };
 
 //! One poll cycle: answer every matched RFQ request the node has queued.
@@ -360,13 +366,22 @@ static void PollOnce(tui::Dashboard& dash, PollStats& st)
 
     if (!pending.isArray()) { st.pending = 0; return; }
     st.pending = pending.size();
+    // Forget the failed requests no longer listed, so the set stays bounded.
+    std::set<std::string> listed;
     for (const UniValue& p : pending.getValues()) {
+        const UniValue& uuid = p.find_value("uuid");
+        if (uuid.isStr()) listed.insert(uuid.get_str());
+    }
+    std::erase_if(st.failed, [&](const std::string& uuid) { return !listed.contains(uuid); });
+    for (const UniValue& p : pending.getValues()) {
+        std::string uuid;
         try {
             // Parse inside the try: get_str() throws if `uuid` is missing or not
             // a string, and an exception escaping PollOnce unwinds through Loop()
             // and main() -- past RawMode's destructor -- leaving the operator's
             // terminal stuck in raw mode.
-            const std::string uuid = p.find_value("uuid").get_str();
+            uuid = p.find_value("uuid").get_str();
+            if (st.failed.contains(uuid)) continue;
             UniValue reply = CallRPC("replyquote", {uuid}, wallet);
             const UniValue& err = reply.find_value("error");
             if (!err.isNull()) {
@@ -377,6 +392,23 @@ static void PollOnce(tui::Dashboard& dash, PollStats& st)
                 st.last_event = strprintf("replied to RFQ %s", uuid.substr(0, 12));
             }
             dash.Log(st.last_event);
+            if (!err.isNull()) {
+                // A wallet that is locked, not loaded or not named refuses
+                // every request alike, before trying any, so leave them all
+                // for a later cycle. A watch-only or audit-key wallet refuses
+                // every one too, with RPC_WALLET_ERROR, but can never reply,
+                // so marking each as failed is intended.
+                const int code = err.find_value("code").getInt<int>();
+                if (code == RPC_WALLET_UNLOCK_NEEDED || code == RPC_WALLET_NOT_FOUND || code == RPC_WALLET_NOT_SPECIFIED) break;
+                st.failed.insert(uuid);
+            }
+        } catch (const CConnectionFailed& e) {
+            // The node may have tried the reply before we gave up on it.
+            ++st.errors;
+            st.last_event = strprintf("replyquote failed: %s", e.what());
+            dash.Log(st.last_event);
+            st.failed.insert(uuid);
+            break;
         } catch (const std::exception& e) {
             ++st.errors;
             st.last_event = strprintf("replyquote failed: %s", e.what());

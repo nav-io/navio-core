@@ -126,10 +126,19 @@ BlstScalar::BlstScalar(const uint256& n)
 {
     // Mirrors mclBnFr_setBigEndianMod(n.data(), 32): the raw uint256 bytes
     // are interpreted as a big-endian integer and reduced mod r.
+    static_assert(uint256::size() == HASH_TO_SCALAR_BYTES);
+    *this = FromUniformBytes(Span<const uint8_t>{n.data(), n.size()});
+}
+
+BlstScalar BlstScalar::FromUniformBytes(Span<const uint8_t> be)
+{
+    // blst_scalar_from_be_bytes reduces an input of any length mod r.
+    BlstScalar ret;
     blst_scalar s{};
-    blst_scalar_from_be_bytes(&s, n.data(), 32);
-    FromScalar(s);
+    blst_scalar_from_be_bytes(&s, be.data(), be.size());
+    ret.FromScalar(s);
     memory_cleanse(&s, sizeof(s));
+    return ret;
 }
 
 BlstScalar::BlstScalar(const std::string& s, int radix)
@@ -378,7 +387,7 @@ BlstScalar BlstScalar::Rand(bool exclude_zero)
     BlstScalar temp;
     // Declared outside the loop so the accepted sample can be wiped once,
     // after the last iteration overwrote any rejected ones.
-    unsigned char buf[32];
+    unsigned char buf[SERIALIZATION_SIZE];
     blst_scalar s{};
     while (true) {
         RandBytes(buf, sizeof(buf));

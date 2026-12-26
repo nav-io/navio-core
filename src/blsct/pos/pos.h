@@ -21,8 +21,9 @@ struct PosSpacing {
     int gaps;       //!< number of gaps between proof-of-stake blocks averaged
 };
 // Average time between the most recent proof-of-stake blocks up to tip, over
-// at most window gaps. Proof-of-work blocks are skipped. Empty when there are
-// fewer than two proof-of-stake blocks.
+// at most window gaps and at most window * 10 scanned blocks. Proof-of-work
+// blocks are skipped. Empty when fewer than two proof-of-stake blocks are
+// found within that scan bound.
 std::optional<PosSpacing> GetAveragePosSpacing(const CBlockIndex* tip, int window);
 unsigned int GetNextTargetRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock, const Consensus::Params& params);
 unsigned int CalculateNextTargetRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params& params);
@@ -58,6 +59,13 @@ bool KernelHashBindsPosProof(const CBlockIndex* pindexPrev, const Consensus::Par
 // header-hash seed supplied by the caller. `header_hash_fallback` is the
 // grindable legacy seed (block header hash) used only before V2 activation.
 uint256 CalculateStakeRingSeed(const CBlockIndex* pindexPrev, const uint256& header_hash_fallback, const uint32_t& block_time, const Consensus::Params& params);
+
+// Whether a PoS block on top of pindexPrev must carry the coinbase commitment
+// to its proof's phi (see PosPhiCommitmentScript in helpers.h): from
+// nPoSPhiCommitmentHeight, and only where the V2 kernel is active, since only
+// there does phi not depend on the block's transactions (V2 eta_phi is derived
+// from pindexPrev alone), which is what lets the coinbase commit to it.
+bool PosPhiCommitmentRequired(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 } // namespace blsct
 
 #endif // NAVIO_BLSCT_POS_POS_H

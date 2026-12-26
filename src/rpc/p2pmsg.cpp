@@ -1077,8 +1077,8 @@ static RPCHelpMan acceptquote()
         "(see getaggregationhint). For such a quote the taker half must have no fee\n"
         "output above zero, or it is refused (more-than-one-fee-output). A taker\n"
         "half no larger than candidate_weight always fits, and a larger one can be\n"
-        "refused (blsct-fee-below-min). For scale, a half that pays NAV, with one\n"
-        "received output and change, fits with up to 5 inputs.\n"
+        "refused (blsct-fee-below-min). For example, a half that pays NAV, with one\n"
+        "received output and change, fits with about 5 inputs.\n"
         "\nA quote from sendquote or sendorder carries a half built elsewhere. It may\n"
         "pay less of the fee or none of it. listquotes shows neither how a quote\n"
         "was made nor what fee it pays. If a half that should fit is refused with\n"
@@ -1213,7 +1213,8 @@ static RPCHelpMan listpendingquoterequests()
     return RPCHelpMan{
         "listpendingquoterequests",
         "\nList inbound RFQ requests that matched one of this node's local swap\n"
-        "intents and are awaiting a wallet reply (see replyquote).\n",
+        "intents and are awaiting a wallet reply (see replyquote). Expired requests\n"
+        "and those being answered are left out.\n",
         {},
         RPCResult{RPCResult::Type::ARR, "", "", {{RPCResult::Type::OBJ, "", "", {
             {RPCResult::Type::STR_HEX, "uuid", "The request uuid"},
@@ -1254,6 +1255,8 @@ static RPCHelpMan sendquote()
         "identity, encrypts it to the requester's reply key and broadcasts it.\n"
         "If the uuid matches a pending matched request on this node (see\n"
         "listpendingquoterequests) the pending entry is consumed.\n"
+        "It is consumed even while a replyquote for it is in progress, so two\n"
+        "quotes can go out for one request.\n"
         "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
         "the whole swap: blsct_default_fee for each byte of its own size plus\n"
         "candidate_weight bytes for the taker half (see getaggregationhint).\n",

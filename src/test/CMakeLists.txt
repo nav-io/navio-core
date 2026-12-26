@@ -38,12 +38,15 @@ add_executable(test_navio
   bip32_tests.cpp
   blockchain_tests.cpp
   blockencodings_tests.cpp
+  bls24_portable_tests.cpp
+  bls24_tests.cpp
   blockfilter_index_tests.cpp
   blockfilter_tests.cpp
   blockmanager_tests.cpp
   bloom_tests.cpp
   blsct_signature_checker_tests.cpp
   blsct/arith/elements_tests.cpp
+  blsct/bls24_fixed_base_tests.cpp
   blsct/arith/blst/blst_g1point_tests.cpp
   blsct/arith/blst/blst_integration_tests.cpp
   blsct/arith/blst/blst_scalar_tests.cpp
@@ -55,10 +58,14 @@ add_executable(test_navio
   blsct/common_tests.cpp
   blsct/eip_2333/bls12_381_keygen_tests.cpp
   blsct/external_api/external_api_tests.cpp
+  blsct/curve_agility_tests.cpp
+  blsct/curve_fixture_tests.cpp
   blsct/keys_tests.cpp
   blsct/pos/pops_hardening_tests.cpp
+  blsct/pos/pos_block_acceptance_tests.cpp
   blsct/pos/pos_chain_tests.cpp
   blsct/pos/pos_consensus_tests.cpp
+  blsct/pos/pos_phi_commitment_tests.cpp
   blsct/pos/pos_spacing_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_logic_tests.cpp
   blsct/range_proof/bulletproofs/bulletproofs_range_proof_tests.cpp
@@ -191,6 +198,8 @@ target_json_data_sources(test_navio
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/blockfilters.json
+  data/bls24_kat_h2c.json
+  data/bls24_kat_relic.json
   data/key_io_invalid.json
   data/key_io_valid.json
   data/script_tests.json
@@ -207,6 +216,9 @@ target_link_libraries(test_navio
   navio_cli
   navio_node
   navio_consensus
+  blsct_bls24
+  bls24
+  bls24_portable
   # navio_blsct_core/wallet are pulled in transitively via navio_node ->
   # navio_common -> navio_blsct_core (all PRIVATE), but MSVC's static
   # link order doesn't pull in symbols from libs sandwiched in

@@ -115,7 +115,7 @@ class BlsctSameBlockMultiSendTest(BitcoinTestFramework):
         # onto the aggregate too: otherwise the entry reports whichever send
         # was merged first (one fee) instead of the aggregate's.
         self.log.info("getblocktemplate reports the aggregate's own fee")
-        template = self.nodes[0].getblocktemplate({"rules": [""], "coinbasedest": miner_addr})
+        template = self.nodes[0].getblocktemplate({"rules": ["phicommit"], "coinbasedest": miner_addr})
         mempool_fee_total = sum(int(e["fees"]["base"] * COIN)
                                 for e in self.nodes[0].getrawmempool(True).values())
         # Coinbase plus the single aggregated transaction.

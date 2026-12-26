@@ -7,13 +7,17 @@ on:
   # See: https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request.
   pull_request:
     branches: [master]
+    types: [opened, synchronize, reopened, closed]
   # See: https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#push.
   push:
     branches: [master]
 
 concurrency:
+  # `closed` enters the same PR concurrency group so merging or closing a PR
+  # cancels any in-progress run for it.
   group:
-    ${{ github.event_name != 'pull_request' && github.run_id || github.ref }}
+    ${{ github.event_name != 'pull_request' && github.run_id || format('pr-{0}',
+    github.event.pull_request.number) }}
   cancel-in-progress: true
 
 env:
@@ -23,6 +27,7 @@ jobs:
   lint:
     name: '[lint]'
     runs-on: ubuntu-24.04
+    if: github.event.action != 'closed'
     timeout-minutes: 60
 
     steps:
@@ -56,12 +61,46 @@ jobs:
           CIRRUS_PR: ${{ github.event.pull_request.number }}
         run: ./ci/lint_run_all.sh
 
+  bls24-ctime:
+    name: 'bls24 constant-time checks (valgrind)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkgconf libevent-dev libboost-dev libsqlite3-dev valgrind
+
+      - name: Build bls24_ctime_tests
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLS24_CTIME_TESTS=ON
+          cmake --build build -j"$(nproc)" --target bls24_ctime_tests
+
+      - name: Run under valgrind memcheck
+        # Secret inputs are marked undefined; a branch or memory index that
+        # depends on one is a memcheck error (see src/bls24/ctime_tests.cpp).
+        # Without valgrind/memcheck.h the binary is only a smoke test that
+        # still exits 0, so also require the line it prints when checked.
+        shell: bash
+        run: |
+          valgrind --error-exitcode=42 build/bin/bls24_ctime_tests | tee ctime.out
+          grep -q '^bls24_ctime_tests (valgrind): ok$' ctime.out
+
   test-each-commit:
     name: '[commits]'
     runs-on: ubuntu-24.04
     if:
-      github.event_name == 'pull_request' && github.event.pull_request.commits
-      != 1
+      github.event_name == 'pull_request' && github.event.action != 'closed' &&
+      github.event.pull_request.commits != 1
     timeout-minutes: 360 # Use maximum time, see https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes. Assuming a worst case time of 1 hour per commit, this leads to a --max-count=6 below.
     env:
       MAX_COUNT: 6
@@ -163,8 +202,8 @@ jobs:
 
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.repository != 'navio-core/gui' || github.event_name ==
-      'pull_request'
+      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
+      || github.event_name == 'pull_request')
 
     timeout-minutes: 120
 
@@ -258,8 +297,8 @@ jobs:
 
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.repository != 'navio-core/gui' || github.event_name ==
-      'pull_request'
+      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
+      || github.event_name == 'pull_request')
 
     env:
       PYTHONUTF8: 1
@@ -329,7 +368,7 @@ jobs:
         shell: cmd
         run: |
           cmake -B build -G Ninja ^
-            -DCMAKE_BUILD_TYPE=Release ^
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo ^
             -DCMAKE_TOOLCHAIN_FILE=%VCPKG_INSTALLATION_ROOT%/scripts/buildsystems/vcpkg.cmake ^
             -DVCPKG_TARGET_TRIPLET=x64-windows-static ^
             -DVCPKG_MANIFEST_DIR=%VCPKG_MANIFEST_DIR% ^
@@ -339,7 +378,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: cmake --build build --config Release
+        run: cmake --build build --config RelWithDebInfo
 
       - name: Smoke test binaries
         shell: bash
@@ -399,7 +438,7 @@ jobs:
       - name: Collect hung naviod minidumps
         # test_node.py writes naviod_hang_<pid>.dmp into the node datadir when
         # a naviod never answers RPC. Gather them with the matching
-        # naviod.exe; the Release build makes no PDB to go with it.
+        # naviod.exe and its RelWithDebInfo PDB so stacks resolve offline.
         if: failure()
         run: |
           $dumps = Get-ChildItem -Path "$env:RUNNER_TEMP" -Recurse -Filter 'naviod_hang_*.dmp' -ErrorAction SilentlyContinue
@@ -407,6 +446,7 @@ jobs:
             $dest = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\hung-naviod"
             $dumps | ForEach-Object { Write-Host $_.FullName; Copy-Item -LiteralPath $_.FullName -Destination $dest }
             Copy-Item build\bin\naviod.exe $dest
+            if (Test-Path build\bin\naviod.pdb) { Copy-Item build\bin\naviod.pdb $dest }
           }
 
       - name: Upload hung naviod minidumps
@@ -432,6 +472,7 @@ jobs:
   linux-cmake:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
+    if: github.event.action != 'closed'
     # container is only set for entries that supply matrix.container.
     # When the field is absent the expression evaluates to empty string,
     # which GitHub Actions treats as "no container", so entries without
@@ -604,9 +645,10 @@ jobs:
           # Replaces the autotools `arm` matrix entry (00_setup_env_arm.sh).
           # 32-bit ARM hard-float cross via depends (arm-linux-gnueabihf).
           # Runner: ubuntu-24.04-arm (aarch64 host). No CMAKE_CROSSCOMPILING_EMULATOR:
-          # armhf binaries run natively on most hosts, and under qemu-user binfmt
-          # emulation on hosts that cannot exec them (cores without a 32-bit
-          # mode; see "Ensure the host can execute armhf binaries").
+          # armhf binaries run natively on hosts with AArch32 support; on hosts
+          # without a 32-bit mode (e.g. Neoverse V3), unit tests are skipped and
+          # smoke tests fall back to shape-only probes (see "Check whether host
+          # can execute armhf binaries").
           # -DREDUCE_EXPORTS=ON mirrors --enable-reduce-exports from BITCOIN_CONFIG.
           # -DAPPEND_CXXFLAGS=-Wno-psabi mirrors CXXFLAGS=-Wno-psabi, silencing
           # ABI-change notes for parameter passing that changed in GCC 7.1.
@@ -933,30 +975,14 @@ jobs:
               ;;
           esac
 
-      - name: Ensure the host can execute armhf binaries
+      - name: Check whether host can execute armhf binaries
+        id: armhf_exec
         # On some ubuntu-24.04-arm hosts every armhf exec fails with ENOEXEC
         # ("Exec format error"): the pool includes Neoverse V3 machines (CPU
-        # part 0xd84), which have no 32-bit mode. The fallback below logs the
-        # CPU implementer/part.
-        # Probe with the armhf dynamic loader libc6:armhf installs; if it cannot
-        # run, register qemu-user-static's arm binfmt handler so the smoke and
-        # unit test steps run the same binaries under emulation. Debian/Ubuntu
-        # leave that handler unregistered on arm64 hosts (assuming native
-        # AArch32), so the rule below is the package's own qemu-arm.conf
-        # example, written out because runner images may strip /usr/share/doc.
-        # The rule must reach the file with its \x escapes as literal text.
-        # systemd-binfmt given a file applies only that file's rules, leaving
-        # the other registered handlers alone.
-        # The emulated path also raises ctest's per-suite timeout
-        # (TEST_SUITE_TIMEOUT_SECONDS in src/test/CMakeLists.txt) through
-        # EMULATION_CMAKE_ARGS, which Configure appends. A forced-emulation run
-        # measured suites about 6x slower than native (tests 1817 s vs about
-        # 306 s), and chain_tests hit the default cap; at that ratio it needs
-        # about 3,500 s (native about 570 s). The value exported below keeps
-        # about 2x headroom over that. The trade-off: the cap names a hung
-        # suite only if that suite starts early in the test step; a later hang
-        # runs into the job's timeout-minutes and shows as cancelled with no
-        # suite named. The native path leaves the default alone.
+        # part 0xd84), which have no 32-bit mode. Probe with the armhf dynamic
+        # loader libc6:armhf installs; if it cannot run natively, emit
+        # can_exec=false so unit tests are skipped and smoke tests fall back to
+        # shape-only probes instead of spending ~1 hour under qemu-user-static.
         if: ${{ matrix.extra_arch == 'armhf' }}
         run: |
           loader=/lib/ld-linux-armhf.so.3
@@ -965,28 +991,16 @@ jobs:
             exit 1
           fi
           if probe=$("${loader}" --version 2>&1); then
+            echo "can_exec=true" >> "$GITHUB_OUTPUT"
             echo "::notice::armhf binaries run natively on this host"
             exit 0
           fi
           echo "Native armhf probe failed: ${probe}"
-          echo "::notice::Host cannot execute armhf natively; using qemu-user-static emulation"
           if ! grep -m2 -E '^CPU (implementer|part)' /proc/cpuinfo; then
             echo "No CPU implementer/part lines in /proc/cpuinfo"
           fi
-          sudo apt-get install -y --no-install-recommends qemu-user-static
-          printf '%s\n' ':qemu-arm:M::\x7f\x45\x4c\x46\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:/usr/libexec/qemu-binfmt/arm-binfmt-P:OPF' \
-            | sudo tee /etc/binfmt.d/qemu-arm.conf >/dev/null
-          sudo /usr/lib/systemd/systemd-binfmt /etc/binfmt.d/qemu-arm.conf
-          if [ ! -e /proc/sys/fs/binfmt_misc/qemu-arm ]; then
-            echo "::error::systemd-binfmt did not register the qemu-arm handler"
-            exit 1
-          fi
-          cat /proc/sys/fs/binfmt_misc/qemu-arm
-          if ! probe=$("${loader}" --version 2>&1); then
-            echo "::error::armhf binaries still cannot execute under qemu-arm: ${probe}"
-            exit 1
-          fi
-          echo "EMULATION_CMAKE_ARGS=-DTEST_SUITE_TIMEOUT_SECONDS=7200" >> "$GITHUB_ENV"
+          echo "can_exec=false" >> "$GITHUB_OUTPUT"
+          echo "::notice::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
 
       - name: Set Ccache directory
         run: echo "CCACHE_DIR=${RUNNER_TEMP}/ccache_dir" >> "$GITHUB_ENV"
@@ -1148,10 +1162,8 @@ jobs:
           if [ -f /tmp/msan-cmake-init.cmake ]; then
             init_cache_arg="-C /tmp/msan-cmake-init.cmake"
           fi
-          # EMULATION_CMAKE_ARGS is set only when "Ensure the host can execute
-          # armhf binaries" fell back to qemu emulation.
           # shellcheck disable=SC2086
-          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }} ${EMULATION_CMAKE_ARGS:-}
+          cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }}
 
       - name: Build
         run: cmake --build build
@@ -1161,18 +1173,18 @@ jobs:
         # builds with no emulator) to catch load-time failures (rpath,
         # ABI, runtime dep) that ctest can miss since it only execs
         # test_navio. The matrix.win64 entry sets CMAKE_CROSSCOMPILING_EMULATOR
-        # so wine is used automatically; mac-cross sets NAVIO_SMOKE_NO_EXEC
-        # so the script does a `file` shape probe instead of trying to
-        # exec a Mach-O on Linux (where +x is set but the kernel returns
-        # ENOEXEC).
+        # so wine is used automatically; mac-cross and armhf on hosts without
+        # AArch32 support set NAVIO_SMOKE_NO_EXEC so the script does a `file`
+        # shape probe instead of trying to exec a binary the host kernel
+        # rejects with ENOEXEC.
         if: ${{ matrix.smoke_test_binaries }}
         env:
           CMAKE_CROSSCOMPILING_EMULATOR: ${{ matrix.depends_host == 'x86_64-w64-mingw32' && '/usr/bin/wine' || '' }}
-          NAVIO_SMOKE_NO_EXEC: ${{ contains(matrix.depends_host, 'darwin') && '1' || '' }}
+          NAVIO_SMOKE_NO_EXEC: ${{ (contains(matrix.depends_host, 'darwin') || steps.armhf_exec.outputs.can_exec == 'false') && '1' || '' }}
         run: ci/smoke_test_binaries.sh build
 
       - name: Run unit tests
-        if: ${{ matrix.run_unit_tests }}
+        if: ${{ matrix.run_unit_tests && steps.armhf_exec.outputs.can_exec != 'false' }}
         working-directory: build
         run: ctest --output-on-failure -j"$(nproc)"
 
@@ -1329,6 +1341,7 @@ jobs:
   linux-cmake-centos:
     name: 'CentOS Stream 9, 32-bit, unit + functional tests (CMake)'
     runs-on: ubuntu-24.04
+    if: github.event.action != 'closed'
     timeout-minutes: 180
 
     env:

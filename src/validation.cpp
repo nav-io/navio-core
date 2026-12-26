@@ -1248,6 +1248,12 @@ bool MemPoolAccept::ConsensusScriptChecks(const ATMPArgs& args, Workspace& ws)
         const int nSpendHeight = m_active_chainstate.m_chain.Tip()->nHeight + 1;
         const int64_t nMTP = m_active_chainstate.m_chain.Tip()->GetMedianTimePast();
 
+        // Curve selection point for mempool acceptance; inert, see ConnectBlock.
+        if (args.m_chainparams.GetConsensus().BLSCTCurveAtHeight(nSpendHeight) != blsct::DEFAULT_CURVE) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, blsct::REJECT_BAD_CURVE_VERSION,
+                                 "BLSCT curve at the next height is not supported by this version");
+        }
+
         if (!blsct::VerifyTx(tx, verify_view, state, 0, args.m_chainparams.GetConsensus().nPePoSMinStakeAmount, nSpendHeight, nMTP, args.m_chainparams.GetConsensus().nBLSCTDefaultFee, args.m_chainparams.GetConsensus().nBLSCTProofV2Height, m_active_chainstate.m_chainman.ParThreads(), blsct::VerifyTxOptions{.enforce_script_pair_limit = true})) {
             return error("MemPoolAccept::ConsensusScriptChecks(): VerifyTx on transaction %s failed with %s",
                          tx.GetHash().ToString(), state.ToString());
@@ -2521,6 +2527,44 @@ static bool ComputeNextStakeModifier(const CBlockIndex* pindexPrev, uint64_t& nS
     return true;
 }
 
+/** Enforce the coinbase commitment to the PoS proof's phi
+ *  (Consensus::Params::nPoSPhiCommitmentHeight, see blsct::CheckPosPhiCommitment).
+ *
+ *  The coinbase is covered by the block hash, so a coinbase with no commitment,
+ *  or with more than one, is wrong in every copy of the block: BLOCK_CONSENSUS.
+ *  posProof is not covered by the block hash, so a proof whose phi differs from
+ *  the committed one condemns only this copy of the body, as a failing proof
+ *  does: BLOCK_MUTATED, which leaves the hash unmarked and the body unstored
+ *  (or, in ConnectBlock, drops the stored body) so the copy that matches the
+ *  commitment is still accepted.
+ *
+ *  Cheap (one hash), and depends only on the block and pindexPrev, so it runs in
+ *  ContextualCheckBlock, before the block is stored or its proof is verified,
+ *  and again in ConnectBlock for blocks that reach it without that check
+ *  (-reindex-chainstate, or a body stored by an earlier version). */
+static bool CheckPosPhiCommitment(const CBlock& block, const CBlockIndex* pindexPrev, const Consensus::Params& params, BlockValidationState& state)
+{
+    if (!params.fBLSCT || !block.IsProofOfStake() || pindexPrev == nullptr ||
+        !blsct::PosPhiCommitmentRequired(pindexPrev, params)) {
+        return true;
+    }
+    switch (blsct::CheckPosPhiCommitment(*block.vtx[0], block.posProof.setMemProof.phi)) {
+    case blsct::PosPhiCommitmentResult::OK:
+        return true;
+    case blsct::PosPhiCommitmentResult::MISSING:
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-pos-phi-commitment-missing",
+                             "proof-of-stake coinbase does not commit to the proof's phi");
+    case blsct::PosPhiCommitmentResult::MULTIPLE:
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-pos-phi-commitment-multiple",
+                             "proof-of-stake coinbase has more than one phi commitment");
+    case blsct::PosPhiCommitmentResult::MISMATCH:
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blsct-pos-phi-commitment",
+                             "proof's phi does not match the coinbase commitment");
+    } // no default case, so the compiler can warn about missing cases
+    Assert(false);
+    return false;
+}
+
 /** Apply the effects of this block (with given index) on the UTXO set represented by coins.
  *  Validity checks that depend on the UTXO set are also done; ConnectBlock()
  *  can fail if those validity checks fail (among other reasons). */
@@ -2619,6 +2663,26 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<MillisecondsDouble>(time_check) / num_blocks_total);
 
     auto time_2_{SteadyClock::now()};
+
+    // BLSCT curve selection point. Every BLSCT structure this build parses
+    // and verifies is on the default curve (BLS12-381); the curve-switch
+    // placeholder nBLS24_509Height is std::numeric_limits<int>::max() on
+    // every chain and cannot be overridden, so this never rejects. When a
+    // curve fork is armed, this is where the block's verifier backend is
+    // chosen (doc/design/blsct-curve-agility.md).
+    if (params.GetConsensus().fBLSCT && params.GetConsensus().BLSCTCurveAtHeight(pindex->nHeight) != blsct::DEFAULT_CURVE) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, blsct::REJECT_BAD_CURVE_VERSION,
+                             "BLSCT curve at this height is not supported by this version");
+    }
+
+    // ContextualCheckBlock already ran this for blocks accepted by this
+    // version, but not for blocks connected without it; see
+    // CheckPosPhiCommitment. It must hold before the kernel hash, which is
+    // computed from phi, is stored below. Like the proof itself, skipped for
+    // block templates (fCheckPOS false), which have no proof yet.
+    if (fCheckPOS && !CheckPosPhiCommitment(block, pindex->pprev, params.GetConsensus(), state)) {
+        return error("%s: %s", __func__, state.ToString());
+    }
 
     uint256 pos_kernel_hash;
     if (params.GetConsensus().fBLSCT && block.IsProofOfStake()) {
@@ -3580,9 +3644,12 @@ bool Chainstate::DisconnectTip(BlockValidationState& state, DisconnectedBlockTra
     }
 
     if (disconnectpool && m_mempool) {
+        // An aggregate spends outputs it creates, and may be over the standard
+        // weight, so the mempool can refuse it: queue what it was built from.
+        const auto component_list{m_block_components.Get(pindexDelete->GetBlockHash())};
         // Save transactions to re-add to mempool at end of reorg. If any entries are evicted for
         // exceeding memory limits, remove them and their descendants from the mempool.
-        for (auto&& evicted_tx : disconnectpool->AddTransactionsFromBlock(block.vtx)) {
+        for (auto&& evicted_tx : disconnectpool->AddTransactionsFromBlock(component_list ? *component_list : block.vtx)) {
             m_mempool->removeRecursive(*evicted_tx, MemPoolRemovalReason::REORG);
         }
     }
@@ -3652,6 +3719,28 @@ static void RemoveTokenPredicateConflicts(CTxMemPool& mempool, const CBlock& blo
         LogPrint(BCLog::MEMPOOL, "Evicting %s: token predicate no longer valid at the tip\n", tx->GetHash().ToString());
         mempool.removeRecursive(*tx, MemPoolRemovalReason::CONFLICT);
     }
+}
+
+/**
+ * Keep the transactions the aggregate of `block` was built from, for a later
+ * disconnect. They are those the block just confirmed out of the reorg queue and
+ * out of the mempool; a queued one never depends on a mempool one. A list that
+ * leaves an input or a non-fee output of the aggregate over is not kept. A
+ * transaction with no non-fee output counts only if it completes the list.
+ */
+static void RememberBlockComponents(RecentBlockComponents& recent, const CBlock& block, const std::vector<CTransactionRef>& from_queue, const std::vector<CTransactionRef>& from_mempool, const std::vector<CTransactionRef>& fee_only)
+{
+    if (block.vtx.size() != 2 || !block.vtx[1]->IsBLSCT()) return;
+
+    std::vector<CTransactionRef> component_list{block.vtx[0]};
+    component_list.insert(component_list.end(), from_queue.begin(), from_queue.end());
+    component_list.insert(component_list.end(), from_mempool.begin(), from_mempool.end());
+    if (!AccountsForAggregate(*block.vtx[1], component_list)) {
+        component_list.insert(component_list.end(), fee_only.begin(), fee_only.end());
+        if (!AccountsForAggregate(*block.vtx[1], component_list)) return;
+    }
+
+    recent.Add(block.GetHash(), std::make_shared<const std::vector<CTransactionRef>>(std::move(component_list)));
 }
 
 static SteadyClock::duration time_connect_total{};
@@ -3740,7 +3829,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
             if (state.IsInvalid()) {
                 InvalidBlockFound(pindexNew, state);
                 if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
-                    m_chainman.DiscardBlockData(pindexNew);
+                    m_chainman.DiscardBlockData(pindexNew, state.GetRejectReason());
                 }
             }
             return error("%s: ConnectBlock %s failed, %s", __func__, pindexNew->GetBlockHash().ToString(), state.ToString());
@@ -3773,8 +3862,11 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
              Ticks<MillisecondsDouble>(time_chainstate) / num_blocks_total);
     // Remove conflicting transactions from the mempool.;
     if (m_mempool) {
-        m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight);
-        disconnectpool.removeForBlock(blockConnecting.vtx);
+        // Before removeForBlock() evicts them as conflicts.
+        const auto fee_only{m_mempool->GetFeeOnlyInBlock(blockConnecting.vtx)};
+        const auto from_mempool{m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight)};
+        const auto from_queue{disconnectpool.removeForBlock(blockConnecting.vtx)};
+        RememberBlockComponents(m_block_components, blockConnecting, from_queue, from_mempool, fee_only);
         // Token predicates are the other way a block can conflict with
         // mempool txs: e.g. a mint of a capped token that just filled up.
         RemoveTokenPredicateConflicts(*m_mempool, blockConnecting, CoinsTip());
@@ -4517,16 +4609,16 @@ static bool PosProofExceedsBlockLimits(const CBlock& block)
     return over && !over_without_proof;
 }
 
-void ChainstateManager::DiscardBlockData(CBlockIndex* pindex)
+void ChainstateManager::DiscardBlockData(CBlockIndex* pindex, const std::string& reason)
 {
     AssertLockHeld(cs_main);
     assert(pindex);
-    LogPrintf("Discarding the stored copy of block %s: its proof of stake does not verify. It will be downloaded again.\n",
-              pindex->GetBlockHash().ToString());
+    LogPrintf("Discarding the stored copy of block %s (%s): its proof of stake does not match the block. It will be downloaded again.\n",
+              pindex->GetBlockHash().ToString(), reason);
 
-    // Erase from the candidate sets before touching nChainTx or nSequenceId:
-    // CBlockIndexWorkComparator orders by them, so erasing after the change
-    // can miss the entry.
+    // Erase from the candidate sets before touching nSequenceId:
+    // CBlockIndexWorkComparator orders by nChainWork, then nSequenceId, then
+    // address, so erasing after the change can miss the entry.
     auto unlink = [&](CBlockIndex* idx) {
         for (Chainstate* c : GetAll()) {
             c->setBlockIndexCandidates.erase(idx);
@@ -4899,7 +4991,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
  *  in ConnectBlock().
  *  Note that -reindex-chainstate skips the validation that happens here!
  */
-static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev)
+static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev, bool check_pos_proof = true)
 {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
 
@@ -4952,6 +5044,11 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         // posProof is not covered by the block hash either.
         return state.Invalid(PosProofExceedsBlockLimits(block) ? BlockValidationResult::BLOCK_MUTATED : BlockValidationResult::BLOCK_CONSENSUS,
                              "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
+    }
+
+    // Part of the proof-of-stake check: a block template has no proof yet.
+    if (check_pos_proof && !CheckPosPhiCommitment(block, pindexPrev, chainman.GetConsensus(), state)) {
+        return false;
     }
 
     return true;
@@ -5345,7 +5442,7 @@ bool TestBlockValidity(BlockValidationState& state,
         return error("%s: Consensus::ContextualCheckBlockHeader: %s", __func__, state.ToString());
     if (!CheckBlock(block, state, chainparams.GetConsensus(), fCheckPOW, fCheckMerkleRoot))
         return error("%s: Consensus::CheckBlock: %s", __func__, state.ToString());
-    if (!ContextualCheckBlock(block, state, chainstate.m_chainman, pindexPrev))
+    if (!ContextualCheckBlock(block, state, chainstate.m_chainman, pindexPrev, /*check_pos_proof=*/fCheckPOW))
         return error("%s: Consensus::ContextualCheckBlock: %s", __func__, state.ToString());
     if (!chainstate.ConnectBlock(block, state, &indexDummy, viewNew, true, fCheckPOW)) {
         return false;

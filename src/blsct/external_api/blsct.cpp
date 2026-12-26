@@ -37,6 +37,20 @@
 #include <optional>
 #include <string>
 
+#include <blsct/curve.h>
+
+// The C API's size macros (blsct.h) are plain literals so that C and SWIG
+// consumers can read them. Pin them to the curve traits so a curve change
+// cannot leave the C ABI silently describing the old sizes.
+static_assert(PUBLIC_KEY_SIZE == blsct::DefaultCurveTraits::G1_SIZE);
+static_assert(POINT_SIZE == blsct::DefaultCurveTraits::G1_SIZE);
+static_assert(DOUBLE_PUBLIC_KEY_SIZE == blsct::DefaultCurveTraits::DOUBLE_PUBKEY_SIZE);
+static_assert(SCALAR_SIZE == blsct::DefaultCurveTraits::FR_SIZE);
+static_assert(SIGNATURE_SIZE == blsct::DefaultCurveTraits::G2_SIZE);
+static_assert(PUBLIC_KEY_SIZE == blsct::PublicKey::SIZE);
+static_assert(SCALAR_SIZE == BlstScalar::SERIALIZATION_SIZE);
+static_assert(SIGNATURE_SIZE == blsct::Signature::SERIALIZATION_SIZE);
+
 static std::mutex g_init_mutex;
 static bulletproofs_plus::RangeProofLogic<Blst>* g_rpl;
 static bool g_is_little_endian;

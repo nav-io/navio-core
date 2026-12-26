@@ -5,6 +5,7 @@
 
 #include <wallet/walletdb.h>
 
+#include <blsct/arith/blst/blst_g1point.h>
 #include <common/system.h>
 #include <hash.h>
 #include <key_io.h>
@@ -767,6 +768,13 @@ bool LoadBLSCTHDChain(CWallet* pwallet, DataStream& ssValue, std::string& strErr
     try {
         blsct::HDChain chain;
         ssValue >> chain;
+        if (!blsct::IsCurveSupported(chain.curve)) {
+            // A chain for a reserved curve (written by a future build after
+            // a curve fork): refuse it rather than use its keys as BLS12-381.
+            strErr = strprintf("%s: BLSCT HD chain is for the %s curve, which this version does not support",
+                               blsct::REJECT_BAD_CURVE_VERSION, std::string{blsct::CurveName(chain.curve)});
+            return false;
+        }
         pwallet->GetOrCreateBLSCTKeyMan()->LoadHDChain(chain);
     } catch (const std::exception& e) {
         if (strErr.empty()) {
@@ -990,9 +998,17 @@ static DBErrors LoadLegacyWalletRecords(CWallet* pwallet, DatabaseBatch& batch, 
 
     LoadResult blsct_hd_chain_res = LoadRecords(pwallet, batch, DBKeys::BLSCTHDCHAIN,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
-        return LoadBLSCTHDChain(pwallet, value, err) ? DBErrors:: LOAD_OK : DBErrors::CORRUPT;
+        if (LoadBLSCTHDChain(pwallet, value, err)) return DBErrors::LOAD_OK;
+        // A curve tag this build does not support means the wallet was
+        // written by a newer version, not that it is corrupt.
+        return err.find(blsct::REJECT_BAD_CURVE_VERSION) != std::string::npos ? DBErrors::TOO_NEW : DBErrors::CORRUPT;
     });
     result = std::max(result, blsct_hd_chain_res.m_result);
+    // The chain's other BLSCT records (keys, sub-addresses, outputs) hold
+    // that curve's encodings, which fail to parse as BLS12-381 and would
+    // report CORRUPT -- and CORRUPT outranks TOO_NEW in std::max. Stop here
+    // so the wallet loads as TOO_NEW, as for an unknown descriptor.
+    if (blsct_hd_chain_res.m_result == DBErrors::TOO_NEW) return result;
 
     LoadResult blsct_mnemonic_res = LoadRecords(pwallet, batch, DBKeys::BLSCTMNEMONIC,
         [] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
@@ -1618,7 +1634,17 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch, std::vecto
                                                 result = DBErrors::CORRUPT;
                                                 return false;
                                             }
-                                            value >> wtx;
+                                            {
+                                                // The wallet stored this transaction after it
+                                                // passed validation (or built it itself), and the
+                                                // txid check below catches a record that changed
+                                                // since. Skip the per-point G1 subgroup check, as
+                                                // ReadBlockFromDisk and the coins view do for data
+                                                // the node already checked: it was most of the
+                                                // load time of a large BLSCT wallet.
+                                                BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
+                                                value >> wtx;
+                                            }
 
                                             if (wtx.GetHash() != hash) return false;
 
@@ -1698,7 +1724,23 @@ static DBErrors LoadOutputs(CWallet* pwallet, DatabaseBatch& batch, bool& any_un
                                                  result = DBErrors::CORRUPT;
                                                  return false;
                                              }
-                                             value >> wout;
+                                             {
+                                                 // The transaction records' reasoning (see
+                                                 // LoadTxRecords) needs an id check after the read.
+                                                 // An output stored whole hashes to its outpoint,
+                                                 // so read without the subgroup check and keep the
+                                                 // result only if it still does. A stripped output
+                                                 // (range proof dropped once its amount was
+                                                 // recovered) no longer hashes to it: read that
+                                                 // again with the check, which costs little as
+                                                 // it holds only a few points.
+                                                 DataStream checked{value};
+                                                 {
+                                                     BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;
+                                                     value >> wout;
+                                                 }
+                                                 if (wout.out->GetHash() != outpoint.hash) checked >> wout;
+                                             }
 
                                              if (wout.nOrderPos == -1)
                                                  any_unordered = true;
@@ -1789,6 +1831,10 @@ DBErrors WalletBatch::LoadWallet(CWallet* pwallet)
 
         // Load legacy wallet keys
         result = std::max(LoadLegacyWalletRecords(pwallet, *m_batch, last_client), result);
+        // A BLSCT HD chain on a curve this build does not support: the
+        // remaining records belong to that curve too, so loading them would
+        // only turn TOO_NEW into a misleading CORRUPT.
+        if (result == DBErrors::TOO_NEW) return result;
 
         // Load descriptors
         result = std::max(LoadDescriptorWalletRecords(pwallet, *m_batch, last_client), result);

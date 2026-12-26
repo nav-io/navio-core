@@ -398,7 +398,7 @@ BOOST_AUTO_TEST_CASE(discard_block_data)
         BOOST_CHECK(chainstate.setBlockIndexCandidates.contains(target));
         BOOST_CHECK(chainstate.setBlockIndexCandidates.contains(grandchild));
 
-        chainman.DiscardBlockData(target);
+        chainman.DiscardBlockData(target, "bad-blsct-pos-proof");
         chainman.CheckBlockIndex();
 
         // The discarded block and everything above it leave the candidates,

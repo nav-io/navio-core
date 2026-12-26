@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/arith/blst/blst.h>
+#include <test/blsct/arith_backends.h>
 #include <blsct/range_proof/generators.h>
 #include <blsct/range_proof/setup.h>
 #include <test/util/setup_common.h>
@@ -16,8 +17,9 @@ using Scalar = T::Scalar;
 
 BOOST_FIXTURE_TEST_SUITE(generators_tests, BasicTestingSetup)
 
-BOOST_AUTO_TEST_CASE(test_generators_get_instance)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_generators_get_instance, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
     range_proof::GeneratorsFactory<T> gf;
 
     TokenId token_id_1(uint256(uint64_t{1}), 11ULL);
@@ -39,8 +41,9 @@ BOOST_AUTO_TEST_CASE(test_generators_get_instance)
     BOOST_CHECK(gens1.GetHiSubset(max_size) == gens2.GetHiSubset(max_size));
 }
 
-BOOST_AUTO_TEST_CASE(test_generators_h_static)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_generators_h_static, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
     range_proof::GeneratorsFactory<T> gf;
 
     TokenId token_id_1(uint256(uint64_t{1}), 11ULL);
@@ -56,8 +59,9 @@ BOOST_AUTO_TEST_CASE(test_generators_h_static)
     BOOST_CHECK(gens1.H == Point::GetBasePoint());
 }
 
-BOOST_AUTO_TEST_CASE(test_generators_g_derived_from_token_id)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_generators_g_derived_from_token_id, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
     range_proof::GeneratorsFactory<T> gf;
 
     TokenId token_id_1(uint256(uint64_t{1}), 11ULL);
@@ -74,8 +78,9 @@ BOOST_AUTO_TEST_CASE(test_generators_g_derived_from_token_id)
     BOOST_CHECK(gens1.G == gens1_2.G);
 }
 
-BOOST_AUTO_TEST_CASE(test_generators_get_gihi_subset)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_generators_get_gihi_subset, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
     TokenId token_id(uint256(uint64_t{1}), 11ULL);
     range_proof::GeneratorsFactory<T> gf;
 

@@ -354,6 +354,8 @@ public:
     void InvalidateStakedCommitmentsMemo() const { m_memo_staked_commitments.reset(); }
 
     //! How BatchPrefetch starts a worker; tests pass one that refuses.
+    //! A custom spawner must return a future that blocks on destruction
+    //! (matching std::async) so exception safety holds when BatchPrefetch unwinds.
     using PrefetchSpawner = std::function<std::future<void>(std::function<void()>)>;
     static std::future<void> SpawnPrefetchWorker(std::function<void()> fn);
 

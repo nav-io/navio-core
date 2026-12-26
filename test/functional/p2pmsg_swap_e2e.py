@@ -102,7 +102,18 @@ class P2PMsgSwapE2ETest(BitcoinTestFramework):
         # Maker's node matches the inbound request; build + send the quote.
         self.wait_until(lambda: len(maker.listpendingquoterequests()) >= 1, timeout=30)
         assert_equal(maker.listpendingquoterequests()[0]["uuid"], uuid)
+
+        # A reply that fails, here from a wallet on the maker's node with none
+        # of the token, leaves the request pending for another attempt.
+        maker_n.createwallet(wallet_name="empty", blsct=True)
+        empty = maker_n.get_wallet_rpc("empty")
+        for _ in range(2):
+            assert_raises_rpc_error(-6, "Not enough of the pay token", empty.replyquote, uuid)
+            assert_equal([p["uuid"] for p in maker.listpendingquoterequests()], [uuid])
         maker.replyquote(uuid)
+        # A successful reply consumes it.
+        assert_equal(maker.listpendingquoterequests(), [])
+        assert_raises_rpc_error(-8, "no pending request with that uuid", maker.replyquote, uuid)
 
         # Taker collects the quote and accepts it.
         self.wait_until(lambda: len(taker.listquotes(uuid)) >= 1, timeout=30)
@@ -228,6 +239,36 @@ class P2PMsgSwapE2ETest(BitcoinTestFramework):
         quote_id = maker2.replyquote(uuid2)
         self.wait_until(lambda: quote_id in [q["quote_id"] for q in taker.listquotes(uuid2)], timeout=30)
         self.log.info("NAV-pay quote with fee headroom across split coins OK")
+
+        # A reply that fails after it drew its receive address, here for want
+        # of the fee on top of the amount, leaves the request pending too.
+        maker_n.createwallet(wallet_name="short", blsct=True)
+        short = maker_n.get_wallet_rpc("short")
+        short_addr = short.getnewaddress(label="", address_type="blsct")
+        maker.sendtoblsctaddress(short_addr, 5)
+        self.gb(maker_n, maker_addr, 1)
+        self.sync_all()
+        uuid3 = taker.requestquote("", tid, 5 * one, 1893456000)["uuid"]
+        self.wait_until(lambda: uuid3 in [p["uuid"] for p in maker.listpendingquoterequests()], timeout=30)
+        assert_raises_rpc_error(-4, "failed to build quote half", short.replyquote, uuid3)
+        assert uuid3 in [p["uuid"] for p in maker.listpendingquoterequests()]
+        maker.sendtoblsctaddress(short_addr, 1)
+        self.gb(maker_n, maker_addr, 2)
+        self.sync_all()
+        quote_id3 = short.replyquote(uuid3)
+        self.wait_until(lambda: quote_id3 in [q["quote_id"] for q in taker.listquotes(uuid3)], timeout=30)
+
+        # A half that is already mined is refused without a reason from the
+        # mempool; the accept still says why. The half carries far more fee
+        # than a swap needs.
+        raw = maker.createblsctrawtransaction([], [{"address": maker_addr, "amount": 1000}])
+        mined_half = maker.signblsctrawtransaction(maker.fundblsctrawtransaction(raw, None, False, 10000000))
+        maker_n.sendrawtransaction(mined_half)
+        self.generatetoblsctaddress(maker_n, 1, maker_addr)
+        quote = next(q for q in taker.listquotes(uuid2) if q["quote_id"] == quote_id)
+        assert taker_n.addrfqquote(uuid2, "%064x" % 2, quote["fill"], quote["sell_cost"], mined_half)
+        assert_raises_rpc_error(-25, "Transaction already in block chain", taker.acceptquotewallet,
+                                uuid2, "%064x" % 2, quote["sell_cost"], quote["fill"])
 
 
 if __name__ == "__main__":
