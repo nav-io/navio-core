@@ -55,20 +55,24 @@ darwin_STRIP=$(shell command -v llvm-strip)
 # contrib/guix/libexec/build.sh exports for native depends helpers to
 # find linux-libre-headers. clang targeting darwin must NOT see those
 # Linux include paths — it has its own SDK sysroot via -isysroot.
-darwin_CC=env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH \
-              -u OBJC_INCLUDE_PATH -u OBJCPLUS_INCLUDE_PATH -u CPATH \
-              -u LIBRARY_PATH \
+# The wrapper is used only when one of these variables is set when depends
+# is built (the result is written into toolchain.cmake): it makes `env`
+# look like the compiler to CMake, and ccache cannot cache that.
+darwin_env_vars=C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH \
+                OBJCPLUS_INCLUDE_PATH CPATH LIBRARY_PATH
+darwin_env=$(if $(filter-out undefined,$(foreach var,$(darwin_env_vars),$(origin $(var)))),\
+             env $(addprefix -u ,$(darwin_env_vars)))
+
+darwin_CC=$(strip $(darwin_env) \
               $(clang_prog) --target=$(host) \
               -isysroot$(OSX_SDK) -nostdlibinc \
-              -iwithsysroot/usr/include -iframeworkwithsysroot/System/Library/Frameworks
+              -iwithsysroot/usr/include -iframeworkwithsysroot/System/Library/Frameworks)
 
-darwin_CXX=env -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH \
-               -u OBJC_INCLUDE_PATH -u OBJCPLUS_INCLUDE_PATH -u CPATH \
-               -u LIBRARY_PATH \
+darwin_CXX=$(strip $(darwin_env) \
                $(clangxx_prog) --target=$(host) \
                -isysroot$(OSX_SDK) -nostdlibinc \
                -iwithsysroot/usr/include/c++/v1 \
-               -iwithsysroot/usr/include -iframeworkwithsysroot/System/Library/Frameworks
+               -iwithsysroot/usr/include -iframeworkwithsysroot/System/Library/Frameworks)
 
 darwin_CFLAGS=-pipe -std=$(C_STANDARD) -mmacosx-version-min=$(OSX_MIN_VERSION)
 darwin_CXXFLAGS=-pipe -std=$(CXX_STANDARD) -mmacosx-version-min=$(OSX_MIN_VERSION)
