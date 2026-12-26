@@ -10,7 +10,9 @@ Mempool
   limit, and when the new chain had confirmed only some of them.
 - The node knows what a block's combined transaction was built from when those
   transactions were still held in its mempool as the block arrived, and only for
-  recent blocks. It forgets on restart. When it did not know every transaction,
+  recent blocks (bounded by `MAX_REORG_COMPONENT_LISTS` = 100 blocks and
+  `MAX_REORG_COMPONENT_BYTES` = 20 MB of serialized transactions, roughly 50–60
+  MB in memory). It forgets on restart. When it did not know every transaction,
   it puts the combined transaction back, as before.
 
 Wallet
