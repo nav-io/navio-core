@@ -28,17 +28,45 @@ env:
   CI_FAILFAST_TEST_LEAVE_DANGLING: 1 # GHA does not care about dangling processes and setting this variable avoids killing the CI script itself on error
 
 jobs:
+  # Gates every other job through `needs`, so a failed lint costs no further
+  # runners. It also decides whether there is code to test, since a job of its
+  # own would wait for one more runner. A closed PR skips lint, and so all that
+  # needs it.
   lint:
     name: '[lint]'
     runs-on: ubuntu-24.04
     if: github.event.action != 'closed'
     timeout-minutes: 60
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           fetch-depth: 0
+
+      # `code` is false only for a PR that changes nothing but *.md files;
+      # anything that cannot be told apart stays true. A *.md file consumed by
+      # a build or test would also be skipped.
+      - name: Look for code changes
+        id: changes
+        run: |
+          code=true
+          nondoc=(. ':(exclude)*.md')
+          # On a PR, HEAD is its merge commit: HEAD^1 is the base branch and
+          # HEAD^2 the PR head. The branch's non-merge commits count too, as
+          # [commits] builds code that a later commit reverts. The first diff must
+          # exit 1, "there are changes": `!` would take a git error for that too.
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ] &&
+            { git diff --quiet 'HEAD^1' HEAD; [ "$?" -eq 1 ]; } &&
+            git diff --quiet 'HEAD^1' HEAD -- "${nondoc[@]}" &&
+            commits=$(git rev-list --full-history --no-merges 'HEAD^1..HEAD^2' \
+              -- "${nondoc[@]}") &&
+            [ -z "${commits}" ]; then
+            code=false
+          fi
+          echo "code=${code}" | tee -a "${GITHUB_OUTPUT}"
 
       - name: Prepare cache directories
         run: |
@@ -68,7 +96,8 @@ jobs:
   bls24-ctime:
     name: 'bls24 constant-time checks (valgrind)'
     runs-on: ubuntu-24.04
-    if: github.event.action != 'closed'
+    needs: lint
+    if: needs.lint.outputs.code != 'false'
     timeout-minutes: 60
 
     steps:
@@ -103,9 +132,10 @@ jobs:
   test-each-commit:
     name: '[commits]'
     runs-on: ubuntu-24.04
+    needs: lint
     if:
-      github.event_name == 'pull_request' && github.event.action != 'closed' &&
-      github.event.pull_request.commits != 1
+      needs.lint.outputs.code != 'false' && github.event_name == 'pull_request'
+      && github.event.pull_request.commits != 1
     timeout-minutes: 360 # Use maximum time, see https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idtimeout-minutes. Assuming a worst case time of 1 hour per commit, this leads to a --max-count=6 below.
     env:
       MAX_COUNT: 6
@@ -205,10 +235,11 @@ jobs:
     # See: https://github.com/actions/runner-images#available-images.
     runs-on: macos-15
 
+    needs: lint
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
-      || github.event_name == 'pull_request')
+      needs.lint.outputs.code != 'false' && (github.repository !=
+      'navio-core/gui' || github.event_name == 'pull_request')
 
     timeout-minutes: 120
 
@@ -307,10 +338,11 @@ jobs:
     # See: https://github.com/actions/runner-images#available-images.
     runs-on: windows-2022
 
+    needs: lint
     # No need to run on the read-only mirror, unless it is a PR.
     if:
-      github.event.action != 'closed' && (github.repository != 'navio-core/gui'
-      || github.event_name == 'pull_request')
+      needs.lint.outputs.code != 'false' && (github.repository !=
+      'navio-core/gui' || github.event_name == 'pull_request')
 
     timeout-minutes: 180
 
@@ -486,7 +518,8 @@ jobs:
   linux-cmake:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    if: github.event.action != 'closed'
+    needs: lint
+    if: needs.lint.outputs.code != 'false'
     # container is only set for entries that supply matrix.container.
     # When the field is absent the expression evaluates to empty string,
     # which GitHub Actions treats as "no container", so entries without
@@ -1395,7 +1428,8 @@ jobs:
   linux-cmake-centos:
     name: 'CentOS Stream 9, 32-bit, unit + functional tests (CMake)'
     runs-on: ubuntu-24.04
-    if: github.event.action != 'closed'
+    needs: lint
+    if: needs.lint.outputs.code != 'false'
     timeout-minutes: 180
 
     env:
@@ -1608,8 +1642,12 @@ jobs:
   # gets as far as this job removes them.
   prune-ccache:
     name: 'Prune superseded ccache entries'
-    needs: [macos-native-arm64, linux-cmake, linux-cmake-centos]
-    if: ${{ !cancelled() && github.event_name == 'push' }}
+    needs: [lint, macos-native-arm64, linux-cmake, linux-cmake-centos]
+    # A failed build above must not stop this; a failed lint means none ran, so
+    # there is nothing new to prune.
+    if:
+      ${{ !cancelled() && needs.lint.result == 'success' && github.event_name ==
+      'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
