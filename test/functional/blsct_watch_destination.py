@@ -232,8 +232,10 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             assert_equal(sorted(u["amount"] for u in wallet.listunspent(1, 9999999, [address])),
                          [Decimal("2"), Decimal("3")])
             assert_equal([u["outid"] for u in wallet.listunspent(1, 9999999, [own_address])], [own_coin["outid"]])
-        audit_own, = [u for u in audit.listunspent() if u["spendable"]]
-        assert_equal((audit_own["address"], audit_own["solvable"]), (own[0], True))
+        audit_rows = audit.listunspent()
+        assert not any(u["spendable"] for u in audit_rows)
+        audit_own, = [u for u in audit_rows if u["solvable"]]
+        assert_equal(audit_own["address"], own[0])
 
         self.log.info("An own address also imported as a destination has the import label")
         for wallet, own_address in zip(wallets, own):

@@ -93,6 +93,15 @@ class BLSCTAuditWalletRPCsTest(BitcoinTestFramework):
             assert_equal((seen[outid]["spendable"], seen[outid]["signable"], seen[outid]["watchonly"]), (False, False, False))
             assert_equal(seen[outid]["amount"], owned["amount"])
 
+        mine_std = {u["outid"]: u for u in full.listunspent()}
+        seen_std = {u["outid"]: u for u in watch.listunspent()}
+        assert mine_std
+        assert_equal(sorted(seen_std), sorted(mine_std))
+        for outid, owned in mine_std.items():
+            assert_equal((owned["spendable"], owned["solvable"]), (True, True))
+            assert_equal((seen_std[outid]["spendable"], seen_std[outid]["solvable"]), (False, True))
+            assert_equal(seen_std[outid]["amount"], owned["amount"])
+
     def state(self, watch):
         """Mempool, coins, address book, history and order book.
 
