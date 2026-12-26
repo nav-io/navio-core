@@ -94,7 +94,8 @@ typename T::Point RangeProofLogic<T>::Compute_A_hat(
     lp.Add(g, g_exp);
     lp.Add(Vs, v_exp);
 
-    return lp.Sum();
+    // Every exponent is a Fiat-Shamir challenge or derived from one.
+    return lp.SumVartime();
 }
 
 template <typename T>
@@ -533,11 +534,22 @@ bool RangeProofLogic<T>::VerifyProofs(
         // only when the proof's aggregated length fits the tabled generator prefix.
         bool used_fixed_base = false;
         Point fixed_base_sum; // identity
-        if constexpr (std::is_same_v<T, Blst>) {
+        // FixedBaseCache holds blst wbits tables for the BLS12-381 backend;
+        // another backend may provide T::Util::FixedBaseGiHi (Bls24 does).
+        // Keyed on the point type rather than on T: the Bls24 instantiation
+        // TU redefines the token Blst as Bls24.
+        if constexpr (std::is_same_v<typename T::Point, BlstG1Point>) {
             auto& fbc = FixedBaseCache::Get();
             fbc.MaybeInit(gens);
             if (fbc.Enabled() && pt.mn <= fbc.Prefix()) {
                 fixed_base_sum = fbc.Gi().MSM(gs_exp, pt.mn) + fbc.Hi().MSM(hs_exp, pt.mn);
+                used_fixed_base = true;
+            }
+        } else if constexpr (requires { T::Util::FixedBaseGiHi(gens, gs_exp, hs_exp, pt.mn); }) {
+            // A backend's own fixed-base tables (Bls24); same sum, nullopt
+            // when they cannot serve this proof.
+            if (const auto s = T::Util::FixedBaseGiHi(gens, gs_exp, hs_exp, pt.mn)) {
+                fixed_base_sum = *s;
                 used_fixed_base = true;
             }
         }
@@ -552,7 +564,7 @@ bool RangeProofLogic<T>::VerifyProofs(
             lp.Add(LazyPoint<T>(pt.proof.Vs[i] - (gens.G * pt.proof.min_value), vs_exp[i]));
         }
 
-        Point total = lp.Sum();
+        Point total = lp.SumVartime(); // verifier: public scalars only
         if (used_fixed_base) total = total + fixed_base_sum;
         if (!total.IsZero()) {
             abort_flag.store(true); // Signal abort if verification fails

@@ -4,6 +4,7 @@
 
 #include <blsct/range_proof/bulletproofs_plus/range_proof.h>
 #include <blsct/arith/blst/blst.h>
+#include <test/blsct/arith_backends.h>
 #include <test/util/setup_common.h>
 #include <boost/test/unit_test.hpp>
 #include <streams.h>
@@ -20,7 +21,9 @@ using Point = T::Point;
 using Scalar = T::Scalar;
 using Points = Elements<Point>;
 
-bulletproofs_plus::RangeProof<T> GenProof() {
+template <typename T>
+static bulletproofs_plus::RangeProof<T> GenProof() {
+    BLSCT_ARITH_TYPES(T);
     Point g = Point::GetBasePoint();
 
     Points Vs;
@@ -65,10 +68,11 @@ bulletproofs_plus::RangeProof<T> GenProof() {
     return p;
 }
 
-BOOST_AUTO_TEST_CASE(test_equal)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_equal, T, ArithBackends)
 {
-    auto p = GenProof();
-    auto q = GenProof();
+    BLSCT_ARITH_TYPES(T);
+    auto p = GenProof<T>();
+    auto q = GenProof<T>();
     BOOST_CHECK(p == p);
 
     q.A = q.A + q.A;
@@ -78,9 +82,10 @@ BOOST_AUTO_TEST_CASE(test_equal)
 
 // Every field Serialize() writes has to take part in equality, otherwise two
 // proofs that serialize to different bytes compare equal.
-BOOST_AUTO_TEST_CASE(test_equal_covers_serialized_fields)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_equal_covers_serialized_fields, T, ArithBackends)
 {
-    const auto p = GenProof();
+    BLSCT_ARITH_TYPES(T);
+    const auto p = GenProof<T>();
 
     const std::vector<std::pair<std::string, std::function<void(bulletproofs_plus::RangeProof<T>&)>>> mutations = {
         {"Vs", [](auto& q) { q.Vs.Add(Point::GetBasePoint()); }},
@@ -100,7 +105,7 @@ BOOST_AUTO_TEST_CASE(test_equal_covers_serialized_fields)
     p.Serialize(st_p);
 
     for (const auto& [name, mutate] : mutations) {
-        auto q = GenProof();
+        auto q = GenProof<T>();
         mutate(q);
 
         DataStream st_q{};
@@ -112,9 +117,10 @@ BOOST_AUTO_TEST_CASE(test_equal_covers_serialized_fields)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_de_ser)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_de_ser, T, ArithBackends)
 {
-    auto p = GenProof();
+    BLSCT_ARITH_TYPES(T);
+    auto p = GenProof<T>();
 
     DataStream st{};
     p.Serialize(st);
@@ -126,12 +132,13 @@ BOOST_AUTO_TEST_CASE(test_de_ser)
 }
 
 
-BOOST_AUTO_TEST_CASE(test_de_ser_rejects_oversized_or_mismatched_vectors)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_de_ser_rejects_oversized_or_mismatched_vectors, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
     // Vs is bounded by the maximum number of input values, Ls/Rs by the
     // maximum number of inner-product rounds, and |Ls| == |Rs|. Each bound is
     // enforced at the length prefix, before any element is decoded.
-    auto p = GenProof();
+    auto p = GenProof<T>();
     BOOST_REQUIRE(p.Vs.Size() > 0);
     const Point g = Point::GetBasePoint();
 

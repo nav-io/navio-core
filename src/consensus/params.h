@@ -159,8 +159,9 @@ struct Params {
      */
     int nBLSCTProofV2Height;
     /**
-     * Activation height of BLSCT on BLS24-509 (doc/design/blsct-curve-agility.md;
-     * the curve choice is argued in the curve-size research in nav-io/navio-core#797). PLACEHOLDER: no backend exists, so
+     * Activation height of BLSCT on BLS24-509 (doc/research/bls-curve-size-2026.md,
+     * doc/design/blsct-curve-agility.md). PLACEHOLDER: no consensus backend exists
+     * (the BLS24-509 arith backend in src/blsct/arith/bls24 is test-only), so
      * it is std::numeric_limits<int>::max() (never active) on every chain and
      * there is no way to set it -- -testactivationheight=bls24@<h> is refused.
      * It is plumbed to the places that would pick the curve (BLSCTCurveAtHeight)

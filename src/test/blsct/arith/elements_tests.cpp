@@ -8,6 +8,7 @@
 #include <blsct/arith/elements.h>
 #include <blsct/arith/blst/blst_g1point.h>
 #include <blsct/arith/blst/blst_scalar.h>
+#include <test/blsct/arith_backends.h>
 #include <boost/test/unit_test.hpp>
 #include <cstdint>
 #include <limits>
@@ -25,8 +26,10 @@ using Points = Elements<Point>;
 using OrderedPoints = OrderedElements<Point>;
 using Scalars = Elements<Scalar>;
 
-BOOST_AUTO_TEST_CASE(test_constructors)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_constructors, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
         BOOST_CHECK(ss.Size() == 2);
@@ -58,8 +61,10 @@ BOOST_AUTO_TEST_CASE(test_constructors)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_size)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_size, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
         BOOST_CHECK(ss.Size() == 2);
@@ -79,8 +84,10 @@ BOOST_AUTO_TEST_CASE(test_size)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_empty)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_empty, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
         BOOST_CHECK(ss.Empty() == false);
@@ -100,8 +107,10 @@ BOOST_AUTO_TEST_CASE(test_empty)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_sum)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_sum, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
         auto sum = ss.Sum();
@@ -126,8 +135,10 @@ BOOST_AUTO_TEST_CASE(test_sum)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_add)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_add, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss;
         Scalar x(1);
@@ -144,8 +155,10 @@ BOOST_AUTO_TEST_CASE(test_add)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_confirm_sizes_match)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_confirm_sizes_match, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars s1(std::vector<Scalar> { Scalar{1} });
         Scalars s2(std::vector<Scalar>{ Scalar{1}, Scalar{2} });
@@ -170,8 +183,10 @@ BOOST_AUTO_TEST_CASE(test_confirm_sizes_match)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_mul_scalars)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_mul_scalars, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     // Points ^ Scalars -> Points
     {
         Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3} });
@@ -197,8 +212,10 @@ BOOST_AUTO_TEST_CASE(test_operator_mul_scalars)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_mul_scalar)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_mul_scalar, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     // Scalars * Scalar -> Scalars
     {
         Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3} });
@@ -224,8 +241,10 @@ BOOST_AUTO_TEST_CASE(test_operator_mul_scalar)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_add)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_add, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3} });
         Scalars tt(std::vector<Scalar>{ Scalar{3}, Scalar{4} });
@@ -245,8 +264,10 @@ BOOST_AUTO_TEST_CASE(test_operator_add)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_sub)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_sub, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{7}, Scalar{6} });
         Scalars tt(std::vector<Scalar> { Scalar{3}, Scalar{4} });
@@ -266,8 +287,10 @@ BOOST_AUTO_TEST_CASE(test_operator_sub)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_assign)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_assign, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars a(std::vector<Scalar> { Scalar{2}, Scalar{3} });
         Scalars b;
@@ -288,8 +311,10 @@ BOOST_AUTO_TEST_CASE(test_operator_assign)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_eq)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_eq, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3} });
         Scalars tt(std::vector<Scalar> { Scalar{2}, Scalar{3} });
@@ -305,8 +330,10 @@ BOOST_AUTO_TEST_CASE(test_operator_eq)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_operator_ne)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_operator_ne, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3} });
         Scalars tt(std::vector<Scalar> { Scalar{1}, Scalar{3} });
@@ -322,8 +349,10 @@ BOOST_AUTO_TEST_CASE(test_operator_ne)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_from)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_from, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2}, Scalar{3} });
     {
         auto tt = ss.From(0);
@@ -364,8 +393,10 @@ BOOST_AUTO_TEST_CASE(test_from)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_first_n_pow)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_first_n_pow, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalar k(3);
         auto pows = Scalars::FirstNPow(k, 3);
@@ -409,8 +440,10 @@ BOOST_AUTO_TEST_CASE(test_first_n_pow)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_repeat_n)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_repeat_n, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalar k(3);
     auto pows = Scalars::RepeatN(k, 3);
     BOOST_CHECK(pows.Size() == 3);
@@ -419,14 +452,18 @@ BOOST_AUTO_TEST_CASE(test_repeat_n)
     BOOST_CHECK(pows[2] == k);
 }
 
-BOOST_AUTO_TEST_CASE(test_rand_vec)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_rand_vec, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     auto xs = Scalars::RandVec(3);
     BOOST_CHECK(xs.Size() == 3);
 }
 
-BOOST_AUTO_TEST_CASE(test_to)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_to, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2}, Scalar{3} });
     {
         auto tt = ss.To(0);
@@ -476,16 +513,20 @@ BOOST_AUTO_TEST_CASE(test_to)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_negate)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_negate, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
     auto ss_inv = ss.Negate();
     BOOST_CHECK(ss_inv[0] == ss[0].Negate());
     BOOST_CHECK(ss_inv[1] == ss[1].Negate());
 }
 
-BOOST_AUTO_TEST_CASE(test_invert)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_invert, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2} });
     auto ss_inv = ss.Invert();
     BOOST_CHECK(ss_inv[0] == ss[0].Invert());
@@ -497,8 +538,10 @@ BOOST_AUTO_TEST_CASE(test_invert)
     BOOST_CHECK(empty_inv.Empty());
 }
 
-BOOST_AUTO_TEST_CASE(test_reverse)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_reverse, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{1}, Scalar{2}, Scalar{3} });
     auto ss_rev = ss.Reverse();
     BOOST_CHECK(ss_rev[0] == ss[2]);
@@ -506,8 +549,10 @@ BOOST_AUTO_TEST_CASE(test_reverse)
     BOOST_CHECK(ss_rev[2] == ss[0]);
 }
 
-BOOST_AUTO_TEST_CASE(test_product)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_product, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalars xs;
         BOOST_CHECK_THROW(xs.Product(), std::runtime_error);
@@ -524,16 +569,20 @@ BOOST_AUTO_TEST_CASE(test_product)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_square)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_square, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     Scalars ss(std::vector<Scalar> { Scalar{2}, Scalar{3}, Scalar{5} });
     Scalars exp(std::vector<Scalar> { Scalar{4}, Scalar{9}, Scalar{25} });
     auto act = ss.Square();
     BOOST_CHECK(act == exp);
 }
 
-BOOST_AUTO_TEST_CASE(test_get_via_index_operator)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_get_via_index_operator, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalar one(1);
         Scalar two(2);
@@ -552,8 +601,10 @@ BOOST_AUTO_TEST_CASE(test_get_via_index_operator)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_index_operator_rejects_index_wider_than_32_bits)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_index_operator_rejects_index_wider_than_32_bits, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     // 2^32 truncates to 0 in a uint32_t, so a bounds check that narrows the
     // index before comparing it lets the read through and indexes the vector
     // out of bounds. Where size_t is 32 bits wide there is nothing to narrow.
@@ -579,8 +630,10 @@ BOOST_AUTO_TEST_CASE(test_index_operator_rejects_index_wider_than_32_bits)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_index_error_message_on_empty_container)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_index_error_message_on_empty_container, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     // size() - 1 underflows when the container is empty, so the old message
     // advertised a range of [0..18446744073709551615] -- the shape that turned
     // up in a testnet staker crash log, where it reads as though the index was
@@ -614,8 +667,10 @@ BOOST_AUTO_TEST_CASE(test_index_error_message_on_empty_container)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_set_via_index_operator)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_set_via_index_operator, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalar one(1);
         Scalar two(2);
@@ -629,8 +684,10 @@ BOOST_AUTO_TEST_CASE(test_set_via_index_operator)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_serialize)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_serialize, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     {
         Scalar one(1);
         Scalar two(2);
@@ -641,7 +698,7 @@ BOOST_AUTO_TEST_CASE(test_serialize)
 
         DataStream st{};
         xs.Serialize(st);
-        BOOST_CHECK(st.size() == 1 + xs.Size() * sizeof(one.m_scalar));
+        BOOST_CHECK(st.size() == 1 + xs.Size() * static_cast<size_t>(Scalar::SERIALIZATION_SIZE));
 
         Scalars ys;
         ys.Unserialize(st);
@@ -668,8 +725,10 @@ BOOST_AUTO_TEST_CASE(test_serialize)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_ordered_elements)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_ordered_elements, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     OrderedPoints points;
 
     for (size_t i = 0; i <= 10; i++) {
@@ -690,8 +749,10 @@ BOOST_AUTO_TEST_CASE(test_ordered_elements)
     BOOST_CHECK(elements_2 != elements_3);
 }
 
-BOOST_AUTO_TEST_CASE(test_serialize_round_trip)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_serialize_round_trip, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     auto g = Point::GetBasePoint();
     Points gs(std::vector<Point> { g, g + g, g + g + g });
 
@@ -711,8 +772,10 @@ BOOST_AUTO_TEST_CASE(test_serialize_round_trip)
     BOOST_CHECK(restored_xs == xs);
 }
 
-BOOST_AUTO_TEST_CASE(test_unserialize_rejects_oversized_length)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_unserialize_rejects_oversized_length, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     // A length prefix that cannot possibly be satisfied by the remaining
     // bytes must be rejected before allocating, rather than eagerly sizing
     // the backing vector to a huge element count (memory-exhaustion DoS on
@@ -744,8 +807,10 @@ BOOST_AUTO_TEST_CASE(test_unserialize_rejects_oversized_length)
 // what LP64 little-endian nodes produce -- the consensus-canonical form after
 // the explicit-LE read; a future endianness or width regression on any
 // platform turns this red instead of silently forking the anonymity ring.
-BOOST_AUTO_TEST_CASE(test_deterministic_shuffle_canonical_vector)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_deterministic_shuffle_canonical_vector, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using OrderedPoints [[maybe_unused]] = OrderedElements<Point>;
     OrderedElements<Point> set;
     for (int i = 1; i <= 8; ++i) {
         set.Add(Point::GetBasePoint() * Scalar(i));
@@ -765,7 +830,11 @@ BOOST_AUTO_TEST_CASE(test_deterministic_shuffle_canonical_vector)
         }
     }
     BOOST_REQUIRE_EQUAL(got.size(), 8U);
-    const std::vector<int> expected{4, 6, 8, 7, 5, 3, 1, 2};
+    // The set is ordered by point encoding, so the order is per curve. The
+    // BLS12-381 vector is the consensus one; the BLS24-509 one pins the
+    // same code on the other backend.
+    const std::vector<int> expected = std::is_same_v<T, Blst> ? std::vector<int>{4, 6, 8, 7, 5, 3, 1, 2}
+                                                              : std::vector<int>{3, 1, 7, 8, 5, 6, 2, 4};
     BOOST_CHECK_EQUAL_COLLECTIONS(got.begin(), got.end(), expected.begin(), expected.end());
 }
 

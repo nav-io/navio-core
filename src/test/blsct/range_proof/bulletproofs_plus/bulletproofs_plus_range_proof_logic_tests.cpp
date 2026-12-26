@@ -8,6 +8,8 @@
 #include <blsct/range_proof/bulletproofs_plus/range_proof_with_transcript.h>
 #include <blsct/range_proof/common.h>
 #include <blsct/arith/blst/blst.h>
+#include <test/blsct/arith_backends.h>
+#include <streams.h>
 #include <test/util/setup_common.h>
 #include <test/util/threads.h>
 
@@ -16,6 +18,7 @@
 #include <functional>
 #include <util/strencodings.h>
 #include <limits>
+#include <type_traits>
 
 BOOST_FIXTURE_TEST_SUITE(bulletproofs_plus_range_proof_logic_tests, BasicTestingSetup)
 
@@ -27,8 +30,11 @@ using Scalars = Elements<Scalar>;
 using MsgPair = std::pair<std::string, std::vector<unsigned char>>;
 using RangeProofLogic = bulletproofs_plus::RangeProofLogic<T>;
 
+template <typename T>
 struct TestCase
 {
+    using Scalar = typename T::Scalar;
+    using Scalars = Elements<Scalar>;
     std::string name;
     Scalars values;
     bool is_batched;  // prove function is called once for with all values
@@ -39,11 +45,11 @@ struct TestCase
     Scalar min_value;
 };
 
-static BlstG1Point GenNonce()
+template <typename T = Blst>
+static typename T::Point GenNonce()
 {
     std::string nonce_str("nonce");
-    BlstG1Point nonce = BlstG1Point::HashAndMap(std::vector<unsigned char> { nonce_str.begin(), nonce_str.end() });
-    return nonce;
+    return T::Point::HashAndMap(std::vector<unsigned char> { nonce_str.begin(), nonce_str.end() });
 }
 
 static TokenId GenTokenId()
@@ -58,9 +64,11 @@ static MsgPair GenMsgPair(std::string s = "spaghetti meatballs")
     return std::pair(s, message);
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_prove_verify_one_value)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_prove_verify_one_value, T, ArithBackends)
 {
-    auto nonce = GenNonce();
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -82,9 +90,40 @@ BOOST_AUTO_TEST_CASE(test_range_proof_prove_verify_one_value)
     BOOST_CHECK(is_valid);
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_recovery_one_value)
+// Pins the curve-dependent size of a serialized proof to the closed form
+// that doc/research/bls-curve-size-2026.md (contrib/curve-eval/summarize.py)
+// uses to project proof sizes on other curves:
+//   m*G1 + 2*log2(64*m)*G1 + 3*G1 + 5*Fr   (+ three CompactSize prefixes)
+// with G1 = 48 and Fr = 32 bytes on BLS12-381 and G1 = 64, Fr = 52 on
+// BLS24-509. If this changes, the size model in the research doc is stale.
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_serialized_size_matches_model, T, ArithBackends)
 {
-    auto nonce = GenNonce();
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    constexpr size_t G1 = T::Traits::G1_SIZE;
+    constexpr size_t FR = T::Traits::FR_SIZE;
+    auto nonce = GenNonce<T>();
+    auto msg = GenMsgPair();
+    auto token_id = GenTokenId();
+    RangeProofLogic rpl;
+    for (size_t m : {1, 2, 4}) {
+        Scalars vs;
+        for (size_t i = 0; i < m; ++i) vs.Add(Scalar(static_cast<int64_t>(i + 1)));
+        auto p = rpl.Prove(vs, nonce, msg.second, token_id);
+        DataStream ss;
+        ss << p;
+        size_t rounds = 0;
+        while ((size_t{1} << rounds) < 64 * m) ++rounds;
+        const size_t model = m * G1 + 2 * rounds * G1 + 3 * G1 + 5 * FR;
+        BOOST_CHECK_EQUAL(ss.size(), model + 3);
+    }
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_recovery_one_value, T, ArithBackends)
+{
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -111,10 +150,11 @@ BOOST_AUTO_TEST_CASE(test_range_proof_recovery_one_value)
     BOOST_CHECK(xs[0].message == msg.first);
 }
 
-static std::vector<TestCase> BuildTestCases()
+template <typename T>
+static std::vector<TestCase<T>> BuildTestCases()
 {
-    bulletproofs_plus::RangeProofLogic<T> rp;
-    std::vector<TestCase> test_cases;
+    BLSCT_ARITH_TYPES(T);
+    std::vector<TestCase<T>> test_cases;
 
     for (auto& lower_bound : {Scalar(0), Scalar(100)}) {
         Scalar one(1);
@@ -139,7 +179,7 @@ static std::vector<TestCase> BuildTestCases()
             Scalars values;
             values.Add(value);
 
-            TestCase x;
+            TestCase<T> x;
             x.name = strprintf("valid input value %s min_value=%s", value.GetString(), lower_bound.GetString()).c_str();
             x.values = values;
             x.is_batched = false;
@@ -156,7 +196,7 @@ static std::vector<TestCase> BuildTestCases()
             Scalars values;
             values.Add(value);
 
-            TestCase x;
+            TestCase<T> x;
             x.name = strprintf("invalid input value %s min_value=%s", value.GetString(), lower_bound.GetString()).c_str();
             x.values = values;
             x.is_batched = false;
@@ -170,7 +210,7 @@ static std::vector<TestCase> BuildTestCases()
 
         // test batched valid values
         {
-            TestCase x;
+            TestCase<T> x;
             x.name = "batched valid values";
             x.values = valid_inputs;
             x.is_batched = true;
@@ -184,7 +224,7 @@ static std::vector<TestCase> BuildTestCases()
 
         // test batched invalid values
         {
-            TestCase x;
+            TestCase<T> x;
             x.name = "batched invalid values";
             x.values = invalid_inputs;
             x.is_batched = true;
@@ -203,7 +243,7 @@ static std::vector<TestCase> BuildTestCases()
 
             std::vector<size_t> msg_sizes{1ul, 23ul, 24ul, range_proof::Setup::max_message_size};
             for (auto msg_size : msg_sizes) {
-                TestCase x;
+                TestCase<T> x;
                 x.name = strprintf("with message of length %d min_value=%s", msg_size, lower_bound.GetString()).c_str();
                 x.values = values;
                 x.is_batched = true;
@@ -223,7 +263,7 @@ static std::vector<TestCase> BuildTestCases()
                 for (size_t i = 0; i < n; ++i) {
                     values.Add(Scalar(i + 1));
                 }
-                TestCase x;
+                TestCase<T> x;
                 x.name = strprintf("%d valid input values min_value=%s", n, lower_bound.GetString()).c_str();
                 x.values = values;
                 x.is_batched = true;
@@ -244,7 +284,7 @@ static std::vector<TestCase> BuildTestCases()
             for (auto& s : invalid_inputs.m_vec)
                 values.Add(s);
 
-            TestCase x;
+            TestCase<T> x;
             x.name = "mix of valid and invalid values";
             x.values = values;
             x.is_batched = true;
@@ -263,10 +303,18 @@ static std::vector<TestCase> BuildTestCases()
             Scalars values;
             values.Add(one);
 
-            for (size_t i = 0; i <= s.size(); ++i) { // try message of size 0 to 54
+            // Every size from 0 to 54 on BLS12-381. BLS24-509 proofs cost
+            // ~4x as much, so that backend takes the boundaries only (empty,
+            // msg1 full/overflowing at 23/24, msg2 full at 54) to keep the
+            // suite well inside its CI time cap.
+            std::vector<size_t> sizes;
+            for (size_t i = 0; i <= s.size(); ++i) {
+                if (std::is_same_v<T, Blst> || i <= 1 || i == 22 || i == 23 || i == 24 || i == 31 || i == s.size()) sizes.push_back(i);
+            }
+            for (size_t i : sizes) {
                 auto msg = s.substr(0, i);
 
-                TestCase x;
+                TestCase<T> x;
                 x.name = strprintf("message size %ld min_value=%s", i, lower_bound.GetString()).c_str();
                 x.values = values;
                 x.is_batched = false;
@@ -284,12 +332,14 @@ static std::vector<TestCase> BuildTestCases()
     return test_cases;
 }
 
+template <typename T>
 static void RunTestCase(
     bulletproofs_plus::RangeProofLogic<T>& rp,
-    TestCase& test_case)
+    TestCase<T>& test_case)
 {
+    BLSCT_ARITH_TYPES(T);
     auto token_id = GenTokenId();
-    auto nonce = GenNonce();
+    auto nonce = GenNonce<T>();
 
     std::vector<bulletproofs_plus::RangeProofWithSeed<T>> proofs;
 
@@ -340,20 +390,24 @@ for (size_t i = 0; i < proofs.size(); ++i) {
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_prove_verify_recovery)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_prove_verify_recovery, T, ArithBackends)
 {
-    auto test_cases = BuildTestCases();
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    auto test_cases = BuildTestCases<T>();
     bulletproofs_plus::RangeProofLogic<T> rp;
     for (auto test_case: test_cases) {
         RunTestCase(rp, test_case);
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_message_size)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_message_size, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
     Scalars values;
     values.Add(Scalar(1));
-    BlstG1Point nonce = BlstG1Point::GetBasePoint();
+    Point nonce = Point::GetBasePoint();
     TokenId token_id;
     RangeProofLogic rpl;
 
@@ -376,9 +430,11 @@ BOOST_AUTO_TEST_CASE(test_range_proof_message_size)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_number_of_input_values)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_number_of_input_values, T, ArithBackends)
 {
-    BlstG1Point nonce = BlstG1Point::GetBasePoint();
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    Point nonce = Point::GetBasePoint();
     std::vector<unsigned char> msg;
     TokenId token_id;
     RangeProofLogic rpl;
@@ -504,8 +560,10 @@ BOOST_AUTO_TEST_CASE(test_range_proof_get_num_leading_zeros)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_verify_rejects_identity_commitments)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_verify_rejects_identity_commitments, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
     // A, A_wip and B each carry a fresh random blinding term, so an honest
     // proof never has the identity in those slots, and the verifier rejects
     // such encodings up front.
@@ -516,7 +574,7 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_identity_commitments)
     // not guard the early-out. The guard is defence in depth (it avoids the
     // transcript and MSM work); nothing observable distinguishes it from the
     // equation failing, so do not read this as regression coverage for it.
-    auto nonce = GenNonce();
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -541,14 +599,16 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_identity_commitments)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_verify_batch_verdict_independent_of_thread_cap)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_verify_batch_verdict_independent_of_thread_cap, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
     // The batch verdict must not depend on how the worker pool is sized: one
     // bad proof at any position fails the batch under every thread cap, and
     // an all-valid batch passes under every cap. Guards the index hand-off
     // between workers (a skipped or double-claimed slot flips a verdict);
     // it does not observe how many threads actually ran.
-    auto nonce = GenNonce();
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -572,13 +632,15 @@ BOOST_AUTO_TEST_CASE(test_verify_batch_verdict_independent_of_thread_cap)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_recovery_outcome_follows_request_order)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_recovery_outcome_follows_request_order, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
     // RecoverAmounts must behave like the serial loop it replaced: the first
     // request in index order that stops the batch decides the outcome, under
     // every thread cap. A Fail before a throwing request is failure() with
     // no throw; the throwing request first propagates its exception.
-    auto nonce = GenNonce();
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -658,9 +720,11 @@ BOOST_AUTO_TEST_CASE(test_pools_spawn_at_most_thread_cap, *boost::unit_test::pre
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_transcript_v2_roundtrip)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_transcript_v2_roundtrip, T, ArithBackends)
 {
-    auto nonce = GenNonce();
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
 
@@ -702,8 +766,10 @@ BOOST_AUTO_TEST_CASE(test_range_proof_transcript_v2_roundtrip)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_range_proof_transcript_v2_binds_A)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_range_proof_transcript_v2_binds_A, T, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(T);
+    using RangeProofLogic [[maybe_unused]] = bulletproofs_plus::RangeProofLogic<T>;
     // Regression test for the transcript ordering difference between v1 and v2.
     //
     // Under the legacy (v1) transcript, the y and z challenges are derived from
@@ -713,7 +779,7 @@ BOOST_AUTO_TEST_CASE(test_range_proof_transcript_v2_binds_A)
     //
     // This test pins that property directly: modifying A leaves (y, z) unchanged
     // under v1 but changes them under v2.
-    auto nonce = GenNonce();
+    auto nonce = GenNonce<T>();
     auto msg = GenMsgPair();
     auto token_id = GenTokenId();
     Scalars vs;

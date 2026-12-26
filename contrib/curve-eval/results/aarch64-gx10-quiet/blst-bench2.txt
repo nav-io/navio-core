@@ -1,0 +1,31 @@
+Warning, results might be unstable:
+* CPU frequency scaling enabled: CPU 0 between 338.0 and 2,808.0 MHz
+
+Recommendations
+* Use 'pyperf system tune' before benchmarking. See https://github.com/psf/pyperf
+
+|           ns/verify |            verify/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|          406,937.75 |            2,457.38 |    0.1% |      0.02 | `BLSCTAggregateSignVerify4`
+
+|             ns/hash |              hash/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|           41,942.00 |           23,842.45 |    0.1% |      0.01 | `BLSCTHashAndMapG1`
+
+|    ns/setmem-verify |     setmem-verify/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|       24,155,702.00 |               41.40 |    0.0% |      0.27 | `BLSCTPoPSSetMemVerify_1024`
+
+|      ns/deserialize |       deserialize/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|           41,004.70 |           24,387.45 |    0.1% |      0.01 | `BLSCTPointDeserialize`
+
+|        ns/rp-verify |         rp-verify/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|        2,061,260.66 |              485.14 |    0.1% |      0.74 | `BLSCTRPVerify_32`
+
+|           ns/verify |            verify/s |    err% |     total | benchmark
+|--------------------:|--------------------:|--------:|----------:|:----------
+|        2,085,241.00 |              479.56 |    0.1% |      0.02 | `BLSCTRangeProofVerify`
+|          781,203.00 |            1,280.08 |    0.1% |      0.01 | `BLSCTVerify`
+Created "results-quiet/blst-bench2.json"

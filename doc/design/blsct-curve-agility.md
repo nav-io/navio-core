@@ -1,12 +1,12 @@
 # BLSCT curve agility
 
 Status: implemented as groundwork, **no consensus change**. BLS12-381 is the
-only curve BLSCT runs on. BLS24-509 (the preferred contingency in the
-curve-size research, nav-io/navio-core#797) is
+only curve BLSCT runs on. BLS24-509 (the preferred contingency in
+[doc/research/bls-curve-size-2026.md](../research/bls-curve-size-2026.md)) is
 *reserved*: it has an id, sizes and version tags, and every place that would
 accept data for it refuses it.
 
-The aim is that if the trigger in that research fires (a public sub-√n
+The aim is that if the trigger in the research doc fires (a public sub-√n
 ECDLP attack on BLS12-381), the fork needs the new backend plus an activation
 height. It should not need a redesign of encodings, wallets or addresses.
 
@@ -227,19 +227,41 @@ ignored.
 The groundwork is done. These steps still need the new backend, or a
 decision that belongs with the fork.
 
-1. **Backend.** A `Bls24` arith backend (Fp4 tower, wide scalars) that
-   satisfies `arith/README.md`, cross-checked against RELIC. It is being
-   developed separately in `src/bls24/`.
+1. **Backend.** *Done, test-only:* `struct Bls24`
+   (`src/blsct/arith/bls24/`) wraps `src/bls24` (Fp4 tower, 52-byte
+   scalars, 64-byte G1) and satisfies `arith/README.md`. The BP+ range
+   proof, set membership, the PoS-proof composition, `Elements` and the
+   generators run as typed tests on both backends
+   (`src/test/blsct/arith_backends.h`). Its template instantiations live in
+   the test-only `blsct_bls24` library; no consensus target links it.
 
-   It also needs BLS24-509 versions of the parts that are not templated
-   today:
-   - the BLS signature layer (`Signature`, `PublicKey::Verify`,
-     `PublicKeys` aggregation, which call blst's G2 and pairing API);
-   - `FixedBaseWindow`, which uses blst wbits tables;
-   - `Scalar(msg, index)`, which must use wide reduction.
+   Still BLS12-381-only, to be adopted at fork time:
+   - the consensus signature layer (`Signature`, `PublicKey::Verify`,
+     `PublicKeys` aggregation). `blsct::CurveSignature<T>` runs the same
+     scheme on either curve but is used only in tests. Decide whether
+     BLS24 keeps `CoreAggregateVerify`'s zero-padding of messages to the
+     batch width (a BLS12-381 consensus quirk that `CurveSignature<Bls24>`
+     does not reproduce);
+   - `FixedBaseWindow`/`FixedBaseCache` (blst wbits tables): Bls24 takes
+     the generic `T::Util::MSM` path, so its single-proof verify has no
+     fixed-base speedup yet;
+   - `Scalar(msg, index)`: `Bls24Scalar` widens the SHA-256 digest with
+     `HashToScalar` (64 bytes, big-endian); BLS12-381 reduces it
+     little-endian. Freeze the BLS24 form with the rest of the spec;
+   - the legacy Bulletproofs (`range_proof/bulletproofs/`) are not
+     instantiated for Bls24;
+   - BP+ message capacity: `message_1_max_size` (23 bytes) and the 31-byte
+     msg2 were sized for a 255-bit r. With r at 409 bits msg1 could carry
+     43 bytes; whether to grow the 54-byte memo is a wallet/format choice;
+   - the deterministic shuffle of the staked-commitment set orders points
+     by encoding, so its canonical vector is per curve
+     (`test_deterministic_shuffle_canonical_vector` pins both).
 2. **Fix the provisional constants.**
-   - G1 and G2 hash-to-curve suites and DSTs (SHA-512 vs SHA-256, isogeny
-     maps).
+   - G1 and G2 hash-to-curve suites and DSTs. The traits now name what
+     `src/bls24` implements (`XMD:SHA-512_SVDW_RO_POP_`; the backend
+     static_asserts the G2 DST against `bls24::sig::kDstSign`). The suites
+     use SHA-512 because RFC 9380 section 5.3.1 requires a hash of at least
+     2k = 384 bits for a k = 192 curve, which SHA-256 is not.
    - The generator salt.
    - The `HashToScalar` expansion. Keep it, or switch to RFC 9380
      `expand_message_xmd`. 64 vs 68 bytes is a free choice: both exceed the
@@ -280,7 +302,7 @@ decision that belongs with the fork.
      both during a window.
    - Decide how old outputs are spent: commitments in groups of different
      order cannot be summed. This needs either a turnstile that reveals the
-     amount, or a cross-group equality proof (§5 of the curve-size research).
+     amount, or a cross-group equality proof (research doc §5).
    - Stakers re-commit on the new curve: the PoPS staked-commitment set is
      per curve.
    - Check block weight and size limits against the roughly 43% larger
@@ -359,3 +381,14 @@ curve fork.
     transaction;
   - `getdeploymentinfo` has no curve entry;
   - `-testactivationheight=bls24@…` is refused at startup.
+- Typed tests (`BOOST_AUTO_TEST_CASE_TEMPLATE(..., ArithBackends)`, one
+  instance per backend, named `<Blst>` / `<Bls24>`):
+  `bulletproofs_plus_range_proof_logic_tests` (prove/verify/recover,
+  aggregation up to 8 values, transcript v1/v2, identity rejection, batch
+  verdicts, serialized size against the research doc's model),
+  `bulletproofs_plus_range_proof_tests`, `set_mem_proof_prover_tests`
+  (including `test_pos_proof_composition`, the `ProofOfStake` construction
+  step for step), `set_mem_proof_tests`, `elements_tests`,
+  `generators_tests`, and `sign_verify_tests/test_curve_signature_scheme`.
+- `bench_navio -filter='BLSCTCurve.*'`: range-proof prove/verify (1 and 8
+  values), signature verify and G1 mul, BLS12-381 against BLS24-509.

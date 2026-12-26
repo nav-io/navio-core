@@ -56,6 +56,40 @@ jobs:
           CIRRUS_PR: ${{ github.event.pull_request.number }}
         run: ./ci/lint_run_all.sh
 
+  bls24-ctime:
+    name: 'bls24 constant-time checks (valgrind)'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          printf 'Acquire::Retries "9";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-config >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang cmake ninja-build pkgconf libevent-dev libboost-dev libsqlite3-dev valgrind
+
+      - name: Build bls24_ctime_tests
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLS24_CTIME_TESTS=ON
+          cmake --build build -j"$(nproc)" --target bls24_ctime_tests
+
+      - name: Run under valgrind memcheck
+        # Secret inputs are marked undefined; a branch or memory index that
+        # depends on one is a memcheck error (see src/bls24/ctime_tests.cpp).
+        # Without valgrind/memcheck.h the binary is only a smoke test that
+        # still exits 0, so also require the line it prints when checked.
+        shell: bash
+        run: |
+          valgrind --error-exitcode=42 build/bin/bls24_ctime_tests | tee ctime.out
+          grep -q '^bls24_ctime_tests (valgrind): ok$' ctime.out
+
   test-each-commit:
     name: '[commits]'
     runs-on: ubuntu-24.04

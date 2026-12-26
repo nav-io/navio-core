@@ -27,7 +27,7 @@ EXCLUDE_FILES_WITH_PREFIX = ['contrib/devtools/bitcoin-tidy',
                              'src/bench/nanobench.h',
                              'src/test/fuzz/FuzzedDataProvider.h']
 
-NAVIO_PREFIX_PATTERNS = ['src/blsct', 'src/mnemonic']
+NAVIO_PREFIX_PATTERNS = ['src/blsct', 'src/bls24', 'src/mnemonic']
 
 
 def _get_header_file_lst() -> list[str]:

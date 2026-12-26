@@ -78,7 +78,7 @@ bool G_H_Gi_Hi_ZeroVerifier<T>::Verify(const Point& g, const Point&h, const Poin
         points.Add(LazyPoint<T>(Hi[i], m_hi_exps[i]));
     }
 
-    return points.Sum().IsZero();
+    return points.SumVartime().IsZero(); // verifier: public scalars only
 }
 template
 bool G_H_Gi_Hi_ZeroVerifier<Blst>::Verify(const Point& g, const Point&h, const Points& Gi, const Points& Hi);

@@ -35,7 +35,7 @@ namespace blsct {
 //! wallet HD-chain curve tag) and must never be renumbered.
 enum class CurveId : uint8_t {
     BLS12_381 = 0, //!< The only curve BLSCT runs on today.
-    BLS24_509 = 1, //!< Reserved contingency curve (see doc/design/blsct-curve-agility.md). Not supported.
+    BLS24_509 = 1, //!< Reserved contingency curve (doc/research/bls-curve-size-2026.md). Not supported.
 };
 
 //! Number of CurveId values; reserved ids beyond this are unknown.
@@ -96,10 +96,13 @@ struct CurveTraits<CurveId::BLS12_381> {
 
 /**
  * BLS24-509 (k = 24, 509-bit p, 409-bit r; the curve RELIC calls B24_P509).
- * RESERVED: sizes are those of the BLS24-509 parameters (G1 64, G2 256, Fr 52
- * bytes); the DSTs and generator salt are provisional placeholders that
- * only exist so nothing can collide with BLS12-381's. Fix them, together
- * with the hash-to-curve suites, when the backend exists.
+ * RESERVED: sizes are those of the research doc (G1 64, G2 256, Fr 52
+ * bytes). The DSTs name the hash-to-curve suites src/bls24 implements
+ * (expand_message_xmd with SHA-512 -- RFC 9380 section 5.3.1 needs a
+ * 2k = 384-bit hash at k = 192 -- and the Shallue-van de Woestijne map; the
+ * Bls24 arith backend static_asserts SIG_G2_DST == bls24::sig::kDstSign).
+ * They and the generator salt stay provisional until the fork spec is
+ * frozen: nothing on chain uses them.
  */
 template <>
 struct CurveTraits<CurveId::BLS24_509> {
@@ -114,8 +117,8 @@ struct CurveTraits<CurveId::BLS24_509> {
     //! Two 32-byte hash outputs: 512 - 409 = 103 bits of slack, so the
     //! reduction mod r is within 2^-103 of uniform.
     static constexpr size_t HASH_TO_SCALAR_BYTES{64};
-    static constexpr std::string_view HASH_TO_G1_DST{"BLS_SIG_BLS24509G1_XMD:SHA-512_SSWU_RO_POP_"};
-    static constexpr std::string_view SIG_G2_DST{"BLS_SIG_BLS24509G2_XMD:SHA-512_SSWU_RO_POP_"};
+    static constexpr std::string_view HASH_TO_G1_DST{"BLS_SIG_BLS24509G1_XMD:SHA-512_SVDW_RO_POP_"};
+    static constexpr std::string_view SIG_G2_DST{"BLS_SIG_BLS24509G2_XMD:SHA-512_SVDW_RO_POP_"};
     static constexpr std::string_view GENERATOR_SALT{"navio-bls24-509-generators"};
     //! ceil(3 * 409 / 16)
     static constexpr size_t KEYGEN_HKDF_L{77};

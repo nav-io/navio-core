@@ -38,12 +38,15 @@ add_executable(test_navio
   bip32_tests.cpp
   blockchain_tests.cpp
   blockencodings_tests.cpp
+  bls24_portable_tests.cpp
+  bls24_tests.cpp
   blockfilter_index_tests.cpp
   blockfilter_tests.cpp
   blockmanager_tests.cpp
   bloom_tests.cpp
   blsct_signature_checker_tests.cpp
   blsct/arith/elements_tests.cpp
+  blsct/bls24_fixed_base_tests.cpp
   blsct/arith/blst/blst_g1point_tests.cpp
   blsct/arith/blst/blst_integration_tests.cpp
   blsct/arith/blst/blst_scalar_tests.cpp
@@ -195,6 +198,8 @@ target_json_data_sources(test_navio
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/blockfilters.json
+  data/bls24_kat_h2c.json
+  data/bls24_kat_relic.json
   data/key_io_invalid.json
   data/key_io_valid.json
   data/script_tests.json
@@ -211,6 +216,9 @@ target_link_libraries(test_navio
   navio_cli
   navio_node
   navio_consensus
+  blsct_bls24
+  bls24
+  bls24_portable
   # navio_blsct_core/wallet are pulled in transitively via navio_node ->
   # navio_common -> navio_blsct_core (all PRIVATE), but MSVC's static
   # link order doesn't pull in symbols from libs sandwiched in

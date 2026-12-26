@@ -20,6 +20,7 @@ add_executable(fuzz
   block_header.cpp
   blockfilter.cpp
   bloom_filter.cpp
+  bls24.cpp
   buffered_file.cpp
   chain.cpp
   checkqueue.cpp
@@ -136,6 +137,7 @@ target_link_libraries(fuzz
   univalue
   secp256k1
   blst_interface
+  bls24
   Boost::headers
   libevent::extra
 )

@@ -6,6 +6,7 @@
 
 #include <blsct/arith/elements.h>
 #include <blsct/arith/blst/blst.h>
+#include <test/blsct/arith_backends.h>
 #include <blsct/building_block/pedersen_commitment.h>
 #include <blsct/range_proof/bulletproofs_plus/range_proof.h>
 #include <blsct/range_proof/bulletproofs_plus/range_proof_logic.h>
@@ -16,6 +17,7 @@
 #include <functional>
 #include <cstdio>
 #include <sstream>
+#include <streams.h>
 #include <test/util/setup_common.h>
 
 using Scalar = Blst::Scalar;
@@ -30,8 +32,10 @@ using Scalar = Arith::Scalar;
 using Points = Elements<Point>;
 using Prover = SetMemProofProver<Arith>;
 
-BOOST_AUTO_TEST_CASE(test_extend_ys)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_extend_ys, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     const auto& setup = SetMemProofSetup<Arith>::Get();
     {
         Points ys;
@@ -83,8 +87,10 @@ BOOST_AUTO_TEST_CASE(test_extend_ys)
     }
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_good_inputs_of_power_of_2)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_good_inputs_of_power_of_2, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y4 = Point::MapToPoint("y4", Endianness::Little);
@@ -115,8 +121,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_good_inputs_of_power_of_2)
     BOOST_CHECK_EQUAL(res, true);
 }
 
-BOOST_AUTO_TEST_CASE(test_verify_rejects_padded_ls_rs)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_verify_rejects_padded_ls_rs, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y4 = Point::MapToPoint("y4", Endianness::Little);
@@ -158,8 +166,10 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_padded_ls_rs)
     BOOST_CHECK(!Prover::Verify(setup, Ys, eta_fiat_shamir, eta_phi, truncated));
 }
 
-BOOST_AUTO_TEST_CASE(test_verify_rejects_fewer_than_two_commitments)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_verify_rejects_fewer_than_two_commitments, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
 
     const auto& setup = SetMemProofSetup<Arith>::Get();
@@ -210,8 +220,10 @@ BOOST_AUTO_TEST_CASE(test_verify_rejects_fewer_than_two_commitments)
     BOOST_CHECK_NO_THROW(BOOST_CHECK(!Prover::Verify(setup, none, eta_fiat_shamir, eta_phi, SetMemProof<Arith>())));
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_good_inputs_of_non_power_of_2)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_good_inputs_of_non_power_of_2, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
 
@@ -240,8 +252,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_good_inputs_of_non_power_of_2)
     BOOST_CHECK_EQUAL(res, true);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_not_included)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_sigma_not_included, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y4 = Point::MapToPoint("y4", Endianness::Little);
@@ -279,8 +293,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_not_included)
     BOOST_CHECK_EQUAL(res, false);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_generated_from_other_inputs)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_sigma_generated_from_other_inputs, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     const auto& setup = SetMemProofSetup<Arith>::Get();
     range_proof::Generators<Arith> gen =
         setup.Gf().GetInstance(TokenId());
@@ -324,8 +340,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_generated_from_other_inp
     BOOST_CHECK_EQUAL(res, false);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_in_different_pos)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_sigma_in_different_pos, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y3 = Point::MapToPoint("y4", Endianness::Little);
@@ -363,8 +381,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_sigma_in_different_pos)
     BOOST_CHECK_EQUAL(res, false);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_different_eta)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_different_eta, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y4 = Point::MapToPoint("y4", Endianness::Little);
@@ -397,8 +417,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_different_eta)
     BOOST_CHECK_EQUAL(res, false);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_same_sigma_different_ys)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_small_size_same_sigma_different_ys, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1_1 = Point::MapToPoint("y1_1", Endianness::Little);
     auto y2_1 = Point::MapToPoint("y2_1", Endianness::Little);
     auto y4_1 = Point::MapToPoint("y4_1", Endianness::Little);
@@ -441,8 +463,10 @@ BOOST_AUTO_TEST_CASE(test_prove_verify_small_size_same_sigma_different_ys)
 }
 
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_large_size_input)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_large_size_input, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     const auto& setup = SetMemProofSetup<Arith>::Get();
     range_proof::Generators<Arith> gen =
         setup.Gf().GetInstance(TokenId());
@@ -483,10 +507,12 @@ static MsgPair GenMsgPair(std::string s)
     return std::pair(s, message);
 }
 
+template <typename Arith>
 static bulletproofs_plus::RangeProof<Arith> CreateTokenIdRangeProof(
-    Point nonce,
-    Scalar value)
+    typename Arith::Point nonce,
+    typename Arith::Scalar value)
 {
+    BLSCT_ARITH_TYPES(Arith);
     auto msg = GenMsgPair("test");
 
     Scalars vs;
@@ -498,15 +524,17 @@ static bulletproofs_plus::RangeProof<Arith> CreateTokenIdRangeProof(
     return proof;
 }
 
-BOOST_AUTO_TEST_CASE(test_pos_scenario)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_pos_scenario, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     const auto& setup = SetMemProofSetup<Arith>::Get();
 
     auto value = Scalar(12345);
     auto nonce = Point::Rand();
     auto gamma = nonce.GetHashWithSalt(100);
 
-    auto range_proof = CreateTokenIdRangeProof(nonce, value);
+    auto range_proof = CreateTokenIdRangeProof<Arith>(nonce, value);
     auto stake_c = range_proof.Vs[0];
 
     std::vector<Point> staked_commitments {
@@ -563,8 +591,78 @@ BOOST_AUTO_TEST_CASE(test_pos_scenario)
     BOOST_CHECK_EQUAL(res, true);
 }
 
-BOOST_AUTO_TEST_CASE(test_prove_verify_transcript_v2_roundtrip)
+// The PoS proof (blsct::ProofOfStake, src/blsct/pos/proof.cpp) step for step,
+// on every backend: set-membership proof of sigma = G*m + H*f, a BP+ range
+// proof of m >= min_value with gamma f and the eta_phi seed, Vs stripped for
+// the wire (RangeProofWithoutVs), and the kernel check re-attaching phi as
+// the value commitment. ProofOfStake itself is pinned to Blst (it is
+// consensus); this keeps its construction covered on BLS24-509 too.
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_pos_proof_composition, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover = SetMemProofProver<Arith>;
+    using RangeProver = bulletproofs_plus::RangeProofLogic<Arith>;
+
+    const auto& setup = SetMemProofSetup<Arith>::Get();
+    range_proof::GeneratorsFactory<Arith> gf;
+    range_proof::Generators<Arith> gen = gf.GetInstance(TokenId());
+
+    const Scalar m(int64_t{1000000});
+    const Scalar f = Scalar::Rand();
+    const Point sigma = gen.G * m + gen.H * f;
+
+    Points staked;
+    for (const char* name : {"stake_a", "stake_b", "stake_c"}) {
+        staked.Add(Point::MapToPoint(name, Endianness::Little));
+    }
+    staked.Add(sigma);
+    staked.Add(Point::MapToPoint("stake_e", Endianness::Little));
+
+    const Scalar eta_fiat_shamir = Scalar::Rand();
+    const blsct::Message eta_phi{4, 5, 6};
+    const uint64_t min_value = 999999;
+
+    for (bool transcript_v2 : {false, true}) {
+        BOOST_TEST_CONTEXT("transcript_v2=" << transcript_v2)
+        {
+            auto set_proof = Prover::Prove(setup, staked, sigma, m, f, eta_fiat_shamir, eta_phi, transcript_v2);
+            range_proof::GammaSeed<Arith> gamma_seed(Scalars(std::vector<Scalar>{f}));
+            RangeProver rp;
+            auto range_proof = rp.Prove(Scalars(std::vector<Scalar>{m}), gamma_seed, {}, eta_phi, min_value, transcript_v2);
+            BOOST_CHECK(range_proof.Vs[0] == set_proof.phi);
+            range_proof.Vs.Clear();
+
+            // Wire round trip of both parts, as ProofOfStake serializes them.
+            DataStream ss;
+            ss << set_proof;
+            ss << Using<bulletproofs_plus::RangeProofWithoutVs<Arith>>(range_proof);
+            SetMemProof<Arith> set_proof2;
+            bulletproofs_plus::RangeProof<Arith> range_proof2;
+            ss >> set_proof2;
+            ss >> Using<bulletproofs_plus::RangeProofWithoutVs<Arith>>(range_proof2);
+            BOOST_CHECK(ss.empty());
+
+            BOOST_CHECK(Prover::Verify(setup, staked, eta_fiat_shamir, eta_phi, set_proof2, transcript_v2));
+
+            auto kernel_check = [&](uint64_t mv) {
+                auto with_phi = range_proof2;
+                with_phi.Vs.Clear();
+                with_phi.Vs.Add(set_proof2.phi);
+                bulletproofs_plus::RangeProofWithSeed<Arith> k{with_phi, eta_phi, Scalar(static_cast<int64_t>(mv))};
+                k.transcript_v2 = transcript_v2;
+                return rp.Verify(std::vector<bulletproofs_plus::RangeProofWithSeed<Arith>>{k});
+            };
+            BOOST_CHECK(kernel_check(min_value));
+            BOOST_CHECK(!kernel_check(min_value + 1));
+            BOOST_CHECK(!Prover::Verify(setup, staked, eta_fiat_shamir, eta_phi, set_proof2, !transcript_v2));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_prove_verify_transcript_v2_roundtrip, Arith, ArithBackends)
+{
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     auto y1 = Point::MapToPoint("y1", Endianness::Little);
     auto y2 = Point::MapToPoint("y2", Endianness::Little);
     auto y4 = Point::MapToPoint("y4", Endianness::Little);
@@ -619,8 +717,10 @@ BOOST_AUTO_TEST_CASE(test_extend_ys_canonical_vectors)
 }
 
 
-BOOST_AUTO_TEST_CASE(test_verify_rejects_identity_commitments)
+BOOST_AUTO_TEST_CASE_TEMPLATE(test_verify_rejects_identity_commitments, Arith, ArithBackends)
 {
+    BLSCT_ARITH_TYPES(Arith);
+    using Prover [[maybe_unused]] = SetMemProofProver<Arith>;
     // Every prover commitment (phi, A1, A2, S1, S2, S3, T1, T2) carries a
     // fresh random term, so none of them is ever the identity in an honest
     // proof, and the verifier rejects an encoding that puts the identity in
