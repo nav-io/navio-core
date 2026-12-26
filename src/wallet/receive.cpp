@@ -448,20 +448,19 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
         CTxDestination address;
 
         if (txout.HasBLSCTRangeProof()) {
+            if (!(fIsMine & filter)) continue;
             auto blsct_km = wallet.GetBLSCTKeyMan();
             if (!blsct_km) {
                 address = CNoDestination();
             } else {
-                address = blsct_km->GetDestination(txout);
+                address = (filter & ISMINE_WATCH_ONLY) ? blsct_km->GetOwnOrWatchedDestination(txout)
+                                                       : blsct_km->GetDestination(txout);
             }
 
             auto recoveryData = wtx.GetBLSCTRecoveryData(i);
 
             COutputEntry output = {address, recoveryData.amount, (int)i, recoveryData.message};
-
-            // If we are receiving the output, add it as a "received" entry
-            if (fIsMine & filter)
-                listReceived.push_back(output);
+            listReceived.push_back(output);
         } else {
             if (!ExtractDestination(txout.scriptPubKey, address) && !txout.scriptPubKey.IsUnspendable()) {
                 wallet.WalletLogPrintf("CWalletTx::GetAmounts: Unknown transaction type found, txid %s\n",
