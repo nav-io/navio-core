@@ -16,8 +16,8 @@ concurrency:
   # `closed` enters the same PR concurrency group so merging or closing a PR
   # cancels any in-progress run for it.
   group:
-    ${{ github.event_name != 'pull_request' && github.run_id || format('pr-{0}',
-    github.event.pull_request.number) }}
+    ${{ github.event_name != 'pull_request' && github.run_id ||
+    format('{0}-pr-{1}', github.workflow, github.event.pull_request.number) }}
   cancel-in-progress: true
 
 env:
@@ -1000,7 +1000,7 @@ jobs:
             echo "No CPU implementer/part lines in /proc/cpuinfo"
           fi
           echo "can_exec=false" >> "$GITHUB_OUTPUT"
-          echo "::notice::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
+          echo "::warning::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
 
       - name: Set Ccache directory
         run: echo "CCACHE_DIR=${RUNNER_TEMP}/ccache_dir" >> "$GITHUB_ENV"

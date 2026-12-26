@@ -4,11 +4,12 @@
 
 #include <blsct/wallet/address.h>
 
+#include <blsct/arith/hash_to_scalar.h>
+
 #include <array>
 #include <span>
 
 #ifdef LIBBLSCT
-#include <blsct/arith/hash_to_scalar.h>
 #include <blsct/chain.h>
 #include <blsct/key_io.h>
 #endif
