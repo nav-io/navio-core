@@ -193,6 +193,35 @@ bool OutputIsChange(const CWallet& wallet, const CTxOut& txout, const TokenId& t
     return ScriptIsChange(wallet, txout.scriptPubKey);
 }
 
+std::set<uint256> OutputSpentByTxids(const CWallet& wallet)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    std::set<uint256> txids;
+    for (const auto& [outpoint, wout] : wallet.mapOutputs) {
+        // A spend one of our CWalletTxs explains was made by us, and its
+        // change is covered by that CWalletTx. m_spent_by may still name the
+        // block tx it was merged into, which can also pay us from others.
+        if (wout.IsSpent() && !wout.m_spent_by.IsNull() && !wallet.IsSpendExplainedByWalletTx(outpoint, wout.m_spent_by)) {
+            txids.insert(wout.m_spent_by);
+        }
+    }
+    return txids;
+}
+
+bool StoredOutputIsChange(const CWallet& wallet, const CWalletOutput& wout, const std::set<uint256>& spent_by_txids)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    if (!wout.out) return false;
+    const CTxOut& txout = *wout.out;
+    if (!txout.tokenId.IsNull()) return false;
+    if (txout.HasBLSCTKeys()) {
+        if (wout.m_txid.IsNull() || !spent_by_txids.contains(wout.m_txid)) return false;
+        const auto* blsct_km = wallet.GetBLSCTKeyMan();
+        return blsct_km != nullptr && blsct_km->OutputIsChange(txout);
+    }
+    return ScriptIsChange(wallet, txout.scriptPubKey);
+}
+
 CAmount OutputGetChange(const CWallet& wallet, const CTxOut& txout, const TokenId& token_id)
 {
     AssertLockHeld(wallet.cs_wallet);

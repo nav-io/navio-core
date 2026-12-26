@@ -621,6 +621,10 @@ public:
     }
 
     bool IsSpent(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Whether a CWalletTx of ours accounts for the spend of the output that
+    //! mapOutputs records as made by `spent_by`: one that spends it and is
+    //! confirmed, in the mempool, or `spent_by` itself.
+    bool IsSpendExplainedByWalletTx(const COutPoint& outpoint, const uint256& spent_by) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     // Whether this or any known scriptPubKey with the same single key has been spent.
     bool IsSpentKey(const CScript& scriptPubKey) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
