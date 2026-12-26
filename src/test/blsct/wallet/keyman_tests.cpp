@@ -73,8 +73,7 @@ std::string DrawDestination(blsct::KeyMan* km, const int64_t account)
 // destinations. Those accounts are pinned to sub-address index 0, which is pure
 // view-key derivation and needs no spending key -- but before the pool draw was
 // removed for them, a locked wallet with an emptied pool hit "Keypool ran out"
-// instead, which is what the unchecked GetNewDestination(CHANGE_ACCOUNT).value()
-// calls in txfactory and the RPCs would have thrown on.
+// instead, and value() on that error result asserts.
 BOOST_FIXTURE_TEST_CASE(negative_accounts_are_available_while_locked, TestingSetup)
 {
     auto wallet = MakeBLSCTWallet(m_node.chain.get());

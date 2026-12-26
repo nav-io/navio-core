@@ -702,6 +702,8 @@ static RPCHelpMan aggregatesend()
             if (!pool) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
             blsct::EnsureBlsctWallet(*pwallet);
             EnsureSpendKeyAvailable(*pwallet);
+            // Lock first, so that a relock cannot follow the check.
+            LOCK(pwallet->cs_wallet);
             EnsureWalletIsUnlocked(*pwallet);
 
             CTxDestination dest = DecodeDestination(request.params[0].get_str());
@@ -1247,7 +1249,9 @@ static RPCHelpMan replyquote()
         "requested buy token, receiving `sell_cost` of the sell token — wraps it in a\n"
         "quote bound to the request uuid, and sends it encrypted to the requester's\n"
         "reply key over the p2pmsg bus. The half over-funds the fee so the taker can\n"
-        "accept with a fee-free half.\n" +
+        "accept with a fee-free half.\n"
+        "A reply that fails leaves the request pending, to retry until it expires or,\n"
+        "when the list is full, a newer request takes its place.\n" +
             wallet::HELP_REQUIRING_PASSPHRASE,
         {
             {"uuid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The pending request uuid to answer"},
@@ -1262,14 +1266,17 @@ static RPCHelpMan replyquote()
             if (!matcher || !transport) throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg disabled");
             EnsureSpendKeyAvailable(*pwallet);
 
-            // Taking the pending request consumes it, so check the lock first,
-            // holding cs_wallet so that a relock cannot follow the check.
+            // Lock first, so that a relock cannot follow the check.
             LOCK(pwallet->cs_wallet);
             EnsureWalletIsUnlocked(*pwallet);
 
             const uint256 uuid(ParseHashV(request.params[0], "uuid"));
-            auto pm = matcher->TakePendingMatch(uuid);
-            if (!pm) throw JSONRPCError(RPC_INVALID_PARAMETER, "no pending request with that uuid");
+            // Claim the request so that no other reply answers it, and hand it
+            // back if this one fails.
+            auto claimed = matcher->ClaimPendingMatch(uuid);
+            if (!claimed) throw JSONRPCError(RPC_INVALID_PARAMETER, "no pending request with that uuid");
+            rfq::ClaimGuard claim{*matcher, uuid, claimed->token};
+            const rfq::MatcherRegistry::PendingMatch* pm = &claimed->match;
 
             // We deliver the taker's buy token (pm->fill) and receive their sell
             // token (pm->sell_cost). buy/sell are from the taker's perspective.
@@ -1367,6 +1374,7 @@ static RPCHelpMan replyquote()
                                  std::move(body), /*stem=*/false)) {
                 throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg send failed (invalid reply key, or shutting down)");
             }
+            claim.Finish(); // answered: one quote per request
 
             return q.quote_id.GetHex();
         },

@@ -93,6 +93,10 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     //! Make the request claimable again, if `token` still holds its claim.
+    //! `token` names an accept's claim or a reply's (see ClaimPendingMatch);
+    //! tokens are never reused between them. Releasing a reply's claim also
+    //! marks its match, which a newer request may then replace (see
+    //! AddPendingMatch).
     void ReleaseClaim(const uint256& uuid, uint64_t token) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     //! Drop the request, if `token` still holds its claim.
@@ -126,13 +130,31 @@ public:
         CAmount sell_cost{0}; //!< sell-token amount we should charge
     };
 
-    //! Record a matched inbound request to answer later. Deduped by uuid.
+    //! Record a matched inbound request to answer later. Deduped by uuid. A
+    //! request with an invalid reply key is ignored. When the list is full, a
+    //! new request replaces the unclaimed match with a failed reply that
+    //! expires first; with none, it is ignored.
     void AddPendingMatch(const RfqRequest& req, CAmount fill, CAmount sell_cost)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    //! Snapshot of pending matches awaiting a wallet reply.
+    //! Snapshot of pending matches awaiting a wallet reply: those neither
+    //! claimed nor expired.
     std::vector<PendingMatch> ListPendingMatches() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    //! Fetch + remove a pending match by uuid (one-shot reply).
+    //! Fetch + remove a pending match by uuid, claimed or not: for a quote
+    //! built elsewhere (sendquote).
     std::optional<PendingMatch> TakePendingMatch(const uint256& uuid)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    //! A claimed pending match and the token identifying this claim.
+    struct PendingClaim {
+        PendingMatch match;
+        uint64_t token{0};
+    };
+
+    //! ClaimQuote's counterpart for a maker's reply: nullopt if the match is
+    //! unknown, expired or already claimed, so only one reply answers it. The
+    //! claimant drops it with FinishClaim() once the quote is sent, or hands
+    //! it back with ReleaseClaim() if the reply fails.
+    std::optional<PendingClaim> ClaimPendingMatch(const uint256& uuid)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
 private:
@@ -141,15 +163,20 @@ private:
         std::map<uint256, RfqQuote> quotes; // quote_id -> quote
         uint64_t claim{0};                  // token of the in-flight accept; 0 = none
     };
+    struct Pending {
+        PendingMatch match;
+        uint64_t claim{0}; // token of the in-flight reply; 0 = none
+        bool failed{false}; // a reply's claim was released
+    };
     mutable Mutex m_mutex;
     uint64_t m_last_claim GUARDED_BY(m_mutex){0};
     std::map<uint256, Active> m_active GUARDED_BY(m_mutex);
-    std::map<uint256, PendingMatch> m_pending GUARDED_BY(m_mutex);
+    std::map<uint256, Pending> m_pending GUARDED_BY(m_mutex);
 };
 
-//! Holds a claim for the scope of one accept: releases it on destruction
-//! unless Finish() ran, so every failure path (including a throw) hands the
-//! request back for a retry.
+//! Holds a claim for the scope of one accept or reply: releases it on
+//! destruction unless Finish() ran, so every failure path (including a throw)
+//! hands the request back for a retry.
 class ClaimGuard
 {
 public:
@@ -162,7 +189,7 @@ public:
         if (!m_finished) m_reg.ReleaseClaim(m_uuid, m_token);
     }
 
-    //! The accept succeeded: drop the request instead of releasing it.
+    //! The claimant succeeded: drop the request instead of releasing it.
     void Finish()
     {
         m_finished = true;

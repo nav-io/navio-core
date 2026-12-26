@@ -95,8 +95,8 @@ TxFactory::BuildCandidate()
 {
     // Guard the destination derivation: BuildCandidate runs on the background
     // candidate-serving thread, where a raw .value() on a keypool-exhaustion
-    // error would throw bad_optional_access past TraceThread and abort the
-    // node. Return nullopt so the serve tick fails the one candidate instead.
+    // error would assert and abort the node. Return nullopt so the serve tick
+    // fails the one candidate instead.
     auto dest = km->GetNewDestination(-1);
     if (!dest) return std::nullopt;
     return LogPastSearchBound(TxFactoryBase::BuildTx(
