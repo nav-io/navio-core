@@ -103,9 +103,11 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
     }
 
     // Destinations imported with importblsctdestination are not in the address
-    // book; they are listed by the label they were imported with.
+    // book; they are listed by the label they were imported with. Always load
+    // them so a watched destination that also has an address-book label (e.g.
+    // via setlabel) does not leak as an empty row when include_watchonly=false.
     std::map<CTxDestination, std::string> watched;
-    if (blsct_km && (filter & ISMINE_WATCH_ONLY)) watched = blsct_km->GetWatchedDestinationLabels();
+    if (blsct_km) watched = blsct_km->GetWatchedDestinationLabels();
     const auto blsct_destination = [&](const CTxOut& txout) {
         return filter & ISMINE_WATCH_ONLY ? blsct_km->GetOwnOrWatchedDestination(txout) : blsct_km->GetDestination(txout);
     };
@@ -264,9 +266,15 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
         }
     };
 
+    const auto include_watched = [&](const CTxDestination& address) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet) {
+        return (filter & ISMINE_WATCH_ONLY) || (wallet.IsMine(address) & filter);
+    };
+
     if (filtered_address) {
         if (const auto it = watched.find(*filtered_address); it != watched.end()) {
-            func(it->first, it->second, /*is_change=*/false, std::nullopt);
+            if (include_watched(it->first)) {
+                func(it->first, it->second, /*is_change=*/false, std::nullopt);
+            }
         } else if (const auto& entry = wallet.FindAddressBookEntry(*filtered_address, /*allow_change=*/false)) {
             func(*filtered_address, entry->GetLabel(), entry->IsChange(), entry->purpose);
         }
@@ -276,7 +284,9 @@ static UniValue ListReceived(const CWallet& wallet, const UniValue& params, cons
             if (!watched.contains(address)) func(address, label, is_change, purpose);
         });
         for (const auto& [address, label] : watched) {
-            func(address, label, /*is_change=*/false, std::nullopt);
+            if (include_watched(address)) {
+                func(address, label, /*is_change=*/false, std::nullopt);
+            }
         }
     }
 
@@ -411,6 +421,26 @@ static void MaybePushAddress(UniValue & entry, const CTxDestination &dest)
     }
 }
 
+//! The label of `dest`: a watched destination's import label stands, as in
+//! listreceivedby* and listunspent, even if the address is also in the address
+//! book (e.g. via setlabel or because it is the wallet's own address).
+static std::optional<std::string> ResolveDestinationLabel(const CWallet& wallet, const CTxDestination& dest)
+    EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
+{
+    if (!IsValidDestination(dest)) return std::nullopt;
+    if (const auto* blsct_dest = std::get_if<blsct::DoublePublicKey>(&dest)) {
+        if (const auto* km = wallet.GetBLSCTKeyMan()) {
+            if (auto watched_label = km->GetWatchedDestinationLabel(*blsct_dest)) {
+                return watched_label;
+            }
+        }
+    }
+    if (const auto* address_book_entry = wallet.FindAddressBookEntry(dest)) {
+        return address_book_entry->GetLabel();
+    }
+    return std::nullopt;
+}
+
 /**
  * List transactions based on the given criteria.
  *
@@ -473,23 +503,20 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
     if (listReceived.size() > 0 && wallet.GetTxDepthInMainChain(wtx) >= nMinDepth) {
         for (const COutputEntry& r : listReceived)
         {
-            std::string label;
-            const auto* address_book_entry = wallet.FindAddressBookEntry(r.destination);
-            if (address_book_entry) {
-                label = address_book_entry->GetLabel();
-            }
+            const std::optional<std::string> resolved_label = ResolveDestinationLabel(wallet, r.destination);
+            const std::string label = resolved_label.value_or("");
             if (label == "Staking" && !include_staking)
                 continue;
             if (filter_label.has_value() && label != filter_label.value()) {
                 continue;
             }
+            const CTxOut& rcv_out = wtx.tx->vout.at(r.vout);
             UniValue entry(UniValue::VOBJ);
-            if (involvesWatchonly || (wallet.IsMine(r.destination) & ISMINE_WATCH_ONLY)) {
+            if (involvesWatchonly || (wallet.IsMine(rcv_out) & ISMINE_WATCH_ONLY)) {
                 entry.pushKV("involvesWatchonly", true);
             }
             MaybePushAddress(entry, r.destination);
-            PushParentDescriptors(wallet, wtx.tx->vout.at(r.vout).scriptPubKey, entry);
-            const CTxOut& rcv_out = wtx.tx->vout.at(r.vout);
+            PushParentDescriptors(wallet, rcv_out.scriptPubKey, entry);
             if (wtx.IsCoinBase())
             {
                 if (wallet.GetTxDepthInMainChain(wtx) < 1)
@@ -512,8 +539,8 @@ static void ListTransactions(const CWallet& wallet, const CWalletTx& wtx, int nM
                 entry.pushKV("category", "receive");
             }
             entry.pushKV("amount", ValueFromAmount(r.amount));
-            if (address_book_entry) {
-                entry.pushKV("label", label);
+            if (resolved_label) {
+                entry.pushKV("label", *resolved_label);
             }
             if (!r.memo.empty()) {
                 entry.pushKV("memo", r.memo);
@@ -567,14 +594,15 @@ static void WalletOutputToJSON(const CWallet& wallet, const COutPoint& outpoint,
 
 //! Resolve the on-chain destination of a CWalletOutput. BLSCT outputs use the
 //! KeyMan subaddress derivation (recovers the user-facing address even after
-//! the range proof has been stripped); non-BLSCT outputs fall back to the
+//! the range proof has been stripped), falling back to watched destinations
+//! when `include_watchonly` is set; non-BLSCT outputs fall back to the
 //! standard scriptPubKey extraction.
-static CTxDestination ResolveOutputDestination(const CWallet& wallet, const CWalletOutput& wout)
+static CTxDestination ResolveOutputDestination(const CWallet& wallet, const CWalletOutput& wout, bool include_watchonly)
     EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet)
 {
     if (wout.fBLSCTOutput) {
         if (auto* km = wallet.GetBLSCTKeyMan()) {
-            return km->GetDestination(*wout.out);
+            return include_watchonly ? km->GetOwnOrWatchedDestination(*wout.out) : km->GetDestination(*wout.out);
         }
         return CNoDestination();
     }
@@ -636,13 +664,10 @@ static void ListOutputTransaction(const CWallet& wallet,
     const CAmount amount = OutputGetCredit(wallet, wout, filter_ismine, TokenId(), /*fIgnoreImmature=*/false);
     if (amount == 0) return;
 
-    const CTxDestination dest = ResolveOutputDestination(wallet, wout);
+    const CTxDestination dest = ResolveOutputDestination(wallet, wout, (filter_ismine & ISMINE_WATCH_ONLY) != 0);
 
-    std::string label;
-    const auto* address_book_entry = IsValidDestination(dest) ? wallet.FindAddressBookEntry(dest) : nullptr;
-    if (address_book_entry) {
-        label = address_book_entry->GetLabel();
-    }
+    const std::optional<std::string> resolved_label = ResolveDestinationLabel(wallet, dest);
+    const std::string label = resolved_label.value_or("");
     if (label == "Staking" && !include_staking) return;
     if (filter_label.has_value() && label != filter_label.value()) return;
 
@@ -668,8 +693,8 @@ static void ListOutputTransaction(const CWallet& wallet,
         entry.pushKV("category", "receive");
     }
     entry.pushKV("amount", ValueFromAmount(amount));
-    if (address_book_entry) {
-        entry.pushKV("label", label);
+    if (resolved_label) {
+        entry.pushKV("label", *resolved_label);
     }
     if (!wout.blsctRecoveryData.message.empty()) {
         entry.pushKV("memo", wout.blsctRecoveryData.message);
@@ -799,7 +824,7 @@ RPCHelpMan listtransactions()
                                                                           "with the specified label, or \"*\" to disable filtering and return all transactions."},
             {"count", RPCArg::Type::NUM, RPCArg::Default{10}, "The number of transactions to return"},
             {"skip", RPCArg::Type::NUM, RPCArg::Default{0}, "The number of transactions to skip"},
-            {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress')"},
+            {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress' and 'importblsctdestination')"},
         },
         RPCResult{
             RPCResult::Type::ARR, "", "", {
@@ -940,7 +965,7 @@ RPCHelpMan listpendingtransactions()
                                                                           "with the specified label, or \"*\" to disable filtering and return all transactions."},
             {"count", RPCArg::Type::NUM, RPCArg::Default{10}, "The number of transactions to return"},
             {"skip", RPCArg::Type::NUM, RPCArg::Default{0}, "The number of transactions to skip"},
-            {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress')"},
+            {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress' and 'importblsctdestination')"},
         },
         RPCResult{
             RPCResult::Type::ARR, "", "", {
@@ -1044,7 +1069,7 @@ RPCHelpMan listsinceblock()
                 {
                     {"blockhash", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "If set, the block hash to list transactions since, otherwise list all transactions."},
                     {"target_confirmations", RPCArg::Type::NUM, RPCArg::Default{1}, "Return the nth block hash from the main chain. e.g. 1 would mean the best block hash. Note: this is not used as a filter, but only affects [lastblock] in the return value"},
-                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress')"},
+                    {"include_watchonly", RPCArg::Type::BOOL, RPCArg::DefaultHint{"true for watch-only wallets, otherwise false"}, "Include transactions to watch-only addresses (see 'importaddress' and 'importblsctdestination')"},
                     {"include_removed", RPCArg::Type::BOOL, RPCArg::Default{true}, "Show transactions that were removed due to a reorg in the \"removed\" array\n"
                                                                        "(not guaranteed to work on pruned nodes)"},
                     {"include_change", RPCArg::Type::BOOL, RPCArg::Default{false}, "Also add entries for change outputs.\n"},
