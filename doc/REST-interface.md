@@ -113,30 +113,9 @@ the mempool is also taken into account. See
 [BIP64](https://github.com/bitcoin/bips/blob/master/bip-0064.mediawiki) for
 input and output serialization (relevant for `bin` and `hex` output formats).
 
-Example, on blsctregtest, for the BLSCT coinbase output of block 1. A BLSCT
-output's amount is blinded, so `value` reads 0, and its `scriptPubKey` is
-`OP_TRUE`:
-
-```
-$ curl localhost:48484/rest/getutxos/checkmempool/c3f5ed6c44fa01048a82be1c4fbb411a1703cc98a43b1c4e218b82e7564aa76a.json 2>/dev/null | python3 -m json.tool
-{
-    "chainHeight": 1,
-    "chaintipHash": "0e5c740534beaa15efbe0d99725f37c2f682ec969bc4034af3dc3e80f5d3fb86",
-    "bitmap": "1",
-    "utxos": [
-        {
-            "height": 1,
-            "value": 0.0,
-            "scriptPubKey": {
-                "asm": "1",
-                "desc": "raw(51)#8lvh9jxk",
-                "hex": "51",
-                "type": "nonstandard"
-            }
-        }
-    ]
-}
-```
+Note: `/rest/getutxos` is not supported on BLSCT chains (mainnet, testnet, and
+`blsctregtest`) because output amounts are blinded; requests return HTTP 400. It
+is only available on transparent chains such as `regtest`.
 
 #### Memory pool
 

@@ -403,6 +403,7 @@ BASE_SCRIPTS = [
     'blsct_token_replay.py',
     'blsct_block_rpc.py',
     'blsct_txoutset_amounts.py',
+    'blsct_rest_getutxos.py',
     'blsct_coinstatsindex_consistency.py',
     'blsct_rawtransaction.py',
     'blsct_cold_signing.py',
