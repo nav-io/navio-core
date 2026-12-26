@@ -919,7 +919,7 @@ bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const CKeyID& hashId, bl
 bool KeyMan::GetSpendingKeyForOutput(const CTxOut& out, const SubAddressIdentifier& id, blsct::PrivateKey& key) const
 {
     if (!HaveViewKey())
-        throw std::runtime_error(strprintf("%s: the wallet has no view key available", __func__));
+        return false;
 
     // A locked encrypted wallet cannot decrypt the spend key; report the key
     // as unavailable instead of letting GetSpendingKey() throw. Callers treat

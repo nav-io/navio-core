@@ -21,8 +21,9 @@ struct PosSpacing {
     int gaps;       //!< number of gaps between proof-of-stake blocks averaged
 };
 // Average time between the most recent proof-of-stake blocks up to tip, over
-// at most window gaps. Proof-of-work blocks are skipped. Empty when there are
-// fewer than two proof-of-stake blocks.
+// at most window gaps and at most window * 10 scanned blocks. Proof-of-work
+// blocks are skipped. Empty when fewer than two proof-of-stake blocks are
+// found within that scan bound.
 std::optional<PosSpacing> GetAveragePosSpacing(const CBlockIndex* tip, int window);
 unsigned int GetNextTargetRequired(const CBlockIndex* pindexLast, const CBlockHeader* pblock, const Consensus::Params& params);
 unsigned int CalculateNextTargetRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params& params);

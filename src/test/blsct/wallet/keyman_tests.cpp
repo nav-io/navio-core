@@ -389,6 +389,7 @@ BOOST_FIXTURE_TEST_CASE(keyless_wallet_owns_no_subaddress, TestingSetup)
     BOOST_CHECK(std::holds_alternative<CNoDestination>(km_keyless->GetDestination(out)));
     blsct::PrivateKey key;
     BOOST_CHECK(!km_keyless->GetSpendingKeyForOutput(out, key));
+    BOOST_CHECK(!km_keyless->GetSpendingKeyForOutput(out, blsct::SubAddressIdentifier{0, 0}, key));
     // Exporting the key itself still fails loudly.
     BOOST_CHECK_THROW(km_keyless->GetPrivateViewKey(), std::runtime_error);
 }
