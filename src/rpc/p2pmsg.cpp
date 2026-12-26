@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 static RPCHelpMan getp2pmsginfo()
 {
@@ -1254,9 +1255,10 @@ static RPCHelpMan sendquote()
         "this node wraps them in a quote, authenticates it under its session\n"
         "identity, encrypts it to the requester's reply key and broadcasts it.\n"
         "If the uuid matches a pending matched request on this node (see\n"
-        "listpendingquoterequests) the pending entry is consumed.\n"
-        "It is consumed even while a replyquote for it is in progress, so two\n"
-        "quotes can go out for one request.\n"
+        "listpendingquoterequests) the pending entry is claimed while sending and\n"
+        "consumed on success. If another replyquote or sendquote is already\n"
+        "answering that pending request, the call is refused. If sending fails,\n"
+        "the pending request is kept for a retry.\n"
         "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
         "the whole swap: blsct_default_fee for each byte of its own size plus\n"
         "candidate_weight bytes for the taker half (see getaggregationhint).\n",
@@ -1301,9 +1303,19 @@ static RPCHelpMan sendquote()
             // Fresh single-use signing key: unlinkable from our other quotes.
             std::tie(q.session_eph, q.maker_sig) = transport->SignEphemeral(q.SigningHash());
 
-            // One-shot: if this node queued the request as a pending local match,
-            // consume it so a maker driving this RPC does not answer twice.
-            if (node.rfq_matcher) node.rfq_matcher->TakePendingMatch(uuid);
+            // If this node queued the request as a pending local match, claim
+            // it while sending so concurrent replyquote/sendquote calls cannot
+            // double-answer it, and hand it back if Send fails.
+            std::optional<rfq::ClaimGuard> claim;
+            if (node.rfq_matcher) {
+                const auto outcome = node.rfq_matcher->ClaimPendingIfPresent(uuid);
+                if (outcome.status == rfq::MatcherRegistry::PendingClaimStatus::AlreadyClaimed) {
+                    throw JSONRPCError(RPC_MISC_ERROR, "pending request is already being answered");
+                }
+                if (outcome.status == rfq::MatcherRegistry::PendingClaimStatus::Claimed) {
+                    claim.emplace(*node.rfq_matcher, uuid, outcome.token);
+                }
+            }
 
             DataStream ss;
             ParamsStream ps{TX_WITH_WITNESS, ss};
@@ -1312,6 +1324,11 @@ static RPCHelpMan sendquote()
             std::vector<uint8_t> body(bytes.begin(), bytes.end());
             if (!transport->Send(reply_key, p2pmsg::PayloadKind::RFQ_QUOTE, std::move(body), /*stem=*/false)) {
                 throw JSONRPCError(RPC_MISC_ERROR, "p2pmsg send failed (invalid reply_key, or shutting down)");
+            }
+            if (claim) {
+                claim->Finish();
+            } else if (node.rfq_matcher) {
+                node.rfq_matcher->MarkPendingAnswered(uuid);
             }
 
             return q.quote_id.GetHex();

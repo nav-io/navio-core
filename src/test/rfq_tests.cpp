@@ -572,18 +572,120 @@ BOOST_AUTO_TEST_CASE(matcher_registry_claim_pending_match)
     reg.ReleaseClaim(r.uuid, second->token);
     BOOST_CHECK_EQUAL(reg.ListPendingMatches().size(), 1u);
 
-    // A sent reply drops it.
+    // A sent reply drops it and remembers its uuid as answered.
     const auto third = reg.ClaimPendingMatch(r.uuid);
     BOOST_REQUIRE(third.has_value());
     ClaimGuard sent{reg, r.uuid, third->token};
     sent.Finish();
-    BOOST_CHECK(!reg.TakePendingMatch(r.uuid).has_value());
+    BOOST_CHECK(!reg.ClaimPendingMatch(r.uuid).has_value());
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+
+    // A re-broadcast of the answered uuid is ignored.
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
 
     // An expired match is neither listed nor claimed.
-    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    RfqRequest exp = r;
+    exp.uuid = uint256(uint64_t{2});
+    reg.AddPendingMatch(exp, /*fill=*/1000, /*sell_cost=*/95);
     SetMockTime(2000);
     BOOST_CHECK(reg.ListPendingMatches().empty());
+    BOOST_CHECK(!reg.ClaimPendingMatch(exp.uuid).has_value());
+    SetMockTime(0);
+}
+
+BOOST_AUTO_TEST_CASE(matcher_registry_claim_pending_if_present)
+{
+    using Status = MatcherRegistry::PendingClaimStatus;
+    SetMockTime(1000);
+    MatcherRegistry reg;
+    RfqRequest r = MakeReq(TokA(), TokB(), 1000, 2000);
+    r.reply_key = blsct::PrivateKey(BlstScalar::Rand(true)).GetPublicKey();
+
+    // Unknown uuid: NotFound (sendquote may still relay an external quote).
+    const auto missing = reg.ClaimPendingIfPresent(r.uuid);
+    BOOST_CHECK(missing.status == Status::NotFound);
+    BOOST_CHECK_EQUAL(missing.token, 0u);
+
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+
+    // sendquote claims the pending match; concurrent replyquote and sendquote
+    // are both refused while the claim is held.
+    const auto first = reg.ClaimPendingIfPresent(r.uuid);
+    BOOST_REQUIRE(first.status == Status::Claimed);
+    BOOST_REQUIRE(first.token != 0);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
     BOOST_CHECK(!reg.ClaimPendingMatch(r.uuid).has_value());
+    const auto dup = reg.ClaimPendingIfPresent(r.uuid);
+    BOOST_CHECK(dup.status == Status::AlreadyClaimed);
+    BOOST_CHECK_EQUAL(dup.token, 0u);
+
+    // A failed send releases the claim via ClaimGuard and keeps the request.
+    {
+        ClaimGuard failed{reg, r.uuid, first.token};
+    }
+    BOOST_CHECK_EQUAL(reg.ListPendingMatches().size(), 1u);
+
+    // While replyquote holds the claim, sendquote is refused — even if time
+    // passes expiry before replyquote finishes.
+    const auto reply = reg.ClaimPendingMatch(r.uuid);
+    BOOST_REQUIRE(reply.has_value());
+    BOOST_CHECK(reg.ClaimPendingIfPresent(r.uuid).status == Status::AlreadyClaimed);
+    SetMockTime(2000);
+    BOOST_CHECK(reg.ClaimPendingIfPresent(r.uuid).status == Status::AlreadyClaimed);
+    reg.ReleaseClaim(r.uuid, reply->token);
+
+    // Once released and expired, ClaimPendingIfPresent reports NotFound.
+    BOOST_CHECK(reg.ClaimPendingIfPresent(r.uuid).status == Status::NotFound);
+
+    // A successful sendquote Finish() consumes the request and blocks
+    // re-broadcasts of the same uuid.
+    SetMockTime(1000);
+    const auto second = reg.ClaimPendingIfPresent(r.uuid);
+    BOOST_REQUIRE(second.status == Status::Claimed);
+    {
+        ClaimGuard sent{reg, r.uuid, second.token};
+        sent.Finish();
+    }
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+    SetMockTime(0);
+}
+
+BOOST_AUTO_TEST_CASE(matcher_registry_answered_bounded)
+{
+    SetMockTime(1000);
+    MatcherRegistry reg;
+    RfqRequest r = MakeReq(TokA(), TokB(), 1000, 3000);
+    r.reply_key = blsct::PrivateKey(BlstScalar::Rand(true)).GetPublicKey();
+
+    // MarkPendingAnswered suppresses a later AddPendingMatch and is idempotent.
+    const uint256 first_uuid(uint64_t{1});
+    reg.MarkPendingAnswered(first_uuid);
+    reg.MarkPendingAnswered(first_uuid);
+    r.uuid = first_uuid;
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+
+    // Fill the answered ring to capacity: first_uuid is still remembered.
+    for (uint64_t i = 2; i <= MAX_ANSWERED_PENDING; ++i) {
+        reg.MarkPendingAnswered(uint256(i));
+    }
+    r.uuid = first_uuid;
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+
+    // One more answered uuid evicts the oldest (first_uuid) while keeping the
+    // second oldest.
+    reg.MarkPendingAnswered(uint256(uint64_t{MAX_ANSWERED_PENDING + 1}));
+    r.uuid = uint256(uint64_t{2});
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK(reg.ListPendingMatches().empty());
+
+    r.uuid = first_uuid;
+    reg.AddPendingMatch(r, /*fill=*/1000, /*sell_cost=*/95);
+    BOOST_CHECK_EQUAL(reg.ListPendingMatches().size(), 1u);
     SetMockTime(0);
 }
 

@@ -12,8 +12,10 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace rfq {
@@ -23,6 +25,9 @@ namespace rfq {
 //! quotes both arrive from decrypted inbound messages.
 static constexpr size_t MAX_PENDING_MATCHES = 4096;
 static constexpr size_t MAX_QUOTES_PER_REQUEST = 256;
+//! Bound on the FIFO set of recently answered pending-request uuids, so a
+//! re-broadcast of an answered request is ignored without unbounded memory.
+static constexpr size_t MAX_ANSWERED_PENDING = 4096;
 
 //! Upper bound on how far in the future a request's collection deadline may sit,
 //! enforced at ingress. The pending-match map self-trims entries whose
@@ -99,7 +104,9 @@ public:
     //! AddPendingMatch).
     void ReleaseClaim(const uint256& uuid, uint64_t token) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
-    //! Drop the request, if `token` still holds its claim.
+    //! Drop the request, if `token` still holds its claim. Finishing a pending
+    //! match's claim also records its uuid as answered so re-broadcasts are
+    //! ignored.
     void FinishClaim(const uint256& uuid, uint64_t token) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     //! Outcome of Cancel().
@@ -130,19 +137,40 @@ public:
         CAmount sell_cost{0}; //!< sell-token amount we should charge
     };
 
-    //! Record a matched inbound request to answer later. Deduped by uuid. A
-    //! request with an invalid reply key is ignored. When the list is full, a
-    //! new request replaces the unclaimed match with a failed reply that
-    //! expires first; with none, it is ignored.
+    //! Record a matched inbound request to answer later. Deduped by uuid;
+    //! already-answered uuids and requests with an invalid reply key are
+    //! ignored. When the list is full, a new request replaces the unclaimed
+    //! match with a failed reply that expires first; with none, it is ignored.
     void AddPendingMatch(const RfqRequest& req, CAmount fill, CAmount sell_cost)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     //! Snapshot of pending matches awaiting a wallet reply: those neither
     //! claimed nor expired.
     std::vector<PendingMatch> ListPendingMatches() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    //! Fetch + remove a pending match by uuid, claimed or not: for a quote
-    //! built elsewhere (sendquote).
-    std::optional<PendingMatch> TakePendingMatch(const uint256& uuid)
+
+    //! Outcome of ClaimPendingIfPresent().
+    enum class PendingClaimStatus {
+        Claimed,        //!< pending match claimed; caller owns `token`
+        NotFound,       //!< no matching pending request (or it has expired)
+        AlreadyClaimed, //!< another reply or sendquote already holds the claim
+    };
+
+    struct PendingClaimOutcome {
+        PendingClaimStatus status{PendingClaimStatus::NotFound};
+        uint64_t token{0}; //!< non-zero iff status == Claimed
+    };
+
+    //! Claim a pending match if present, for a quote built elsewhere
+    //! (sendquote). Unlike ClaimPendingMatch, distinguishes an absent/expired
+    //! entry (caller may still send an external quote) from one already
+    //! claimed by an in-flight replyquote/sendquote (caller must refuse so two
+    //! quotes cannot go out for one request).
+    PendingClaimOutcome ClaimPendingIfPresent(const uint256& uuid)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    //! Record `uuid` as answered so a later re-broadcast is ignored instead of
+    //! re-entering pending matches. Used by sendquote when the uuid was not in
+    //! the pending map; FinishClaim records it automatically for claimed ones.
+    void MarkPendingAnswered(const uint256& uuid) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     //! A claimed pending match and the token identifying this claim.
     struct PendingClaim {
@@ -168,10 +196,14 @@ private:
         uint64_t claim{0}; // token of the in-flight reply; 0 = none
         bool failed{false}; // a reply's claim was released
     };
+    void RecordAnswered(const uint256& uuid) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+
     mutable Mutex m_mutex;
     uint64_t m_last_claim GUARDED_BY(m_mutex){0};
     std::map<uint256, Active> m_active GUARDED_BY(m_mutex);
     std::map<uint256, Pending> m_pending GUARDED_BY(m_mutex);
+    std::set<uint256> m_answered GUARDED_BY(m_mutex);
+    std::deque<uint256> m_answered_order GUARDED_BY(m_mutex);
 };
 
 //! Holds a claim for the scope of one accept or reply: releases it on
