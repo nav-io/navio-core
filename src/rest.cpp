@@ -759,6 +759,12 @@ static bool rest_getutxos(const std::any& context, HTTPRequest* req, const std::
 {
     if (!CheckWarmup(req))
         return false;
+    ChainstateManager* maybe_chainman = GetChainman(context, req);
+    if (!maybe_chainman) return false;
+    ChainstateManager& chainman = *maybe_chainman;
+    if (chainman.GetConsensus().fBLSCT) {
+        return RESTERR(req, HTTP_BAD_REQUEST, "/rest/getutxos is not supported on BLSCT chains because output amounts are blinded");
+    }
     std::string param;
     const RESTResponseFormat rf = ParseDataFormat(param, strURIPart);
 
@@ -850,9 +856,6 @@ static bool rest_getutxos(const std::any& context, HTTPRequest* req, const std::
     std::string bitmapStringRepresentation;
     std::vector<bool> hits;
     bitmap.resize((vOutPoints.size() + 7) / 8);
-    ChainstateManager* maybe_chainman = GetChainman(context, req);
-    if (!maybe_chainman) return false;
-    ChainstateManager& chainman = *maybe_chainman;
     decltype(chainman.ActiveHeight()) active_height;
     uint256 active_hash;
     {
