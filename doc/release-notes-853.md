@@ -4,8 +4,9 @@ Consensus
 - Proof-of-stake blocks can be required to commit to their proof's `phi`
   (the set-membership image point of `posProof`) in the coinbase, so that the
   block hash binds the full proof. The rule has an activation height,
-  `nPoSPhiCommitmentHeight`, which is not yet set on mainnet, testnet or
-  signet: it stays inactive there until a separate release schedules it. On
+  `nPoSPhiCommitmentHeight`. **On mainnet it activates at height 132300,
+  expected around 2027-01-15** (block spacing drifts, so the date is
+  approximate). It is not yet set on testnet or signet. On
   `blsctregtest` it is active from genesis, and `-posphicommitheight=<n>`
   (debug option, `blsctregtest` only) moves it. (#853)
 
@@ -20,9 +21,11 @@ Consensus
 Stakers
 -------
 
-- Upgrade `naviod` and `navio-staker` before an activation height is
-  scheduled. After activation, blocks without the commitment are rejected
-  with `bad-cb-pos-phi-commitment-missing`. (#853)
+- Upgrade `naviod` and `navio-staker` before mainnet height 132300
+  (around 2027-01-15). From that height, upgraded nodes reject blocks without
+  the commitment with `bad-cb-pos-phi-commitment-missing`, so a staker still
+  running an older release stops producing accepted blocks. Upgraded nodes'
+  blocks remain valid to older nodes. (#853)
 
 - `getblocktemplate` reports a new field, `pops_phi_commitment`. While it is
   true, the request must include the `phicommit` rule (for example
