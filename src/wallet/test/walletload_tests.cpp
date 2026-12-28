@@ -129,6 +129,7 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_checks_unverifiable_output_points, TestingSe
     BOOST_CHECK(clean != DBErrors::CORRUPT);
     BOOST_CHECK_EQUAL(load(good, /*keyed_by_hash=*/true), clean);
     BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/false), DBErrors::CORRUPT);
+    BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/true), clean);
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_load_external_signer, TestingSetup)

@@ -120,7 +120,7 @@ four conditions:
 | Transaction | extended-serialization flag `0x80` (`TX_SER_FLAG_BLSCT_CURVE`), followed by a 1-byte `CurveId` | an unknown flag has always thrown ("Unknown transaction optional data"), so no valid transaction can carry it | `std::ios_base::failure("bad-blsct-curve-version: …")` |
 | PoS proof (block) | first byte of `posProof` in `0x00…0x7f` (compression bit clear), followed by a `CurveId` | `posProof` starts with the compressed G1 point `phi`, and a byte with the compression bit clear has never decoded | deserialization failure (pinned by test; message unchanged) |
 | Address | HRP `n24` / `t24` / `s24` / `r24` and a 205-character data part (2 × 64-byte keys) | no decoder accepted that HRP or length | `DecodeDestination`: `bad-blsct-curve-version: address is for the BLS24-509 curve, which is not active on this network` |
-| Wallet HD chain (`BLSCTHDCHAIN`) | `nVersion >= 2` (`VERSION_HD_CURVE_TAG`), followed by a 1-byte `CurveId` | no wallet ever wrote version 2 | an unknown id is a deserialization failure; BLS24-509 gives `DBErrors::TOO_NEW` with `bad-blsct-curve-version: …` |
+| Wallet HD chain (`BLSCTHDCHAIN`) | `nVersion >= 2` (`VERSION_HD_CURVE_TAG`), followed by a 1-byte `CurveId` | no wallet ever wrote version 2 | `DBErrors::TOO_NEW` with `bad-blsct-curve-version: …` (for both BLS24-509 and an unknown id) |
 
 ### Why the transaction flag and not the alternatives
 
@@ -190,8 +190,10 @@ fixed-size data part.
   sub-addresses) hold key bytes whose length already implies the curve.
 - Chains on BLS12-381 keep writing version 1, so every record stays
   byte-identical.
-- A version-2 record with an unknown id throws. One for BLS24-509 loads as
-  "wallet requires a newer version".
+- A version-2 record for BLS24-509 or an unknown id loads as
+  `DBErrors::TOO_NEW` ("wallet requires a newer version") with
+  `bad-blsct-curve-version: …` (an unknown id throws that reason in
+  `HDChain::Unserialize`, which wallet loading maps to `DBErrors::TOO_NEW`).
 - Binaries older than this change would misread a version-2 record, because
   they ignore the version. At fork time the wallet minimum version must also
   be bumped (see below).
@@ -242,9 +244,10 @@ decision that belongs with the fork.
      BLS24 keeps `CoreAggregateVerify`'s zero-padding of messages to the
      batch width (a BLS12-381 consensus quirk that `CurveSignature<Bls24>`
      does not reproduce);
-   - `FixedBaseWindow`/`FixedBaseCache` (blst wbits tables): Bls24 takes
-     the generic `T::Util::MSM` path, so its single-proof verify has no
-     fixed-base speedup yet;
+   - `FixedBaseWindow`/`FixedBaseCache` (blst wbits tables) are
+     `Blst`-only; `Bls24` already provides its own fixed-base `Gi`/`Hi`
+     speedup via `T::Util::FixedBaseGiHi` (`Bls24Util::FixedBaseGiHi`),
+     and any backend without one falls back to `T::Util::MSM`;
    - `Scalar(msg, index)`: `Bls24Scalar` widens the SHA-256 digest with
      `HashToScalar` (64 bytes, big-endian); BLS12-381 reduces it
      little-endian. Freeze the BLS24 form with the rest of the spec;

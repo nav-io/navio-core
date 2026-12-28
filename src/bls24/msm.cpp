@@ -410,11 +410,6 @@ bool to_affine_all(std::span<const Point<T>> pts, std::vector<Affine<typename T:
 template <class T>
 Point<T> degenerate() { return {T::F::zero(), T::F::zero(), T::F::zero()}; }
 
-//! The terms [ks[j]] A[j] with zero scalars dropped and the terms sharing a
-//! scalar merged: [k]P_1 + ... + [k]P_m = [k](P_1 + ... + P_m), m - 1 mixed
-//! additions in place of m multiplications. Repeated scalars are common (the
-//! range-proof Gi terms all carry -z), and unmerged they would also put all
-//! their points in the same bucket of every Pippenger window.
 //! Zeroes a vector's elements so that scalar copies do not outlive the call
 //! (the inputs are public here, but callers may hold them alongside secrets).
 template <class V>
@@ -425,6 +420,11 @@ void wipe_vec(V& v)
     for (size_t i = 0; i < v.size() * sizeof(v[0]); ++i) p[i] = 0;
 }
 
+//! The terms [ks[j]] A[j] with zero scalars dropped and the terms sharing a
+//! scalar merged: [k]P_1 + ... + [k]P_m = [k](P_1 + ... + P_m), m - 1 mixed
+//! additions in place of m multiplications. Repeated scalars are common (the
+//! range-proof Gi terms all carry -z), and unmerged they would also put all
+//! their points in the same bucket of every Pippenger window.
 template <class F>
 void merge_equal_scalars(const std::vector<Affine<F>>& A, std::span<const Fr> ks,
                          std::vector<Affine<F>>& out_pts, std::vector<Fr>& out_ks)

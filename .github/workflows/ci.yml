@@ -1017,7 +1017,7 @@ jobs:
             echo "No CPU implementer/part lines in /proc/cpuinfo"
           fi
           echo "can_exec=false" >> "$GITHUB_OUTPUT"
-          echo "::notice::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
+          echo "::warning::Host cannot execute armhf natively; skipping unit tests and falling back to shape-only smoke probes"
 
       - name: Set Ccache directory
         run: echo "CCACHE_DIR=${RUNNER_TEMP}/ccache_dir" >> "$GITHUB_ENV"

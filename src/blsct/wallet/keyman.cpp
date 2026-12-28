@@ -1140,8 +1140,8 @@ bool KeyMan::IsMine(const blsct::PublicKey& spendingKey, const uint16_t& viewTag
     if (viewTag != static_cast<uint16_t>(ViewTagFromNonce(*expectedNonce))) return false;
 
     // The hash id comes from the cached nonce: no view key access, no second
-    // scalar multiplication, and no GetHashId throw path for callers without
-    // a view key.
+    // scalar multiplication, and no GetHashId std::nullopt path for callers
+    // without a view key.
     const CKeyID hashId = CachedHashId(*expectedNonce, spendingKey.GetG1Point(), viewTag);
 
     {
