@@ -17,6 +17,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <utility>
+
 BOOST_AUTO_TEST_SUITE(blsct_keyman_tests)
 
 // TODO: Make sure that WALLET_FLAG_BLSCT is set for the mockable wallet
@@ -574,17 +576,20 @@ BOOST_FIXTURE_TEST_CASE(derivation_cache_warm_up, TestingSetup)
     const BlstScalar view = view_key.GetScalar();
 
     std::vector<CTxOut> owned;
+    owned.reserve(6);
     for (int i = 0; i < 6; ++i) {
         const auto dest = std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value());
         owned.push_back(blsct::CreateOutput(dest, (i + 1) * COIN, "").out);
     }
     std::vector<blsct::KeyMan::OutputKeys> outputs;
+    outputs.reserve(owned.size() + 1 + 6);
     for (const CTxOut& out : owned) {
         outputs.push_back({out.blsctData.blindingKey, out.blsctData.spendingKey, out.blsctData.viewTag});
     }
     // An output of ours without a spending key: its nonce only.
     const CTxOut nonce_only = blsct::CreateOutput(std::get<blsct::DoublePublicKey>(km->GetNewDestination(0).value()), COIN, "").out;
-    outputs.push_back({nonce_only.blsctData.blindingKey, BlstG1Point(), nonce_only.blsctData.viewTag});
+    blsct::KeyMan::OutputKeys nonce_only_keys{nonce_only.blsctData.blindingKey, BlstG1Point{}, nonce_only.blsctData.viewTag};
+    outputs.push_back(std::move(nonce_only_keys));
     // Other people's outputs, which are not cached unless the tag matches by
     // chance.
     size_t foreign_matches{0};
