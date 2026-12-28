@@ -13,11 +13,15 @@ on:
     branches: [master]
 
 concurrency:
-  # `closed` enters the same PR concurrency group so merging or closing a PR
-  # cancels any in-progress run for it.
+  # A run cancels whatever is in progress in its group: per PR, or per branch for
+  # pushes. `closed` enters the same PR group so merging or closing a PR cancels
+  # any in-progress run for it. Anything else, including a re-run of a push (it
+  # may be for an older commit), is alone in its `run_id` group.
   group:
-    ${{ github.event_name != 'pull_request' && github.run_id || format('pr-{0}',
-    github.event.pull_request.number) }}
+    ${{ github.event_name == 'pull_request' && format('{0}-pr-{1}',
+    github.workflow, github.event.pull_request.number) || github.event_name ==
+    'push' && github.ref_type == 'branch' && github.run_attempt == 1 &&
+    format('{0}-{1}', github.workflow, github.ref) || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -64,6 +68,7 @@ jobs:
   bls24-ctime:
     name: 'bls24 constant-time checks (valgrind)'
     runs-on: ubuntu-24.04
+    if: github.event.action != 'closed'
     timeout-minutes: 60
 
     steps:
@@ -306,6 +311,8 @@ jobs:
     if:
       github.event.action != 'closed' && (github.repository != 'navio-core/gui'
       || github.event_name == 'pull_request')
+
+    timeout-minutes: 180
 
     env:
       PYTHONUTF8: 1
@@ -1589,18 +1596,20 @@ jobs:
           docker rm "${CONTAINER_NAME}" || true
 
   # The ccache steps above save under `<job>[-<matrix.name>]-ccache-<run_id>`
-  # because a cache key can never be overwritten, so every master push adds a
-  # fresh copy per job while restore only ever reads the newest (by prefix).
-  # The stale copies (~2.5 GiB per push) filled the repo's 10 GB cache quota,
-  # and least-recently-used eviction then dropped the guix release caches
-  # first. Keep only the newest copy of each ccache entry. It runs on the bare
-  # runner (gh is preinstalled there, unlike in the matrix containers), and it
-  # picks the newest by creation time rather than by this run's id, so an
-  # overlapping master run never loses its own fresh entry.
+  # because a cache key can never be overwritten, so every master run adds a
+  # fresh copy per job that succeeds while restore only ever reads the newest
+  # (by prefix). The stale copies (~2.5 GiB per push) filled the repo's 10 GB
+  # cache quota, and least-recently-used eviction then dropped the guix release
+  # caches first. Keep only the newest copy of each ccache entry. It runs on the
+  # bare runner (gh is preinstalled there, unlike in the matrix containers), and
+  # it picks the newest by creation time rather than by this run's id, so a
+  # re-run beside a newer push never deletes the newest copy, whichever run
+  # saved it. A cancelled run leaves its copies behind, and the next run that
+  # gets as far as this job removes them.
   prune-ccache:
     name: 'Prune superseded ccache entries'
     needs: [macos-native-arm64, linux-cmake, linux-cmake-centos]
-    if: always() && github.event_name == 'push'
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1618,9 +1627,10 @@ jobs:
             | awk -F '\t' '{ prefix = $2; sub(/-[0-9]+$/, "", prefix); if (seen[prefix]++) print $1 "\t" $2 }' \
             | while IFS=$'\t' read -r id key; do
                 echo "Deleting superseded ${key}"
-                # Overlapping master runs can list the same stale id, so the
-                # later DELETE finds it gone. gh exits 1 for every HTTP error;
-                # only "HTTP 404" in its stderr marks that case. Fail on the rest.
+                # A re-run beside a newer push can list the same stale id, so
+                # the later DELETE finds it gone. gh exits 1 for every HTTP
+                # error; only "HTTP 404" in its stderr marks that case. Fail on
+                # the rest.
                 if ! err=$(gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" 2>&1 >/dev/null); then
                   if [[ "${err}" != *"HTTP 404"* ]]; then
                     echo "${err}" >&2
