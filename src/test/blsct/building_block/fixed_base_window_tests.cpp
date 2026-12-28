@@ -22,14 +22,15 @@ BOOST_FIXTURE_TEST_SUITE(fixed_base_window_tests, BasicTestingSetup)
 
 namespace {
 
-// Reference MSM via the exact production path used inside VerifyProofs.
+// Reference MSM via the production path used inside VerifyProofs
+// (LazyPoints::SumVartime, i.e. BlstUtil::MSM).
 BlstG1Point ReferenceMSM(const std::vector<BlstG1Point>& bases,
                         const std::vector<BlstScalar>& exps,
                         size_t count)
 {
     LazyPoints<Blst> lp;
     for (size_t i = 0; i < count; ++i) lp.Add(bases[i], exps[i]);
-    return lp.Sum();
+    return lp.SumVartime();
 }
 
 std::vector<BlstG1Point> RandBases(size_t n)

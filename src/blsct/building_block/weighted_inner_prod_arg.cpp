@@ -45,25 +45,6 @@ Elements<Blst::Point> WeightedInnerProdArg::ReduceHs<Blst>(
 );
 
 template <typename T>
-typename T::Point WeightedInnerProdArg::UpdateP(
-    const typename T::Point& P,
-    const typename T::Point& L,
-    const typename T::Point& R,
-    const typename T::Scalar& e_sq,
-    const typename T::Scalar& e_inv_sq
-) {
-    return L * e_sq + P + R * e_inv_sq;
-}
-template
-typename Blst::Point WeightedInnerProdArg::UpdateP<Blst>(
-    const typename Blst::Point& P,
-    const typename Blst::Point& L,
-    const typename Blst::Point& R,
-    const typename Blst::Scalar& e_sq,
-    const typename Blst::Scalar& e_inv_sq
-);
-
-template <typename T>
 std::optional<WeightedInnerProdArgResult<T>> WeightedInnerProdArg::Run(
     const size_t& N,
     const typename T::Scalar& y,
@@ -71,7 +52,6 @@ std::optional<WeightedInnerProdArgResult<T>> WeightedInnerProdArg::Run(
     Elements<typename T::Point>& hs,
     typename T::Point& g,
     typename T::Point& h,
-    typename T::Point& P,
     Elements<typename T::Scalar>& a,
     Elements<typename T::Scalar>& b,
     const typename T::Scalar& alpha_src,
@@ -185,7 +165,6 @@ std::optional<WeightedInnerProdArgResult<T>> WeightedInnerProdArg::Run(
         Scalar e_inv_sq = e_inv.Square();
 
         // reduce generators and inputs for the next iteration
-        P = WeightedInnerProdArg::UpdateP<T>(P, L, R, e_sq, e_inv_sq);
         a = a1 * e + a2 * (y_to_n * e_inv);
         b = b1 * e_inv + b2 * e;
         gs = WeightedInnerProdArg::ReduceGs<T>(gs1, gs2, e, e_inv, y_inv_to_n);
@@ -205,7 +184,6 @@ std::optional<WeightedInnerProdArgResult<Blst>> WeightedInnerProdArg::Run(
     Elements<typename Blst::Point>& hs,
     typename Blst::Point& g,
     typename Blst::Point& h,
-    typename Blst::Point& P,
     Elements<typename Blst::Scalar>& a,
     Elements<typename Blst::Scalar>& b,
     const typename Blst::Scalar& alpha_src,

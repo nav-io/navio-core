@@ -53,7 +53,7 @@ to [supranational/blst](https://github.com/supranational/blst).
 | Subgroup check | `mclBnG1_isValidOrder` (scalar-mul by r) | `blst_p1_in_g1` (endomorphism-based, much cheaper) |
 | map-to-G1 (generators, `MapToPoint`) | `mclBnFp_mapToG1` (SSWU + iso-11 + h_eff, RFC 9380 mode) | `blst_map_to_g1(u, NULL)` — **identical points** |
 | hash-to-G1 / G2 | `mclBnG1/G2_hashAndMapTo` with `BLS_SIG_BLS12381G{1,2}_XMD:SHA-256_SSWU_RO_POP_` | `blst_hash_to_g{1,2}` with the same DST — **identical points** |
-| MSM (`LazyPoints::Sum`, ~90% of verify time) | `mclBnG1_mulVecMT` (Pippenger; OpenMP if `MCL_USE_OMP`) | `blst_p1s_mult_pippenger`; MT via `blst_p1s_tile_pippenger` window tiling over `std::thread` (`BlstUtil::MSM`) |
+| MSM (`LazyPoints::SumVartime` on the verifier, ~90% of verify time) | `mclBnG1_mulVecMT` (Pippenger; OpenMP if `MCL_USE_OMP`) | `blst_p1s_mult_pippenger`; MT via `blst_p1s_tile_pippenger` window tiling over `std::thread` (`BlstUtil::MSM`). Provers use `LazyPoints::Sum`, a constant-time Straus MSM (`BlstUtil::MSMConstTime`) |
 | Signatures (min-pk, aug. messages) | `blsSign` / `blsVerify` / navio-patched `blsAggregateVerifyNoCheck` (std::async inside) | `blst_sign_pk_in_g1`, `blst_core_verify_pk_in_g1`, `blst_pairing_*` contexts (merged per thread) — **identical signature bytes** |
 | Bignum string I/O (`GetString`/`SetString`, debug only) | `mclBnFr_getStr` etc. | none in blst; ~80 lines of helper (`blst_strconv.h`) |
 | Init | `blsInit(MCL_BLS12_381)` + `mclBn_setETHserialization(1)`, must run before use | none (no global state) |

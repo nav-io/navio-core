@@ -589,4 +589,98 @@ BOOST_AUTO_TEST_CASE(test_msm_tiled_survives_refused_spawns)
     }
 }
 
+// MSMConstTime must agree exactly with the Pippenger MSM and with a naive sum
+// of scalar * point, including on the inputs a fixed-window evaluation treats
+// specially: zero scalars, points at infinity, repeated and opposite points
+// (which make the running sum hit doubling and cancellation), digit
+// boundaries, and the largest scalar (-1 mod r, whose bit 254 feeds the extra
+// top digit).
+BOOST_AUTO_TEST_CASE(test_msm_const_time_matches_vartime)
+{
+    // Scalars around the 5-bit digit boundaries and at the top of the range.
+    std::vector<BlstScalar> edge;
+    for (const int64_t v : {0, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 1023}) {
+        edge.emplace_back(v);
+    }
+    for (const uint32_t shift : {4, 5, 9, 10, 64, 249, 250, 253, 254}) {
+        edge.push_back(BlstScalar(1) << shift);
+        edge.push_back((BlstScalar(1) << shift) - BlstScalar(1));
+    }
+    edge.push_back(BlstScalar(1).Negate());
+    edge.push_back(BlstScalar(16).Negate());
+
+    for (const size_t n : {0, 1, 2, 3, 15, 16, 17, 33, 64, 200}) {
+        std::vector<BlstG1Point> pts;
+        std::vector<BlstScalar> scalars;
+        pts.reserve(n);
+        scalars.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            pts.push_back(BlstG1Point::Rand());
+            scalars.push_back(i < edge.size() && n > 3 ? edge[i] : BlstScalar::Rand());
+        }
+        if (n >= 3) {
+            pts[1] = BlstG1Point();  // point at infinity
+            pts[2] = pts[0];         // repeated point
+        }
+        if (n >= 5) pts[4] = BlstG1Point() - pts[3]; // opposite points
+        if (n == 1) scalars[0] = BlstScalar(0);
+
+        BlstG1Point naive;
+        for (size_t i = 0; i < n; ++i) {
+            naive = naive + pts[i] * scalars[i];
+        }
+        const auto vartime = BlstUtil::MSM(pts.data(), scalars.data(), n, 1);
+        BOOST_CHECK(vartime == naive);
+        for (const size_t threads : {1, 2, 4, 1000}) {
+            const auto ct = BlstUtil::MSMConstTime(pts.data(), scalars.data(), n, threads);
+            BOOST_CHECK_MESSAGE(ct == naive, "n=" << n << " threads=" << threads);
+        }
+    }
+
+    // All scalars zero, and all points at infinity: both give the identity.
+    {
+        constexpr size_t n{20};
+        std::vector<BlstG1Point> pts, inf(n);
+        std::vector<BlstScalar> zeros(n), scalars;
+        pts.reserve(n);
+        scalars.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            pts.push_back(BlstG1Point::Rand());
+            scalars.push_back(BlstScalar::Rand());
+        }
+        BOOST_CHECK(BlstUtil::MSMConstTime(pts.data(), zeros.data(), n, 1).IsZero());
+        BOOST_CHECK(BlstUtil::MSMConstTime(inf.data(), scalars.data(), n, 1).IsZero());
+    }
+
+    // P * k + P * (r - k) cancels to the identity mid-sum.
+    {
+        const auto p = BlstG1Point::Rand();
+        const auto k = BlstScalar::Rand();
+        const std::vector<BlstG1Point> pts{p, p};
+        const std::vector<BlstScalar> scalars{k, k.Negate()};
+        BOOST_CHECK(BlstUtil::MSMConstTime(pts.data(), scalars.data(), 2, 1).IsZero());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(test_msm_const_time_survives_refused_spawns)
+{
+    constexpr size_t n{64};
+    constexpr size_t threads{4};
+    std::vector<BlstG1Point> pts;
+    std::vector<BlstScalar> scalars;
+    pts.reserve(n);
+    scalars.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        pts.push_back(BlstG1Point::Rand());
+        scalars.push_back(BlstScalar::Rand());
+    }
+    const auto single = BlstUtil::MSM(pts.data(), scalars.data(), n, 1);
+    for (const size_t allowed : {0, 2}) {
+        size_t attempts{0};
+        const auto ct = BlstUtil::MSMConstTime(pts.data(), scalars.data(), n, threads, RefusingSpawner(allowed, attempts));
+        BOOST_CHECK(ct == single);
+        BOOST_CHECK_EQUAL(attempts, allowed + 1);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

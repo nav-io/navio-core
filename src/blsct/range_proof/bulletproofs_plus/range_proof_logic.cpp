@@ -55,50 +55,6 @@ Elements<Blst::Scalar> RangeProofLogic<Blst>::Compute_D(
 );
 
 template <typename T>
-typename T::Point RangeProofLogic<T>::Compute_A_hat(
-    const size_t& m,
-    const size_t& mn,
-    const Points& gs,
-    const Points& hs,
-    const Point& g,
-    const Points& Vs,
-    const Point& A,
-    const Scalars& d,
-    const Scalar& y,
-    const Scalar& z,
-    const Scalar& z_sq,
-    const Scalar& y_to_mn_plus_1,
-    const Scalars& y_asc_pows_mn,
-    const Scalars& y_desc_pows_mn,
-    const Scalars& z_asc_by_2_pows
-) {
-    Scalars ones = Scalars::RepeatN(m_common.One(), mn);
-    Scalars neg_zs = Scalars::RepeatN(z.Negate(), mn);
-    Scalars zs = Scalars::RepeatN(z, mn);
-
-    Scalars v_exp;
-    for (size_t i=0; i<m; ++i) {
-        v_exp.Add(z_asc_by_2_pows[i] * y_to_mn_plus_1);
-    }
-
-    Scalar g_exp =
-        y_asc_pows_mn.Sum() * z
-        + (d.Sum() * y_to_mn_plus_1 * z).Negate()
-        + (y_asc_pows_mn.Sum() * z_sq).Negate()
-        ;
-
-    LazyPoints<T> lp;
-    lp.Add(A);
-    lp.Add(gs, neg_zs);
-    lp.Add(hs, d * y_desc_pows_mn + zs);
-    lp.Add(g, g_exp);
-    lp.Add(Vs, v_exp);
-
-    // Every exponent is a Fiat-Shamir challenge or derived from one.
-    return lp.SumVartime();
-}
-
-template <typename T>
 Elements<typename T::Scalar> RangeProofLogic<T>::ComputeZAscBy2Pows(
     const Scalar& z,
     const size_t& m
@@ -348,37 +304,16 @@ retry: // hasher is not cleared so that different hash will be obtained upon ret
 
     auto [
         two_pows,
-        y_asc_pows_mn,
+        _y_asc_pows_mn, // unused
         y_desc_pows_mn,
         z_asc_by_2_pows,
         y_to_mn_plus_1
     ] = RangeProofLogic<T>::ComputePowers(y, z, m, n);
 
-    Scalar z_sq = z.Square();
-
     Scalars d = Compute_D(
         z_asc_by_2_pows,
         two_pows,
         m
-    );
-
-    // A_hat
-    Point A_hat = Compute_A_hat(
-        m,
-        mn,
-        gs,
-        hs,
-        g,
-        proof.Vs,
-        proof.A,
-        d,
-        y,
-        z,
-        z_sq,
-        y_to_mn_plus_1,
-        y_asc_pows_mn,
-        y_desc_pows_mn,
-        z_asc_by_2_pows
     );
 
     Scalars ones = Scalars::RepeatN(m_common.One(), mn);
@@ -400,7 +335,6 @@ retry: // hasher is not cleared so that different hash will be obtained upon ret
             hs,
             g,
             h,
-            A_hat, // P
             a_hat_L,
             a_hat_R,
             proof.alpha_hat,
@@ -564,7 +498,8 @@ bool RangeProofLogic<T>::VerifyProofs(
             lp.Add(LazyPoint<T>(pt.proof.Vs[i] - (gens.G * pt.proof.min_value), vs_exp[i]));
         }
 
-        Point total = lp.SumVartime(); // verifier: public scalars only
+        // Verification: every base and exponent is public.
+        Point total = lp.SumVartime();
         if (used_fixed_base) total = total + fixed_base_sum;
         if (!total.IsZero()) {
             abort_flag.store(true); // Signal abort if verification fails

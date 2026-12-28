@@ -64,24 +64,6 @@ private:
         const size_t& m
     );
 
-    Point Compute_A_hat(
-        const size_t& m,
-        const size_t& mn,
-        const Points& gs,
-        const Points& hs,
-        const Point& g,
-        const Points& Vs,
-        const Point& A,
-        const Scalars& d,
-        const Scalar& y,
-        const Scalar& z,
-        const Scalar& z_sq,
-        const Scalar& y_to_mn_plus_1,
-        const Scalars& y_inc_pow_mn,
-        const Scalars& y_dec_pow_mn,
-        const Scalars& z_asc_by_2_pows
-    );
-
     // returns z^2, z^4, z^6, ...
     static Scalars ComputeZAscBy2Pows(
         const Scalar& z,
