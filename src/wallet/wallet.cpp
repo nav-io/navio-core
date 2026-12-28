@@ -1054,6 +1054,19 @@ bool CWallet::IsSpent(const COutPoint& outpoint) const
     return false;
 }
 
+bool CWallet::IsSpendExplainedByWalletTx(const COutPoint& outpoint, const uint256& spent_by) const
+{
+    AssertLockHeld(cs_wallet);
+    const auto range = mapTxSpends.equal_range(outpoint);
+    for (auto it = range.first; it != range.second; ++it) {
+        const CWalletTx* wtx = GetWalletTx(it->second);
+        // Not IsSpent()'s rule: a send that was replaced or evicted still
+        // counts there, but it explains nothing once another tx spent the coin.
+        if (wtx != nullptr && (it->second == spent_by || wtx->isConfirmed() || wtx->InMempool())) return true;
+    }
+    return false;
+}
+
 void CWallet::AddToSpends(const COutPoint& outpoint, const uint256& wtxid, WalletBatch* batch)
 {
     mapTxSpends.insert(std::make_pair(outpoint, wtxid));

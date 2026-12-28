@@ -26,6 +26,35 @@ CAmount TxGetCredit(const CWallet& wallet, const CTransaction& tx, const isminef
 
 bool ScriptIsChange(const CWallet& wallet, const CScript& script) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 bool OutputIsChange(const CWallet& wallet, const CTxOut& txout, const TokenId& token_id = TokenId()) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+/**
+ * Transaction ids recorded as spending an output in wallet.mapOutputs, where
+ * no CWalletTx of ours explains that spend (see
+ * CWallet::IsSpendExplainedByWalletTx()).
+ *
+ * A send of ours is skipped even when it was merged into a block transaction:
+ * its change is covered by its CWalletTx, while other outputs of the block
+ * transaction may be payments from others. An id is still returned if any
+ * other coin it spent is not explained.
+ */
+std::set<uint256> OutputSpentByTxids(const CWallet& wallet) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+/**
+ * Whether a stored mapOutputs row is change that should be hidden from
+ * received listings.
+ *
+ * Output storage strips BLSCT range proofs, so OutputIsChange() (which gates
+ * on HasBLSCTRangeProof()) returns false for stripped rows. Checking the
+ * change subaddress unconditionally would hide genuine payments to
+ * getrawchangeaddress and post-funding rescan change whose spend is unknown,
+ * breaking the history-to-balance invariant. Treat a BLSCT mapOutputs row on
+ * the change subaddress as change only when its transaction (m_txid) also
+ * spent a coin of ours that we did not spend ourselves (present in
+ * `spent_by_txids`, built by OutputSpentByTxids()).
+ *
+ * Known limit: when a send by another copy of this wallet and a third-party
+ * payment to the shared change address are merged into the same block
+ * transaction, the two cannot be told apart and both are hidden.
+ */
+bool StoredOutputIsChange(const CWallet& wallet, const CWalletOutput& wout, const std::set<uint256>& spent_by_txids) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 CAmount OutputGetChange(const CWallet& wallet, const CTxOut& txout, const TokenId& token_id = TokenId()) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 CAmount TxGetChange(const CWallet& wallet, const CTransaction& tx, const TokenId& token_id = TokenId());
 
