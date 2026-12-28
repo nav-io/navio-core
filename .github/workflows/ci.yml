@@ -789,6 +789,8 @@ jobs:
             # DEP_OPTS mirrors the autotools DEP_OPTS / MSAN_AND_LIBCXX_FLAGS set
             # in ci/test/00_setup_env_native_msan.sh. The -stdlib=libc++ on CXX routes depends'
             # C++ sources to the instrumented libc++ at /msan/cxx_build/.
+            # make ignores MSAN_LIBCXX_TAG: it puts that libc++ into the depends
+            # cache key. Keep it equal to the tag in the MSan libc++ steps.
             depends_host: x86_64-pc-linux-gnu
             depends_opts: >-
               CC=clang-17
@@ -802,6 +804,7 @@ jobs:
               -L/msan/cxx_build/lib -Wl,-rpath,/msan/cxx_build/lib
               -lc++ -lc++abi -lpthread
               -Wno-unused-command-line-argument"
+              MSAN_LIBCXX_TAG=llvmorg-17.0.2
             # MSAN_AND_LIBCXX_FLAGS C++ side: full set passed to cmake so the
             # instrumented libc++ headers + rpath reach both compile and link lines.
             # APPEND_CFLAGS carries the non-sanitize extra MSan bits for C sources;
@@ -1101,9 +1104,9 @@ jobs:
       - name: Fetch macOS SDK
         if: ${{ matrix.xcode_version }}
         run: |
-          # Extract outside depends/ so hashFiles('depends/**') doesn't
-          # choke on the SDK's broken-on-Linux symlinks. depends/Makefile
-          # honours SDK_PATH, so the build still finds it.
+          # Extract outside depends/ to keep the SDK's broken-on-Linux symlinks
+          # out of the source tree. depends/Makefile honours SDK_PATH, so the
+          # build still finds it.
           sdk_basename="Xcode-${{ matrix.xcode_version }}-${{ matrix.xcode_build_id }}-extracted-SDK-with-libcxx-headers"
           sdk_dir="${RUNNER_TEMP}/osx-sdks"
           mkdir -p "$sdk_dir"
@@ -1115,13 +1118,37 @@ jobs:
           fi
           echo "SDK_PATH=$sdk_dir" >> "$GITHUB_ENV"
 
+      # The cache key takes the id make gives the assembled prefix, which covers
+      # the recipes and the compilers, so an update of either saves a new entry.
+      # The ids ignore CFLAGS and CXXFLAGS given to make, hence depends_opts.
+      - name: Compute depends cache key
+        if: ${{ matrix.depends_host }}
+        id: depends-id
+        env:
+          DEPENDS_OPTS: ${{ matrix.depends_opts }}
+        run: |
+          opts=$(printf '%s' "${DEPENDS_OPTS}" | sha256sum | cut -c1-16)
+          out=$(env -u CC -u CXX make --no-print-directory -C depends HOST=${{ matrix.depends_host }} ${{ matrix.depends_opts }} print-final_build_id)
+          build=${out#final_build_id=}
+          case ${build} in '' | *[!0-9a-f]*) echo "::error::No depends build id: ${out}"; exit 1 ;; esac
+          echo "opts=${opts}" >> "$GITHUB_OUTPUT"
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+
+      # depends/built holds the finished packages. depends/<host> is deleted and
+      # assembled from them on each run, so caching it saves nothing.
       - name: Restore depends cache
         if: ${{ matrix.depends_host }}
+        id: depends-cache
         uses: actions/cache/restore@v5
         with:
-          path: depends/${{ matrix.depends_host }}
-          key: depends-${{ matrix.depends_host }}-${{ hashFiles('depends/**') }}
-          restore-keys: depends-${{ matrix.depends_host }}-
+          path: depends/built
+          key:
+            depends-built-${{ matrix.name }}-${{ matrix.depends_host }}-${{
+            steps.depends-id.outputs.opts }}-${{ steps.depends-id.outputs.build
+            }}
+          restore-keys:
+            depends-built-${{ matrix.name }}-${{ matrix.depends_host }}-${{
+            steps.depends-id.outputs.opts }}-
 
       - name: Build depends
         if: ${{ matrix.depends_host }}
@@ -1144,11 +1171,13 @@ jobs:
           done
 
       - name: Save depends cache
-        if: ${{ matrix.depends_host }}
+        if:
+          ${{ matrix.depends_host && steps.depends-cache.outputs.cache-hit !=
+          'true' }}
         uses: actions/cache/save@v5
         with:
-          path: depends/${{ matrix.depends_host }}
-          key: depends-${{ matrix.depends_host }}-${{ hashFiles('depends/**') }}
+          path: depends/built
+          key: ${{ steps.depends-cache.outputs.cache-primary-key }}
 
       - name: Configure
         run: |
@@ -1351,6 +1380,8 @@ jobs:
       CONTAINER_IMAGE: quay.io/centos/amd64:stream9
       CONTAINER_NAME: navio-ci-centos
       DEPENDS_HOST: i686-pc-linux-gnu
+      DEPENDS_CC: gcc -m32
+      DEPENDS_CXX: g++ -m32
 
     steps:
       - name: Checkout
@@ -1433,26 +1464,44 @@ jobs:
           key: ${{ github.job }}-ccache-${{ github.run_id }}
           restore-keys: ${{ github.job }}-ccache-
 
+      - name: Compute depends cache key (in container)
+        id: depends-id
+        run: |
+          out=$(docker exec -e DEPENDS_CC -e DEPENDS_CXX "${CONTAINER_NAME}" bash -eu -c '
+            env -u CC -u CXX make --no-print-directory -C depends \
+              HOST='"${DEPENDS_HOST}"' \
+              CC="${DEPENDS_CC}" CXX="${DEPENDS_CXX}" print-final_build_id
+          ')
+          build=${out#final_build_id=}
+          case ${build} in '' | *[!0-9a-f]*) echo "::error::No depends build id: ${out}"; exit 1 ;; esac
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+
+      # As in linux-cmake: cache the finished packages. A matrix job builds the
+      # same host with other options, hence the job name in the key.
       - name: Restore depends cache
+        id: depends-cache
         uses: actions/cache/restore@v5
         with:
-          path: depends/${{ env.DEPENDS_HOST }}
-          key: depends-${{ env.DEPENDS_HOST }}-${{ hashFiles('depends/**') }}
-          restore-keys: depends-${{ env.DEPENDS_HOST }}-
+          path: depends/built
+          key:
+            depends-built-${{ github.job }}-${{ env.DEPENDS_HOST }}-${{
+            steps.depends-id.outputs.build }}
+          restore-keys: depends-built-${{ github.job }}-${{ env.DEPENDS_HOST }}-
 
       - name: Build depends (in container)
         run: |
-          docker exec "${CONTAINER_NAME}" bash -eu -c '
+          docker exec -e DEPENDS_CC -e DEPENDS_CXX "${CONTAINER_NAME}" bash -eu -c '
             env -u CC -u CXX make -C depends \
               HOST='"${DEPENDS_HOST}"' \
-              CC="gcc -m32" CXX="g++ -m32"
+              CC="${DEPENDS_CC}" CXX="${DEPENDS_CXX}"
           '
 
       - name: Save depends cache
+        if: steps.depends-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
-          path: depends/${{ env.DEPENDS_HOST }}
-          key: depends-${{ env.DEPENDS_HOST }}-${{ hashFiles('depends/**') }}
+          path: depends/built
+          key: ${{ steps.depends-cache.outputs.cache-primary-key }}
 
       - name: Configure (in container)
         # ${GITHUB_WORKSPACE} is a runner-side env var that is not set
