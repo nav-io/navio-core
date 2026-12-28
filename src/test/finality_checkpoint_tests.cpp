@@ -15,8 +15,7 @@
 
 BOOST_FIXTURE_TEST_SUITE(finality_checkpoint_tests, BasicTestingSetup)
 
-// Pins the mainnet finality checkpoints, minimum chain work and assumed-valid
-// block baked into this release, so an accidental edit shows up as a test
+// Pins the mainnet finality checkpoints and minimum chain work baked into this release, so an accidental edit shows up as a test
 // failure instead of a node that rejects the real chain.
 BOOST_AUTO_TEST_CASE(mainnet_values_are_pinned)
 {
@@ -44,9 +43,9 @@ BOOST_AUTO_TEST_CASE(mainnet_values_are_pinned)
         BOOST_CHECK_EQUAL(it->second.GetHex(), hash);
     }
 
-    // The assumed-valid block is the highest checkpoint, and the minimum chain
-    // work is that block's chainwork.
-    BOOST_CHECK_EQUAL(consensus.defaultAssumeValid, consensus.finalityCheckpoints.rbegin()->second);
+    // No default assumed-valid block: PoS proofs are checked for every block.
+    // The minimum chain work is the highest checkpoint's chainwork.
+    BOOST_CHECK(consensus.defaultAssumeValid.IsNull());
     BOOST_CHECK_EQUAL(consensus.nMinimumChainWork.GetHex(), "000000000000000000000000000000000000000000000011432e9381ed9a9fd3");
 }
 
