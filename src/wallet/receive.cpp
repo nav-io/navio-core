@@ -647,6 +647,31 @@ bool IsOutputCoveredByWalletTx(const CWallet& wallet, const COutPoint& outpoint)
     return wtx != nullptr && (wtx->isConfirmed() || wtx->InMempool());
 }
 
+std::vector<bool> CoverReturnOutputs(const CWallet& wallet, const CWalletTx& wtx)
+{
+    AssertLockHeld(wallet.cs_wallet);
+    const auto& vout = wtx.tx->vout;
+    std::vector<bool> ret(vout.size(), false);
+    // Only an output carrying the cover memo can be a return. Checking for
+    // one first skips looking up the inputs, which costs a scalar
+    // multiplication each, for almost every transaction.
+    bool has_memo{false};
+    for (uint32_t i = 0; i < vout.size() && !has_memo; ++i) {
+        has_memo = vout[i].HasBLSCTRangeProof() && wtx.GetBLSCTRecoveryData(i).message == blsct::COVER_CANDIDATE_MEMO;
+    }
+    if (!has_memo) return ret;
+    // An output the tx also spends (an intermediate of a merged block tx) is
+    // one of the coins matched against, never a return, as in
+    // CWallet::AddToWalletIfInvolvingMe() and CachedTxGetAmounts().
+    const std::set<uint256> spent_in_tx{OutputsSpentInTx(*wtx.tx)};
+    OwnSpentCoins own_spent{GetOwnSpentCoins(wallet, *wtx.tx)};
+    for (uint32_t i = 0; i < vout.size() && !own_spent.empty(); ++i) {
+        if (spent_in_tx.contains(wtx.tx->GetOutputId(i).ToUint256())) continue;
+        ret[i] = vout[i].HasBLSCTRangeProof() && OutputIsCoverReturn(wallet, vout[i], wtx.GetBLSCTRecoveryData(i), own_spent);
+    }
+    return ret;
+}
+
 bool CachedTxIsTrusted(const CWallet& wallet, const CWalletTx& wtx)
 {
     std::set<uint256> trusted_parents;

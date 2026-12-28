@@ -12,6 +12,7 @@
 
 #include <set>
 #include <utility>
+#include <vector>
 
 namespace wallet {
 isminetype InputIsMine(const CWallet& wallet, const CTxIn& txin) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
@@ -91,6 +92,14 @@ bool TxTrustCoversOutput(const CWallet& wallet, const CWalletTx& wtx, const uint
  * has a CWalletTx at all.
  */
 bool IsOutputCoveredByWalletTx(const CWallet& wallet, const COutPoint& outpoint) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
+
+/**
+ * Which outputs of `wtx` return a served cover candidate of ours: the coin
+ * coming back to its own subaddress, not a new receipt (see
+ * OutputIsCoverReturn()). An output-storage row records the same answer as
+ * CWalletOutput::fCoverReturn.
+ */
+std::vector<bool> CoverReturnOutputs(const CWallet& wallet, const CWalletTx& wtx) EXCLUSIVE_LOCKS_REQUIRED(wallet.cs_wallet);
 
 struct Balance {
     CAmount m_mine_trusted{0};           //!< Trusted, at depth=GetBalance.min_depth or more
