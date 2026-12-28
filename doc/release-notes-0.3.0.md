@@ -12,6 +12,24 @@ Please report bugs using the issue tracker at GitHub:
 
   <https://github.com/nav-io/navio-core/issues>
 
+Upgrade before mainnet height 132300
+====================================
+
+This release activates a new consensus rule on mainnet at block height
+**132300**, expected around **2027-01-15** (block spacing drifts, so the date
+is approximate). From that height, the coinbase of every proof-of-stake block
+must commit to the `phi` of the block's proof of stake, so that the block hash
+binds the full proof (see [Consensus](#consensus)).
+
+- **Stakers must upgrade both `naviod` and `navio-staker` before height
+  132300.** From that height, upgraded nodes reject proof-of-stake blocks
+  without the commitment with `bad-cb-pos-phi-commitment-missing`, so a staker
+  still running an older release stops producing accepted blocks.
+- Older nodes still accept blocks that carry the commitment (to them it is an
+  ordinary unspendable output), so blocks from upgraded stakers stay valid to
+  them. They do not enforce the rule, though: upgrade every node.
+- On testnet and signet the rule is not scheduled and stays dormant.
+
 How to Upgrade
 ==============
 
@@ -24,6 +42,8 @@ restart it together with the node.
 Before upgrading, read the [breaking changes](#breaking-changes) below. In
 particular:
 
+- Stakers have to run this release's `naviod` and `navio-staker` before
+  mainnet height 132300 (see [above](#upgrade-before-mainnet-height-132300)).
 - A wallet that uses an external signer can no longer be loaded, and `naviod`
   refuses to start if such a wallet is listed with `-wallet` or in the
   load-on-startup list. Unload it first (see [Wallet](#wallet)).
@@ -82,6 +102,13 @@ Breaking changes
 These changes can break existing scripts, integrations and configurations.
 Details are in the sections below.
 
+- **Consensus, mainnet flag day at height 132300 (around 2027-01-15):**
+  proof-of-stake blocks must commit to their proof's `phi` in the coinbase.
+  Stakers must upgrade `naviod` and `navio-staker` before that height.
+  Third-party stakers that build blocks from `getblocktemplate` must send the
+  new `phicommit` rule and add the commitment output (see
+  [Consensus](#consensus) and
+  [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker)) (#853).
 - **Removed RPCs:**
   - all PSBT RPCs: `analyzepsbt`, `combinepsbt`, `converttopsbt`, `createpsbt`,
     `decodepsbt`, `descriptorprocesspsbt`, `finalizepsbt`, `joinpsbts`,
@@ -123,6 +150,13 @@ Details are in the sections below.
     (the old name is a deprecated alias).
   - `gettxoutproof` without `-txindex` has a new error text; `scanblocks` and
     `scantxoutset` refuse BLSCT addresses.
+  - The BLSCT spend, token, swap and staking RPCs fail with `RPC_WALLET_ERROR`
+    (-4) on an audit-key (watch-only) wallet and with
+    `RPC_WALLET_UNLOCK_NEEDED` (-13) on a locked wallet, instead of other
+    errors (#840).
+  - `getblsctrecoverydatawithnonce` reports the carrying transaction under
+    `txid` instead of repeating the output id, and fails on an unknown id with
+    error code -8 instead of -22 (#843).
 - **Removed and changed startup options:** `-signer` is removed (an invalid
   parameter on the command line); `-checkpoints` has no effect; `-signet` now
   requires `-signetchallenge`; `-p2pmsgstoresize` is split into per-scope
@@ -141,10 +175,35 @@ Details are in the sections below.
   (`-blsctpadoutputs`, default on), so exact-amount sends, sweeps and
   subtract-fee sends pay one extra output's fee and can leave zero-value coins
   in the wallet.
-- **P2P:** the `getoutputdata` message is removed.
+- **P2P:** the `getoutputdata` message is removed. The regular P2P port now
+  also accepts WebSocket connections by default; turn this off with
+  `-p2pws=0` (#824).
 - **Testnet** no longer has fixed seeds; connect with `-addnode`, `-seednode`
   or `-connect`.
 - `navio-wallet create` now exits non-zero on failure.
+
+Consensus
+---------
+
+- Proof-of-stake blocks can be required to commit to their proof's `phi`
+  (the set-membership image point of `posProof`) in the coinbase, so that the
+  block hash binds the full proof. The rule has an activation height,
+  `nPoSPhiCommitmentHeight`. **On mainnet it activates at height 132300,
+  expected around 2027-01-15** (block spacing drifts, so the date is
+  approximate). It is not set on testnet or signet, where it stays dormant. On
+  `blsctregtest` it is active from genesis, and `-posphicommitheight=<n>`
+  (debug option, `blsctregtest` only) moves it. (#853)
+- From the activation height, the coinbase of a proof-of-stake block must
+  carry exactly one zero-value output, with no BLSCT data, whose
+  `scriptPubKey` is the 38-byte script `OP_RETURN 0x24 "phic" H`, where
+  `H = SHA256d(0x18 "NAVIO_POS_PHI_COMMITMENT" || phi)` over the compact-size
+  length-prefixed tag and the 48-byte compressed `phi`. The output is not
+  signed and does not change the coinbase balance. Older nodes see it as an
+  ordinary unspendable output, so they accept blocks that carry it. (#853)
+- Upgraded nodes reject proof-of-stake blocks above the activation height
+  that lack the commitment with `bad-cb-pos-phi-commitment-missing`. Stakers
+  must upgrade `naviod` and `navio-staker` before it; see
+  [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker). (#853)
 
 P2P and network changes
 -----------------------
@@ -244,6 +303,52 @@ P2P and network changes
   base64-encoded 16-byte nonce, as RFC 6455 requires, and answers anything else
   with HTTP 400. `-p2pwsbind` gets the same bad-port warning as `-bind`, and the
   `-listen=0` error names `-p2pwsbind` when it is set (#539).
+- **WebSocket on the P2P port.** `naviod` now also accepts WebSocket P2P
+  connections on its regular P2P port (onion binds included), so browser-based
+  clients can connect without a separate listener. The node tells WebSocket
+  clients apart from v1 and v2 peers by their first bytes (`GET ` for the HTTP
+  upgrade request). This is on by default and can be turned off with the new
+  `-p2pws=0` option. The P2P port is advertised with `NODE_P2P_WS` and
+  `wsendpoint` when a P2P listener that accepts WebSocket is not
+  loopback-only and neither `-p2pwsexternal` nor a non-loopback `-p2pwsbind`
+  names another endpoint; the port announced to a peer is the one of the
+  address the node advertises to it, so `-externalip` with a port and NAT-PMP
+  mappings carry over. `-p2pwsbind` keeps working as before, and
+  `-p2pwsexternal` no longer requires it. See
+  `doc/p2p-encrypted-messaging.md` (#824).
+- A WebSocket peer never holds permissions. WebSocket is therefore not
+  offered on the P2P port on a `-whitebind` that grants any permissions, nor
+  to addresses that `-whitelist` grants permissions; those connections are
+  always plain P2P, and such a `-whitebind` port is never advertised as a
+  WebSocket endpoint. Use `-p2pwsbind` for WebSocket clients there. With
+  `-p2pwsexternal` naming a proxy in front of the P2P port, a `-whitelist`
+  entry covering loopback logs a startup warning (#824).
+- Browsers apply no same-origin policy to WebSocket, so any web page could
+  otherwise open a P2P session to a node on the visitor's own machine or LAN.
+  On the P2P port, upgrade requests that carry an `Origin` header (which
+  browsers always send) are therefore refused from loopback and private
+  addresses (everything that is not publicly routable: RFC 1918, link-local,
+  unique-local IPv6, CGNAT and so on), from CJDNS addresses, and from this
+  machine's own addresses, public ones included (a page dialling the
+  machine's public IPv6 address connects from it). A browser on another LAN
+  device with its own public IPv6 address cannot be told apart from a public
+  peer. Most clients that are not browsers send no `Origin` and are
+  unaffected. The new `-p2pwsallowlocalorigin` option accepts them anyway,
+  e.g. for a reverse proxy on the same machine or LAN that forwards browsers
+  to the P2P port, for browsers reaching an onion bind through Tor, or for a
+  non-browser client on a local address that sends `Origin`. It does not
+  affect `-p2pwsbind`, which is opt-in already (#824).
+- On the P2P port a refused or malformed upgrade request is closed without a
+  reply, rather than with `400 Bad Request`, so a plain HTTP probe gets no
+  HTTP answer. A complete, valid upgrade request is still answered with
+  `101 Switching Protocols`. `-p2pwsbind` listeners still answer `400` (#824).
+- Several WebSocket pings that arrive in one read are answered with a single
+  pong (for the last of them, as RFC 6455 allows) and one write, so a ping
+  flood no longer costs a `send()` per ping. This applies to `-p2pwsbind`
+  listeners too (#824).
+- Outbound v2 (BIP324) connections never open with a key encoding that starts
+  with `GET `, so a responder accepting WebSocket on its P2P port can never
+  mistake them for a WebSocket client (#824).
 - A peer that reads so slowly that the node's send buffer to it stays above
   `-maxsendbuffer` for 20 minutes is now disconnected. On platforms
   without `poll()` (Windows, macOS), the socket of a peer whose receiving is
@@ -252,6 +357,11 @@ P2P and network changes
   other peers sharing that address (for example clearnet peers reaching the
   node through the same Tor exit, or WebSocket peers behind one reverse proxy)
   are no longer dropped with it (#772).
+- A proof-of-stake block that arrives before its parent is stored and checked
+  once the parent arrives. If the same block hash arrived again in the
+  meantime, the node forgot which peer had sent the stored copy, so nobody was
+  penalised when it failed. The first sender is now remembered until the
+  stored block is checked (#851).
 - The Tor control connection no longer uses libevent. Failed connection
   attempts are logged as warnings only when Tor control is configured
   (`-listenonion`, `-torcontrol` or `-torpassword`), and at debug level
@@ -377,6 +487,21 @@ is a consensus change.
   After a reorg, mempool transactions whose token predicates no longer hold
   (for example a mint of a token whose creation the reorg undid) are evicted as
   well (#609).
+- When a block on a BLSCT chain is disconnected, the transactions it confirmed
+  now go back to the mempool one by one. Before, the node put back the single
+  combined transaction the block held, and if the mempool refused it, every
+  transaction in it was dropped, along with the unconfirmed transactions that
+  spent their outputs. This happened when one transaction in the block spent
+  another's output, when the combined transaction was over the standard size
+  limit, and when the new chain had confirmed only some of them. The node
+  knows what a block's combined transaction was built from when those
+  transactions were still held in its mempool as the block arrived, and only
+  for recent blocks (bounded by `MAX_REORG_COMPONENT_LISTS` = 100 blocks and
+  `MAX_REORG_COMPONENT_BYTES` = 20 MB of serialized transactions, roughly
+  50–60 MB in memory). It forgets on restart. When it did not know every
+  transaction, it puts the combined transaction back, as before. For how
+  wallets show such a reorg, see
+  [BLSCT wallet](#aggregated-sends-and-merged-block-transactions) (#858).
 
 Mining
 ------
@@ -436,6 +561,13 @@ Block and transaction handling and chainstate
 - Undo data for BLSCT blocks no longer reserves space for the full range proofs
   it does not store, so rev files no longer have unused gaps and pruning no
   longer overcounts their size (#559).
+- The node no longer aborts, and connecting a block no longer fails, when the
+  operating system refuses to start a worker thread. The BLSCT worker pools
+  (including block signature verification, wallet output scanning and
+  multi-scalar multiplication) and the coin prefetch before a block is
+  connected carry on with the threads that did start. The prefetch's calling
+  thread now counts toward `-par`, so it starts one worker fewer than before.
+  Block validity is unchanged (#831, #836).
 
 - A proof-of-stake block is no longer rejected for good after a copy of it
   with a failing proof arrives first. A PoS block's hash covers only its
@@ -477,6 +609,27 @@ Indexes
 
 Proof of stake and navio-staker
 -------------------------------
+
+- **Upgrade `naviod` and `navio-staker` before mainnet height 132300**
+  (around 2027-01-15). From that height, upgraded nodes reject blocks without
+  the `phi` commitment (see [Consensus](#consensus)) with
+  `bad-cb-pos-phi-commitment-missing`, so a staker still running an older
+  release stops producing accepted blocks. Upgraded stakers' blocks remain
+  valid to older nodes. (#853)
+- `getblocktemplate` reports a new field, `pops_phi_commitment`. While it is
+  true, the request must include the `phicommit` rule (for example
+  `{"rules": ["phicommit"]}`), and the template's `rules` contain
+  `!phicommit`. A staker that does not send the rule gets an error from
+  `getblocktemplate` instead of a template. `navio-staker` sends it and adds
+  the commitment. Third-party stakers that build blocks from
+  `getblocktemplate` must append the output described under
+  [Consensus](#consensus), then recompute `eta_fiat_shamir` over the changed
+  transactions before building the proof. See the `getblocktemplate` help for
+  the exact steps. (#853)
+- A node that is upgraded only after the activation height has connected the
+  blocks above it without enforcing the rule, and does not check them again.
+  Restart it with `-reindex-chainstate` to reconnect them under the rule.
+  (#853)
 
 - `navio-staker` now takes turns between the commitments it stakes, in wallet
   mode and in `-delegated` mode. Each cycle it starts with the commitment after
@@ -726,7 +879,26 @@ BLSCT wallet
 
   A conflict is still possible with a transaction accepted while the send is
   on its way out, or already mined in a block the wallet has not processed
-  (#838).
+  (#838). `acceptquotewallet`, `replyquote`, `broadcastorder` and the cover
+  candidates the wallet serves now leave such coins out as well (#861).
+- When a block is disconnected and its transactions go back to the mempool one
+  by one (see [Mempool policy](#mempool-policy)), until they confirm again:
+  - a wallet with `storage_output=false` can list the block's combined
+    transaction next to the returned ones, and after a restart its change may
+    show as pending;
+  - a wallet restored from its seed that stores outputs only (the default)
+    keeps only the combined transaction as its record of a returned send, so
+    `gettransaction` does not find the send by its own txid. Its change shows
+    as pending until it confirms. If the next block confirms everything the
+    combined transaction held, the combined one stays the only record
+    afterwards too;
+  - received totals with `minconf=0` can count a returned receive twice;
+  - a swap in a `storage_output=false` wallet can show the swap's whole fee as
+    its own, and can keep showing it if a block with other transactions
+    confirms it.
+
+  `abandontransaction` on a block's combined transaction no longer stops the
+  node when an unconfirmed transaction spends one of its outputs (#858).
 
 ### Conflicts and output storage
 
@@ -805,6 +977,12 @@ BLSCT wallet
   input and return it as change. While such a mint was unconfirmed the held
   tokens moved with it, and if it was never mined `gettokenbalance` reported 0
   although the earlier mint was confirmed. Mints now spend native coins only.
+- `minttoken`, `mintnft`, `sendtokentoblsctaddress` and
+  `sendnfttoblsctaddress` no longer fail with "Not enough funds available"
+  (-6) when the wallet holds one of its own imported custom-script (HTLC)
+  outputs worth at least 1 NAV. Such outputs are no longer treated as
+  spendable when the wallet selects coins, and the native coins for the fee
+  are gathered from every available coin (#863).
 - `gettransaction` and `listtransactions` now report a swap taken with
   `acceptquotewallet` with a `fee` of 0 and an `amount` of the full sell cost,
   on the transaction and on its `send` entry. The maker's half funds the whole
@@ -959,6 +1137,25 @@ Wallet
   legacy wallet. If such a file is one of the node's startup wallets, the node
   does not start: remove or replace the file, or drop its `wallet=` setting.
   Restore the wallet from its mnemonic or seed, or from a backup (#825).
+- A wallet file with wallet flags but no keys, which an interrupted wallet
+  creation can also leave behind (for example of `createwallet` with
+  `blsct=false`), no longer crashes `naviod`. `loadwallet` and `restorewallet`
+  now return an error, on every chain, and write no keys or flags to the file.
+  If such a file is one of the node's startup wallets, the node does not
+  start: remove or replace the file, or drop its `wallet=` setting. Blank
+  wallets and wallets with private keys disabled are unaffected (#839).
+- BLSCT wallets answer balance and listing RPCs much faster on large
+  wallets. `getwalletinfo`, `getbalances`, `listblsctunspent`,
+  `liststakingrewards`, `listaddressgroupings`, `listreceivedbyaddress` and
+  `listsinceblock` no longer re-derive the ownership keys of every output on
+  every call, and use the amounts already stored for outputs instead of
+  recovering them again. `listtransactions` builds only the entries in the
+  requested `count`/`skip` window (#829).
+- Loading a BLSCT wallet is faster: stored transactions are no longer
+  subgroup-checked point by point, as their ids vouch for them. Loading now
+  also derives the ownership keys of the wallet's outputs once, in parallel
+  on up to `-par` threads, so the first RPCs after startup are fast too;
+  the debug log reports how long that took (#829).
 
 Updated RPCs
 ------------
@@ -1063,7 +1260,50 @@ confidential transaction through `sendtoblsctaddress`.
   On a view-only BLSCT wallet it fails with "Error: Private keys are disabled
   for this wallet".
 
+### Watch-only, locked and non-BLSCT wallets
+
+- On an audit-key (watch-only) BLSCT wallet, `createtoken`, `createnft`,
+  `minttoken`, `mintnft`, `consolidate`, `signblsctoutput`, `aggregatesend`,
+  `replycandidate`, `broadcastorder`, `replyquote`, `acceptquotewallet`,
+  `stakelock`, `delegatestake`, `stakeunlock`, `redelegatestake` and
+  `compounddelegations` now fail with `RPC_WALLET_ERROR` (-4) and a message
+  saying it has no private spend key, before doing anything else. They used to
+  fail with other errors such as "Not enough funds available" or "Private keys
+  are disabled", `consolidate` returned an empty list, `compounddelegations`
+  could return null, and the staking calls could add address book entries
+  first (#840).
+- `listblsctunspent` now reports `spendable` and `signable` as false for every
+  output of such a wallet. `createblsctrawtransaction` and
+  `fundblsctrawtransaction` still accept these outputs for cold signing, so a
+  client building an unsigned transaction must not filter them on `spendable`
+  (#840).
+- `aggregatesend`, `sendtoaddress`, `sendtoblsctaddress` and the token and NFT
+  sends no longer crash the node when called on a non-BLSCT wallet without
+  BLSCT keys. A non-BLSCT wallet is refused with `RPC_WALLET_ERROR` (-4)
+  (#840).
+- On a locked wallet, `createtoken`, `createnft`, `minttoken`, `mintnft`,
+  `aggregatesend`, `broadcastorder`, `replyquote`, `deriveblsctspendingkey` and
+  `getblsctseed` now fail with `RPC_WALLET_UNLOCK_NEEDED` (-13). They used to
+  fail with internal errors, report insufficient funds or blame the address,
+  and `replyquote` discarded the pending request (#840).
+- On a locked wallet, `stakelock`, `delegatestake`, `stakeunlock`,
+  `redelegatestake` and `compounddelegations` now ask to unlock before writing
+  address book entries. `compounddelegations` fails with
+  `RPC_WALLET_UNLOCK_NEEDED` (-13) even when there is nothing to compound,
+  where it used to return null (#840).
+
 ### Transaction history and balances
+
+- Destinations added with `importblsctdestination` are now reported by
+  `listreceivedbyaddress` and `listreceivedbylabel` when watch-only addresses
+  are included, under their import label, and are accepted by
+  `getreceivedbyaddress` and `getreceivedbylabel` (#835).
+- `getreceivedbyaddress` and `getreceivedbylabel` have no watch-only option and
+  always count watched destinations, so an existing total can grow:
+  `getreceivedbylabel ""` includes those imported without a label (#835).
+- `listreceivedbyaddress` and `listreceivedbylabel` no longer crash the node on
+  a wallet without BLSCT keys that watches a script which confidential outputs
+  pay (#841).
 
 - `gettransaction` now reports the correct top-level `amount` and `fee` for
   BLSCT transactions the wallet sent. It used to compute the fee as inputs
@@ -1190,6 +1430,34 @@ confidential transaction through `sendtoblsctaddress`.
   lists separately, and to count coins the address filter then dropped, so
   `maximumCount: 1` could list two coins, or none for an address that held
   some (#712, #724).
+- A BLSCT wallet storing outputs (`storage_output=true`) now includes
+  watch-only coins in `listunspent`, as other wallets do. They are not
+  spendable (#835).
+- `listunspent` now reports `address` and `label` for coins of destinations
+  added with `importblsctdestination`, under their import label, and filtering
+  by such an address returns them (#841).
+- `listunspent` reports `solvable: true` for the wallet's own BLSCT coins in
+  every wallet. It reported `false` for coins listed from a stored transaction:
+  all of them in wallets storing full transactions (`storage_output=false`),
+  and in wallets storing outputs those such as the change of their own sends.
+  Watch-only BLSCT coins stay not solvable (#841).
+- `getblsctrecoverydata` and `getblsctrecoverydatawithnonce` accept, on an
+  output-storage wallet (`storage_output=true`), the `txid` of a transaction
+  the wallet does not hold but whose outputs it has stored, such as the `txid`
+  the listing RPCs show for a received output. They list every stored output
+  that records that transaction, own change included, which `gettransaction`
+  does not count. A stored output does not keep its index in the transaction,
+  so its `vout` is 0, also when looked up by output id. Such a `txid` refuses
+  a `vout` argument: pass the output's id to get one output (#843).
+- `getblsctrecoverydatawithnonce`, given an output id, reports the transaction
+  carrying the output under `txid`. It used to repeat the output id, which it
+  still does for a stored output whose transaction is not known. The reported
+  `txid` can be one `gettransaction` refuses, such as the block transaction
+  holding the change of a send the staker merged into it; the output id still
+  works there (#843).
+- `getblsctrecoverydatawithnonce`, given an unknown 64-character id, now fails
+  with "Transaction or outpoint not found in wallet" (error code -8) instead of
+  "Transaction decode failed" (error code -22) (#843).
 
 ### Raw transactions, tokens and RFQ
 
@@ -1231,6 +1499,23 @@ confidential transaction through `sendtoblsctaddress`.
   log. A failure before anything is sent still raises an error as before. A
   short result therefore no longer always means the wallet ran out of outputs
   to merge. Calling `consolidate` again reports the error if it persists.
+- A `replyquote` that fails, for instance because the wallet holds too little
+  of the token it would pay, now leaves the request pending, so it can be
+  retried by hand until it expires or, when the list of pending requests is
+  full, a newer request takes its place. Before, the failure discarded it and
+  a retry reported "no pending request with that uuid".
+  `listpendingquoterequests` no longer lists expired requests (#850).
+- `navio-p2pmsg` still answers each request only once. A request whose reply
+  failed stays pending and the daemon passes over it; answer it with
+  `replyquote`. While the wallet is locked or not loaded, it tries none. A
+  request with an invalid reply key is ignored (#850).
+- A broadcast that is refused without a reason, from `acceptquotewallet`,
+  `aggregatesend` or an ordinary send, now says why, such as "Transaction
+  already in block chain" (#850).
+- `acceptquotewallet`, `broadcastorder` and `replyquote` now fail with the
+  wallet's own error (-12) when the wallet refuses a new address for the swap
+  half, as `getnewaddress` and `stakelock` do, instead of stopping the node
+  (#849).
 
 ### Staking
 
@@ -1294,6 +1579,9 @@ confidential transaction through `sendtoblsctaddress`.
 - `getpeerinfo` reports `ws_port`, and `ws_url` when one was announced, for
   peers that announced a WebSocket listener with `wsendpoint` (see
   [P2P and network changes](#p2p-and-network-changes)) (#496).
+- `getblocktemplate` reports a new field, `pops_phi_commitment`, and while it
+  is true requires the `phicommit` rule in the request (see
+  [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker)) (#853).
 
 ### Other
 
@@ -1386,6 +1674,12 @@ Startup options
 - `-p2pwsexternal=<url>`: the public `ws://` or `wss://` URL of the
   WebSocket listener (`-p2pwsbind`, or the P2P port with `-p2pws`) when it
   sits behind a reverse proxy.
+- `-p2pws` (default `1`): also accept WebSocket P2P connections on the
+  regular P2P port (see
+  [P2P and network changes](#p2p-and-network-changes)) (#824).
+- `-p2pwsallowlocalorigin` (default off): accept WebSocket upgrade requests
+  that carry an `Origin` header from loopback, private, CJDNS and the
+  machine's own addresses on the P2P port (#824).
 - `-blsctpadoutputs` (wallet, default `1`): always give an ordinary BLSCT send
   a change output (see [BLSCT wallet](#transaction-shape)).
 - `navio-staker -signetblockkey=<hex>`: the key that signs each staked block on
@@ -1620,7 +1914,9 @@ Tests and other
 - Output ids are now computed once per transaction and reused on the block,
   mempool and wallet paths (#484, #538).
 - `blsctregtest` accepts `-blsctlastpowheight=<n>` to move the last
-  proof-of-work height (#827).
+  proof-of-work height (#827), and `-posphicommitheight=<n>` to move the
+  activation height of the proof-of-stake `phi` commitment, which is active
+  from genesis there (#853).
 
 Credits
 =======
