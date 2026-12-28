@@ -265,18 +265,14 @@ jobs:
             -DWITH_ZMQ=ON
 
       - name: Build
-        run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+        run: |
+          # Count only this build's hits, and note when it began for the trim.
+          ccache --zero-stats
+          echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
 
-      - name: Smoke test binaries
-        # Reproduces aguycalled's macOS rpath regression class: catches
-        # dyld load failures (`@rpath/libevent_pthreads-*.dylib not loaded`,
-        # missing LC_RPATH) that ctest masks because it only execs
-        # test_navio, not the production binaries.
-        run: ci/smoke_test_binaries.sh build
-
-      - name: Run unit tests
-        working-directory: build
-        run: ctest -j"$(sysctl -n hw.ncpu)" --output-on-failure
+      - name: Trim Ccache cache
+        run: ci/trim_ccache.sh "${CCACHE_BUILD_START}"
 
       - name: Save Ccache cache
         uses: actions/cache/save@v5
@@ -288,6 +284,17 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           # https://github.com/actions/cache/blob/main/tips-and-workarounds.md#update-a-cache
           key: ${{ github.job }}-ccache-${{ github.run_id }}
+
+      - name: Smoke test binaries
+        # Reproduces aguycalled's macOS rpath regression class: catches
+        # dyld load failures (`@rpath/libevent_pthreads-*.dylib not loaded`,
+        # missing LC_RPATH) that ctest masks because it only execs
+        # test_navio, not the production binaries.
+        run: ci/smoke_test_binaries.sh build
+
+      - name: Run unit tests
+        working-directory: build
+        run: ctest -j"$(sysctl -n hw.ncpu)" --output-on-failure
 
   win64-native:
     name: 'Win64 native, VS 2022 (CMake)'
@@ -1199,7 +1206,21 @@ jobs:
           cmake -B build -G Ninja $toolchain_arg $init_cache_arg ${{ matrix.cmake_flags }}
 
       - name: Build
-        run: cmake --build build
+        run: |
+          # Count only this build's hits, and note when it began for the trim.
+          ccache --zero-stats
+          echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+          cmake --build build
+
+      - name: Trim Ccache cache
+        run: ci/trim_ccache.sh "${CCACHE_BUILD_START}"
+
+      - name: Save Ccache cache
+        if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
       - name: Smoke test binaries
         # Runs `-version` on each built navio binary (or `file` for cross
@@ -1356,13 +1377,6 @@ jobs:
           build/test/fuzz/test_runner.py -j"$(nproc)" -l DEBUG \
             "${DIR_FUZZ_IN}" --empty_min_time=60
 
-      - name: Save Ccache cache
-        if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
-
   # i686-centos lives in its own job because the centos container needs:
   #   1) --network=host  (for working ::1; GHA's auto github_network_<id>
   #      bridge has no IPv6 wired, and `network` is not accepted on
@@ -1464,7 +1478,7 @@ jobs:
         id: ccache-cache
         uses: actions/cache/restore@v5
         with:
-          path: ${{ env.RUNNER_TEMP }}/ccache_dir
+          path: ${{ runner.temp }}/ccache_dir
           key: ${{ github.job }}-ccache-${{ github.run_id }}
           restore-keys: ${{ github.job }}-ccache-
 
@@ -1522,7 +1536,23 @@ jobs:
           '
 
       - name: Build (in container)
-        run: docker exec "${CONTAINER_NAME}" cmake --build build
+        run: |
+          # Count only this build's hits, and note when it began for the trim.
+          docker exec "${CONTAINER_NAME}" ccache --zero-stats
+          echo "CCACHE_BUILD_START=$(date +%s)" >> "$GITHUB_ENV"
+          docker exec "${CONTAINER_NAME}" cmake --build build
+
+      - name: Trim Ccache cache (in container)
+        run:
+          docker exec "${CONTAINER_NAME}" ci/trim_ccache.sh
+          "${CCACHE_BUILD_START}"
+
+      - name: Save Ccache cache
+        if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/ccache_dir
+          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
       - name: Smoke test binaries (in container)
         run: docker exec "${CONTAINER_NAME}" ci/smoke_test_binaries.sh build
@@ -1557,13 +1587,6 @@ jobs:
         run: |
           docker stop "${CONTAINER_NAME}" || true
           docker rm "${CONTAINER_NAME}" || true
-
-      - name: Save Ccache cache
-        if: github.event_name != 'pull_request' && steps.ccache-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
-        with:
-          path: ${{ env.RUNNER_TEMP }}/ccache_dir
-          key: ${{ steps.ccache-cache.outputs.cache-primary-key }}
 
   # The ccache steps above save under `<job>[-<matrix.name>]-ccache-<run_id>`
   # because a cache key can never be overwritten, so every master push adds a
