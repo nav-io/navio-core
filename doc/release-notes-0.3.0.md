@@ -157,6 +157,10 @@ Details are in the sections below.
   - `getblsctrecoverydatawithnonce` reports the carrying transaction under
     `txid` instead of repeating the output id, and fails on an unknown id with
     error code -8 instead of -22 (#843).
+- **REST:** `/rest/getutxos` now returns HTTP 400 on BLSCT chains (mainnet,
+  testnet, signet), for every format and for both GET and POST. Its entries
+  carried no value there, since confidential outputs hide it. Other REST
+  endpoints are unchanged (#868).
 - **Removed and changed startup options:** `-signer` is removed (an invalid
   parameter on the command line); `-checkpoints` has no effect; `-signet` now
   requires `-signetchallenge`; `-p2pmsgstoresize` is split into per-scope
@@ -978,6 +982,15 @@ BLSCT wallet
   the block transaction, which `gettransaction` refuses unless that
   transaction also pays the wallet (#833).
 
+- On BLSCT wallets storing outputs (`storage_output=true`), `listtransactions`,
+  `listsinceblock`, `gettransaction`, `listreceivedbyaddress` and
+  `getreceivedbyaddress` now leave out the change of a send made by another
+  copy of the same wallet when it is mined in one block transaction with a
+  send of this wallet (#871).
+- A payment to a change address is now listed by `listtransactions`,
+  `listsinceblock` and `gettransaction` when the wallet still stores its range
+  proof, as it does for staked coins. It was hidden before (#871).
+
 ### Tokens, NFTs and swaps
 
 - `minttoken` and `mintnft` no longer spend the issuer's existing coins of the
@@ -1314,6 +1327,13 @@ confidential transaction through `sendtoblsctaddress`.
 - `listreceivedbyaddress` and `listreceivedbylabel` no longer crash the node on
   a wallet without BLSCT keys that watches a script which confidential outputs
   pay (#841).
+- `listtransactions`, `listpendingtransactions`, `listsinceblock` and
+  `gettransaction` now report the `address` and import `label` of a
+  destination added with `importblsctdestination` when watch-only is
+  included, in both storage modes, and set `involvesWatchonly` for such
+  receives in wallets storing full transactions. `listreceivedbyaddress` with
+  `include_watchonly=false` and `include_empty=true` no longer lists a watched
+  destination given a label with `setlabel` as an empty row (#870).
 
 - `gettransaction` now reports the correct top-level `amount` and `fee` for
   BLSCT transactions the wallet sent. It used to compute the fee as inputs
@@ -1451,6 +1471,9 @@ confidential transaction through `sendtoblsctaddress`.
   all of them in wallets storing full transactions (`storage_output=false`),
   and in wallets storing outputs those such as the change of their own sends.
   Watch-only BLSCT coins stay not solvable (#841).
+- `listunspent` now reports `spendable: false` for the coins of a wallet
+  created from an audit key, as `listblsctunspent` does. They stay
+  `solvable: true`, unlike watch-only coins (#869).
 - `getblsctrecoverydata` and `getblsctrecoverydatawithnonce` accept, on an
   output-storage wallet (`storage_output=true`), the `txid` of a transaction
   the wallet does not hold but whose outputs it has stored, such as the `txid`
@@ -1519,6 +1542,10 @@ confidential transaction through `sendtoblsctaddress`.
   failed stays pending and the daemon passes over it; answer it with
   `replyquote`. While the wallet is locked or not loaded, it tries none. A
   request with an invalid reply key is ignored (#850).
+- `sendquote` now claims the pending request while it sends, as `replyquote`
+  does, so the two cannot both answer one request. A failed send leaves the
+  request pending for a retry. The node remembers the last 4096 requests it
+  answered and ignores them when they are broadcast again (#872).
 - A broadcast that is refused without a reason, from `acceptquotewallet`,
   `aggregatesend` or an ordinary send, now says why, such as "Transaction
   already in block chain" (#850).
