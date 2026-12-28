@@ -168,9 +168,12 @@ BOOST_AUTO_TEST_CASE(commitment_required_by_height)
     BOOST_CHECK(!blsct::PosPhiCommitmentRequired(&prev, params));
 }
 
-BOOST_AUTO_TEST_CASE(dormant_on_public_networks)
+BOOST_AUTO_TEST_CASE(activation_heights_per_network)
 {
-    for (const auto chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::SIGNET}) {
+    // Mainnet flag day, approximately 2027-01-15.
+    BOOST_CHECK_EQUAL(CreateChainParams(*m_node.args, ChainType::MAIN)->GetConsensus().nPoSPhiCommitmentHeight, 132300);
+    // Still dormant on testnet and signet.
+    for (const auto chain : {ChainType::TESTNET, ChainType::SIGNET}) {
         BOOST_CHECK_EQUAL(CreateChainParams(*m_node.args, chain)->GetConsensus().nPoSPhiCommitmentHeight, std::numeric_limits<int>::max());
     }
     // Inert on regtest, where fBLSCT is false.

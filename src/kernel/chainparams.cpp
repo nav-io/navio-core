@@ -156,9 +156,15 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         consensus.fBLSCT = true;
         consensus.fPoPSHardened = true;
         consensus.nPoPSKernelV2Height = 0; // active from genesis
-        // Dormant: the activation height is scheduled separately, once stakers
-        // have upgraded (see Params::nPoSPhiCommitmentHeight).
-        consensus.nPoSPhiCommitmentHeight = std::numeric_limits<int>::max();
+        // Flag day: PoS blocks must commit to their proof's phi in the coinbase
+        // from height 132300 (see Params::nPoSPhiCommitmentHeight), chosen to
+        // land on approximately 2027-01-15. Derivation: anchored on the live
+        // mainnet tip height 120265 at time 1798461971 (2026-12-28 12:46 UTC),
+        // extrapolated over the ~18 day gap at the observed 128-130s/block PoS
+        // spacing (~12000 blocks) -> 132300, which lands within 2027-01-15 UTC
+        // anywhere in that range. Block spacing drifts, so treat the date as
+        // approximate.
+        consensus.nPoSPhiCommitmentHeight = 132300;
         consensus.nPePoSMinStakeAmount = 10000 * COIN;
         consensus.nBLSCTDefaultFee = BLSCT_DEFAULT_FEE;
         consensus.nStakedCommitmentLimit = 16;
