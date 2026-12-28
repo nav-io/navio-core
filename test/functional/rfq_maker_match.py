@@ -76,6 +76,14 @@ class RfqMakerMatchTest(BitcoinTestFramework):
         half.vout.append(CTxOut(0, b""))
         half_hex = half.serialize().hex()
 
+        # A failed sendquote (here, the BLS12-381 G1 identity point passes
+        # PublicKey::SetVch but is refused by Transport::Send) must release its
+        # claim and leave the pending request intact for a retry.
+        identity_key = "c0" + "00" * 47
+        assert_raises_rpc_error(-1, "p2pmsg send failed", maker.sendquote,
+                                uuid, identity_key, half_hex, TOKA, "", 500, 50, 1893456000)
+        assert_equal([q["uuid"] for q in maker.listpendingquoterequests()], [uuid])
+
         quote_id = maker.sendquote(uuid, p["reply_key"], half_hex, TOKA, "", 500, 50, 1893456000)
 
         # The pending match is consumed one-shot on the maker.

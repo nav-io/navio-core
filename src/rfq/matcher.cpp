@@ -157,12 +157,25 @@ void MatcherRegistry::ReleaseClaim(const uint256& uuid, uint64_t token)
     }
 }
 
+void MatcherRegistry::RecordAnswered(const uint256& uuid)
+{
+    if (!m_answered.insert(uuid).second) return;
+    m_answered_order.push_back(uuid);
+    while (m_answered_order.size() > MAX_ANSWERED_PENDING) {
+        m_answered.erase(m_answered_order.front());
+        m_answered_order.pop_front();
+    }
+}
+
 void MatcherRegistry::FinishClaim(const uint256& uuid, uint64_t token)
 {
     LOCK(m_mutex);
     if (token == 0) return;
     if (auto it = m_active.find(uuid); it != m_active.end() && it->second.claim == token) m_active.erase(it);
-    if (auto it = m_pending.find(uuid); it != m_pending.end() && it->second.claim == token) m_pending.erase(it);
+    if (auto it = m_pending.find(uuid); it != m_pending.end() && it->second.claim == token) {
+        m_pending.erase(it);
+        RecordAnswered(uuid);
+    }
 }
 
 MatcherRegistry::CancelResult MatcherRegistry::Cancel(const uint256& uuid)
@@ -197,6 +210,8 @@ void MatcherRegistry::AddPendingMatch(const RfqRequest& req, CAmount fill, CAmou
     // No quote can be sent to an invalid reply key, so ignore the request.
     if (!p2pmsg::Transport::IsValidRecipient(req.reply_key)) return;
     LOCK(m_mutex);
+    // Ignore re-broadcasts of requests we already answered.
+    if (m_answered.contains(req.uuid)) return;
     // Clamp an attacker-supplied expiry to a sane window BEFORE it is used as a
     // trim key: an unbounded expiry would make this entry immune to the
     // self-trim below and let junk requests permanently fill the map.
@@ -242,14 +257,23 @@ std::vector<MatcherRegistry::PendingMatch> MatcherRegistry::ListPendingMatches()
     return out;
 }
 
-std::optional<MatcherRegistry::PendingMatch> MatcherRegistry::TakePendingMatch(const uint256& uuid)
+MatcherRegistry::PendingClaimOutcome MatcherRegistry::ClaimPendingIfPresent(const uint256& uuid)
 {
     LOCK(m_mutex);
     auto it = m_pending.find(uuid);
-    if (it == m_pending.end()) return std::nullopt;
-    PendingMatch pm = it->second.match;
-    m_pending.erase(it);
-    return pm;
+    if (it == m_pending.end()) return {PendingClaimStatus::NotFound, 0};
+    if (it->second.claim != 0) return {PendingClaimStatus::AlreadyClaimed, 0};
+    if (it->second.match.req.expiry <= GetTime<std::chrono::seconds>().count()) {
+        return {PendingClaimStatus::NotFound, 0};
+    }
+    it->second.claim = ++m_last_claim;
+    return {PendingClaimStatus::Claimed, it->second.claim};
+}
+
+void MatcherRegistry::MarkPendingAnswered(const uint256& uuid)
+{
+    LOCK(m_mutex);
+    RecordAnswered(uuid);
 }
 
 std::optional<MatcherRegistry::PendingClaim> MatcherRegistry::ClaimPendingMatch(const uint256& uuid)
