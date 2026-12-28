@@ -238,16 +238,29 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
-        // Fresh mainnet: no historical chain to assume-valid yet. Bump both as
-        // mainnet history accumulates (see doc/release-process.md).
-        consensus.nMinimumChainWork = uint256{};
-        consensus.defaultAssumeValid = uint256{};
+        // Both at mainnet height 116000 (see doc/release-process.md), from
+        // getblockheader/getblockhash on two independent mainnet nodes that agreed.
+        consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000011432e9381ed9a9fd3");
+        consensus.defaultAssumeValid = uint256S("0xaa10edda9d226e52c1e537eb8e9ced306cb65b66e3835686996d8551d0be43b4"); // 116000
 
         // Finality checkpoints: populated per release. Any fork disagreeing
         // with these (height, hash) pairs is rejected regardless of
         // accumulated chain work. Closes the long-range-attack window.
+        // Hashes from getblockhash on two independent mainnet nodes that agreed
+        // at every height (release 0.3.0).
         consensus.finalityCheckpoints = {
-            // {height, uint256S("0x...")},
+            { 10000, uint256S("0x9a1abe99eb65ee7e07d03bbe179ec4e1914de7684d468c40ac3de828dce3e307")},
+            { 20000, uint256S("0x0ba463eb47a8052ee03bd66dc302ea2f190bf645836d9e9efec268d5357274a9")},
+            { 30000, uint256S("0xfa8af674a2b1c80f7175c677d30c146c5c951ad097ef2311e62db4126e3cc849")},
+            { 40000, uint256S("0xf47a25dba83449f1f604857dc0f5128d074e7fe0ad484f009d58035a82a21659")},
+            { 50000, uint256S("0x3972dbde74a768ac53283d0b5ee0215df79ad5803ced9f4fdc982db07b2a9ad0")},
+            { 60000, uint256S("0x50b9d443a59429815260dcdba61153dc8426b0916f309548e5ac869038b14647")},
+            { 70000, uint256S("0xca2cb282a74165e943df1d48091edd7375ff5703e72ac834dd4b3f79a65e0676")},
+            { 80000, uint256S("0xf9b4f812397bdd31e303f7de45f29377c60c2f672be91ffd1efd67371475305e")},
+            { 90000, uint256S("0x06ee50e62473913bf76e35530076dc03317edb778cbf08da3786876b85bd6b17")},
+            {100000, uint256S("0x04a66c3e530eacb99767e840e31823f12d404a9f3f12c76dc537204ed5154cba")},
+            {110000, uint256S("0x5d410dff3a934964c4a6909ddda7c77352556d449071cbc394c214a2d38e49b2")},
+            {116000, uint256S("0xaa10edda9d226e52c1e537eb8e9ced306cb65b66e3835686996d8551d0be43b4")},
         };
 
         /**
@@ -306,11 +319,11 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         };
 
         chainTxData = ChainTxData{
-            // Data from blocks.nav.io at mainnet height 3845
-            // (RPC: getchaintxstats 2048 c1d8ec3e9292be58d4b3d36de7ab97d899cba57ce6b808e9fa403bce8ad31167).
-            .nTime = 1783350480,
-            .nTxCount = 4018,
-            .dTxRate = 0.008305308125795311,
+            // Data from mainnet height 120314
+            // (RPC: getchaintxstats 4096 7aee6e7f83fc8022a15efabf35f6c86cf4d02809bc7edbbb7d59f8cfabfe4b97).
+            .nTime = 1798467728,
+            .nTxCount = 122223,
+            .dTxRate = 0.007840993695162522,
         };
         }
     };

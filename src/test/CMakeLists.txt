@@ -104,6 +104,7 @@ add_executable(test_navio
   denialofservice_tests.cpp
   descriptor_tests.cpp
   disconnected_transactions.cpp
+  finality_checkpoint_tests.cpp
   flatfile_tests.cpp
   fs_tests.cpp
   getarg_tests.cpp

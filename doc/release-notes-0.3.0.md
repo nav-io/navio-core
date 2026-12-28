@@ -185,6 +185,17 @@ Details are in the sections below.
 Consensus
 ---------
 
+- Mainnet now ships finality checkpoints: the block hashes at heights 10000,
+  20000, ... 110000 and 116000 are built into the release, and a node rejects
+  any chain whose block at one of those heights differs, however much
+  chain work it claims. This stops an alternative history from being built
+  from old staking keys and fed to a syncing node. The default assumed-valid
+  block and the minimum chain work are set to block 116000, so a node
+  syncing from scratch skips script and proof-of-stake checks for blocks
+  buried under it (as with `-assumevalid`; pass `-assumevalid=0` to check
+  everything) and does not treat itself as synced on a chain with less work.
+  Testnet and signet are unchanged.
+
 - Proof-of-stake blocks can be required to commit to their proof's `phi`
   (the set-membership image point of `posProof`) in the coinbase, so that the
   block hash binds the full proof. The rule has an activation height,
