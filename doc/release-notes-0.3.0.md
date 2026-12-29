@@ -17,17 +17,33 @@ Upgrade before mainnet height 132300
 
 This release activates a new consensus rule on mainnet at block height
 **132300**, expected around **2027-01-15** (block spacing drifts, so the date
-is approximate). From that height, the coinbase of every proof-of-stake block
-must commit to the `phi` of the block's proof of stake, so that the block hash
-binds the full proof (see [Consensus](#consensus)).
+is approximate) (#853, #879). From that height, the coinbase of every
+proof-of-stake block must commit to the `phi` of the block's proof of stake,
+so that the block hash fixes `phi`, and with it the block's kernel hash (see
+[Consensus](#consensus)). The rest of `posProof` stays outside the block hash.
 
 - **Stakers must upgrade both `naviod` and `navio-staker` before height
   132300.** From that height, upgraded nodes reject proof-of-stake blocks
   without the commitment with `bad-cb-pos-phi-commitment-missing`, so a staker
   still running an older release stops producing accepted blocks.
-- Older nodes still accept blocks that carry the commitment (to them it is an
-  ordinary unspendable output), so blocks from upgraded stakers stay valid to
-  them. They do not enforce the rule, though: upgrade every node.
+  - Only `naviod` upgraded: the old `navio-staker` does not send the
+    `phicommit` rule, so from that height `getblocktemplate` refuses it a
+    template and it produces no blocks.
+  - Only `navio-staker` upgraded: the old `naviod` does not ask for the
+    commitment, so the staker's blocks lack it and upgraded nodes reject
+    them.
+  - Do not downgrade a staker to an older release after height 132300: its
+    blocks are rejected the same way.
+- **Upgrade every node, not only stakers.** Older nodes still accept blocks
+  that carry the commitment (to them it is an ordinary unspendable output),
+  so blocks from upgraded stakers stay valid to them. But they do not enforce
+  the rule, so an older node can follow a chain that upgraded nodes reject.
+- **Upgrading after height 132300:** a node upgraded only after the
+  activation height has connected the blocks from it without enforcing the
+  rule, and does not check them again. Restart it once with
+  `-reindex-chainstate` to reconnect them under the rule. A pruned node
+  refuses `-reindex-chainstate`; use `-reindex` instead, which downloads the
+  pruned blocks again.
 - On testnet and signet the rule is not scheduled and stays dormant.
 
 How to Upgrade
@@ -70,20 +86,22 @@ This release does not change the wallet database format, but some data it
 writes is not understood by older releases:
 
 - Wallets record the wallet's own fee of merged block transactions and swaps as
-  an `ownfee` metadata entry. An older release shows it as an extra `ownfee`
-  field in `gettransaction` and `listtransactions` and reports the old fee
-  figures.
+  an `ownfee` metadata entry, and full-transaction wallets record the privacy
+  score of the transaction's coins as a `privbits` entry (#769). An older
+  release shows them as extra `ownfee` and `privbits` fields in
+  `gettransaction` and `listtransactions` and reports the old fee figures.
 - An older release does not detect the coin statistics index written by this
   release and silently extends it with the old coin hash. After downgrading,
   rebuild it by deleting `indexes/coinstats` in the network's data directory,
   or with `-reindex`. Upgrading again does not repair it; rebuild it the same
   way.
-- Output-storage wallets store two new fields with each output: whether it is
-  a served cover candidate's coin coming back (#678), and the `txid` of the
-  transaction that carries it (#818). An older release drops both from any
-  row it rewrites. Balances are not affected; the dropped `txid` is
-  restored from the block on the next load with this release, and a served
-  cover's coin may again show up as a `receive` entry.
+- Output-storage wallets store three new fields with each output: whether it
+  is a served cover candidate's coin coming back (#678), the `txid` of the
+  transaction that carries it (#818), and its privacy score (#769). An older
+  release drops them from any row it rewrites. Balances are not affected; the
+  dropped `txid` is restored from the block on the next load with this
+  release, a served cover's coin may again show up as a `receive` entry, and
+  a dropped privacy score is unknown until `rescanblockchain` is run.
 
 Compatibility
 =============
@@ -108,7 +126,8 @@ Details are in the sections below.
   Third-party stakers that build blocks from `getblocktemplate` must send the
   new `phicommit` rule and add the commitment output (see
   [Consensus](#consensus) and
-  [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker)) (#853).
+  [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker))
+  (#853, #879).
 - **Removed RPCs:**
   - all PSBT RPCs: `analyzepsbt`, `combinepsbt`, `converttopsbt`, `createpsbt`,
     `decodepsbt`, `descriptorprocesspsbt`, `finalizepsbt`, `joinpsbts`,
@@ -157,6 +176,13 @@ Details are in the sections below.
   - `getblsctrecoverydatawithnonce` reports the carrying transaction under
     `txid` instead of repeating the output id, and fails on an unknown id with
     error code -8 instead of -22 (#843).
+  - `listunspent` on a BLSCT wallet storing outputs includes watch-only coins
+    (#835).
+  - `getreceivedbyaddress`, `getreceivedbylabel`, `listreceivedbyaddress` and
+    `listreceivedbylabel` report NAV only and no longer count token or NFT
+    outputs (#837).
+  - `listblsctunspent` (#840) and `listunspent` (#869) report
+    `spendable: false` for the coins of an audit-key wallet.
 - **REST:** `/rest/getutxos` now returns HTTP 400 on BLSCT chains (mainnet,
   testnet, signet), for every format and for both GET and POST. Its entries
   carried no value there, since confidential outputs hide it. Other REST
@@ -197,14 +223,17 @@ Consensus
   set to block 116000, so a node syncing from scratch does not treat itself
   as synced on a chain with less work. There is still no default
   assumed-valid block: every block's proof of stake is checked during sync.
-  Testnet and signet are unchanged.
+  The checkpoints are checked when a header is first accepted, so a node
+  that already follows a different chain below height 116000 has to restart
+  with `-reindex` to drop it. Testnet and signet are unchanged.
 
 - Proof-of-stake blocks can be required to commit to their proof's `phi`
   (the set-membership image point of `posProof`) in the coinbase, so that the
-  block hash binds the full proof. The rule has an activation height,
+  block hash fixes `phi`, and with it the block's kernel hash. The rest of
+  `posProof` stays outside the block hash. The rule has an activation height,
   `nPoSPhiCommitmentHeight`. **On mainnet it activates at height 132300,
   expected around 2027-01-15** (block spacing drifts, so the date is
-  approximate). It is not set on testnet or signet, where it stays dormant. On
+  approximate) (#879). It is not set on testnet or signet, where it stays dormant. On
   `blsctregtest` it is active from genesis, and `-posphicommitheight=<n>`
   (debug option, `blsctregtest` only) moves it. (#853)
 - From the activation height, the coinbase of a proof-of-stake block must
@@ -214,8 +243,8 @@ Consensus
   length-prefixed tag and the 48-byte compressed `phi`. The output is not
   signed and does not change the coinbase balance. Older nodes see it as an
   ordinary unspendable output, so they accept blocks that carry it. (#853)
-- Upgraded nodes reject proof-of-stake blocks above the activation height
-  that lack the commitment with `bad-cb-pos-phi-commitment-missing`. Stakers
+- Upgraded nodes reject proof-of-stake blocks at or above the activation
+  height that lack the commitment with `bad-cb-pos-phi-commitment-missing`. Stakers
   must upgrade `naviod` and `navio-staker` before it; see
   [Proof of stake and navio-staker](#proof-of-stake-and-navio-staker). (#853)
 
@@ -375,7 +404,8 @@ P2P and network changes
   once the parent arrives. If the same block hash arrived again in the
   meantime, the node forgot which peer had sent the stored copy, so nobody was
   penalised when it failed. The first sender is now remembered until the
-  stored block is checked (#851).
+  stored block is checked (#851). A peer that sent the block as a compact
+  block is still not penalised.
 - The Tor control connection no longer uses libevent. Failed connection
   attempts are logged as warnings only when Tor control is configured
   (`-listenonion`, `-torcontrol` or `-torpassword`), and at debug level
@@ -629,7 +659,7 @@ Proof of stake and navio-staker
   the `phi` commitment (see [Consensus](#consensus)) with
   `bad-cb-pos-phi-commitment-missing`, so a staker still running an older
   release stops producing accepted blocks. Upgraded stakers' blocks remain
-  valid to older nodes. (#853)
+  valid to older nodes. (#853, #879)
 - `getblocktemplate` reports a new field, `pops_phi_commitment`. While it is
   true, the request must include the `phicommit` rule (for example
   `{"rules": ["phicommit"]}`), and the template's `rules` contain
@@ -641,9 +671,11 @@ Proof of stake and navio-staker
   transactions before building the proof. See the `getblocktemplate` help for
   the exact steps. (#853)
 - A node that is upgraded only after the activation height has connected the
-  blocks above it without enforcing the rule, and does not check them again.
-  Restart it with `-reindex-chainstate` to reconnect them under the rule.
-  (#853)
+  blocks at or above it without enforcing the rule, and does not check them
+  again. Restart it with `-reindex-chainstate` to reconnect them under the
+  rule; a pruned node refuses that and needs `-reindex`. (#853)
+- BLSCT provers now use a constant-time multi-scalar multiplication. The
+  proofs they produce and their verification are unchanged (#854).
 
 - `navio-staker` now takes turns between the commitments it stakes, in wallet
   mode and in `-delegated` mode. Each cycle it starts with the commitment after
@@ -991,10 +1023,11 @@ BLSCT wallet
     as pending until it confirms. If the next block confirms everything the
     combined transaction held, the combined one stays the only record
     afterwards too;
-  - received totals with `minconf=0` can count a returned receive twice;
-  - a swap in a `storage_output=false` wallet can show the swap's whole fee as
-    its own, and can keep showing it if a block with other transactions
-    confirms it.
+  - received totals with `minconf=0` can count a returned receive twice.
+
+  A swap in a `storage_output=false` wallet can also show the swap's whole fee
+  as its own, and can keep showing it after it confirms again, if the block
+  that confirms it holds other transactions too.
 
   `abandontransaction` on a block's combined transaction no longer stops the
   node when an unconfirmed transaction spends one of its outputs (#858).
@@ -1090,7 +1123,8 @@ BLSCT wallet
   (-6) when the wallet holds one of its own imported custom-script (HTLC)
   outputs worth at least 1 NAV. Such outputs are no longer treated as
   spendable when the wallet selects coins, and the native coins for the fee
-  are gathered from every available coin (#863).
+  are gathered from every available coin. They also leave the default
+  `getbalance`, and `listblsctunspent` lists them as watch-only (#863).
 - `gettransaction` and `listtransactions` now report a swap taken with
   `acceptquotewallet` with a `fee` of 0 and an `amount` of the full sell cost,
   on the transaction and on its `send` entry. The maker's half funds the whole
