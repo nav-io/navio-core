@@ -3,13 +3,18 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <consensus/validation.h>
+#include <primitives/block.h>
+#include <script/script.h>
+#include <sync.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
 #include <util/chaintype.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
-#include <limits>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +59,32 @@ BOOST_AUTO_TEST_CASE(other_networks_have_no_checkpoints)
     for (const auto chain : {ChainType::TESTNET, ChainType::SIGNET, ChainType::REGTEST, ChainType::BLSCTREGTEST}) {
         BOOST_CHECK(CreateChainParams(*m_node.args, chain)->GetConsensus().finalityCheckpoints.empty());
     }
+}
+
+// A header at a checkpointed height is refused unless its hash is the
+// checkpoint's, whatever the work behind it. Regtest has no checkpoints, so
+// the test pins one at the next height for the duration of the case.
+BOOST_FIXTURE_TEST_CASE(mismatching_header_is_refused, TestChain100Setup)
+{
+    ChainstateManager& chainman{*Assert(m_node.chainman)};
+    auto& checkpoints{const_cast<Consensus::Params&>(chainman.GetConsensus()).finalityCheckpoints};
+    struct Restore {
+        std::map<int, uint256>& m;
+        ~Restore() { m.clear(); }
+    } restore{checkpoints};
+
+    const CBlock block{CreateBlock({}, CScript{} << OP_TRUE, chainman.ActiveChainstate())};
+    const int height{WITH_LOCK(cs_main, return chainman.ActiveHeight()) + 1};
+
+    checkpoints[height] = uint256::ONE;
+    BlockValidationState state;
+    BOOST_CHECK(!chainman.ProcessNewBlockHeaders({block.GetBlockHeader()}, /*min_pow_checked=*/true, state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "finality-checkpoint-mismatch");
+
+    checkpoints[height] = block.GetHash();
+    BlockValidationState accepted;
+    BOOST_CHECK(chainman.ProcessNewBlockHeaders({block.GetBlockHeader()}, /*min_pow_checked=*/true, accepted));
+    BOOST_CHECK(accepted.IsValid());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
