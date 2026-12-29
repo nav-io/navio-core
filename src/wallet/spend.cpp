@@ -448,8 +448,15 @@ CoinsResult AvailableCoins(const CWallet& wallet,
             if (mine & (ISMINE_SPENDABLE_BLSCT | ISMINE_STAKED_COMMITMENT_BLSCT)) solvable = true;
 
             mutableOutput.nValue = nValue;
-            result.Add(GetOutputType(type, is_from_p2sh),
-                       COutput(outpoint, mutableOutput, nDepth, input_bytes, spendable, solvable, safe_output, wtx.GetTxTime(), tx_from_me, feerate));
+            COutput coin(outpoint, mutableOutput, nDepth, input_bytes, spendable, solvable, safe_output, wtx.GetTxTime(), tx_from_me, feerate);
+            if (output.HasBLSCTRangeProof() || output.HasBLSCTKeys()) {
+                // An output-storage wallet keeps the score on the mapOutputs
+                // row, which a wallet tx holding the same coin lacks; the
+                // coin is known to be ours here, so no IsMine() is needed.
+                const CWalletOutput* wout{wallet.GetWalletOutput(outpoint)};
+                coin.privacy_milli_bits = wout ? wout->m_privacy_milli_bits : wtx.GetPrivacyMilliBits(i);
+            }
+            result.Add(GetOutputType(type, is_from_p2sh), coin);
 
             outpoints.push_back(outpoint);
             // Checks the sum amount of all UTXO's.
@@ -564,8 +571,9 @@ CoinsResult AvailableBlsctCoins(const CWallet& wallet,
 
         mutableOutput.nValue = nValue;
 
-        result.Add(wout.fStakedCommitment ? OutputType::BLSCT_STAKE : OutputType::BLSCT,
-                   COutput(outpoint, mutableOutput, nDepth, -1, spendable, true, safeTx, wout.GetTxTime(), true, 0));
+        COutput coin(outpoint, mutableOutput, nDepth, -1, spendable, true, safeTx, wout.GetTxTime(), true, 0);
+        coin.privacy_milli_bits = wout.m_privacy_milli_bits;
+        result.Add(wout.fStakedCommitment ? OutputType::BLSCT_STAKE : OutputType::BLSCT, coin);
 
         outpoints.push_back(outpoint);
 

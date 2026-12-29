@@ -580,6 +580,9 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             "listsinceblock": entries(since),
             "gettransaction": sorted(details),
             "listunspent": sorted(unspent, key=lambda u: u["outid"]),
+            # Watched coins are never our change or a cover coming back, so
+            # a view key makes no difference to their privacy scores either.
+            "privacy_bits": sorted((u["amount"], u["privacy_bits"]) for u in self.watched(wallet, address)),
             "listreceivedbyaddress": received,
             "getreceivedbyaddress": wallet.getreceivedbyaddress(address, 0),
             "getreceivedbylabel": wallet.getreceivedbylabel("keyless", 0),
@@ -645,6 +648,12 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         self.sync_blocks()
         self.check_watched_coins(wallets, address, ["3", "2"])
         coins = {u["amount"]: u for u in self.watched(wallets["keys_txs"], address)}
+        # Scoring a coin first seen in a block asks whether it is our change,
+        # which a wallet without a view key must answer (no), not abort on.
+        # Neither payment spent a coin of ours: both score 0.
+        for wallet in wallets.values():
+            assert_equal(sorted((u["amount"], u["privacy_bits"]) for u in self.watched(wallet, address)),
+                         [(Decimal("2"), Decimal("0")), (Decimal("3"), Decimal("0"))])
 
         self.log.info("A spend through the mempool, returning part to the watched destination")
         self.nodes[0].sendrawtransaction(self.spend_watched(coins[Decimal("3")], v, s, dest, address))
