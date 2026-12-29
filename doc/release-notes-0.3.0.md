@@ -34,10 +34,12 @@ so that the block hash fixes `phi`, and with it the block's kernel hash (see
     them.
   - Do not downgrade a staker to an older release after height 132300: its
     blocks are rejected the same way.
-- **Upgrade every node, not only stakers.** Older nodes still accept blocks
-  that carry the commitment (to them it is an ordinary unspendable output),
-  so blocks from upgraded stakers stay valid to them. But they do not enforce
-  the rule, so an older node can follow a chain that upgraded nodes reject.
+- **Other nodes keep working without upgrading**: this is a soft fork. Older
+  nodes accept blocks that carry the commitment (to them it is an ordinary
+  unspendable output), so they follow the same chain as upgraded nodes.
+  Upgrading is still recommended: an older node does not enforce the rule, so
+  it can briefly follow a block that upgraded nodes reject, until the chain
+  moves past it. Services that act on few confirmations should upgrade.
 - **Upgrading after height 132300:** a node upgraded only after the
   activation height has connected the blocks from it without enforcing the
   rule, and does not check them again. Restart it once with
