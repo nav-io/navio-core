@@ -50,7 +50,6 @@
 #include <streams.h>
 #include <util/time.h>
 #include <wallet/wallet.h>
-#include <cmath>
 #include <limits>
 #include <numeric>
 #include <mutex>
@@ -803,7 +802,7 @@ static RPCHelpMan aggregatesend()
                         } else {
                             for (const CTxIn& in : own->tx.vin) {
                                 if (txData.excludedInputs.contains(in.prevout)) {
-                                    throw JSONRPCError(RPC_WALLET_INSUFFICIENT_FUNDS, "Not enough funds available");
+                                    throw blsct::InsufficientFundsError(txData);
                                 }
                             }
                             txData.additionalFee = extra; // keep the earlier half + candidates
