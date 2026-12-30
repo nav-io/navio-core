@@ -40,6 +40,7 @@ BOOST_AUTO_TEST_CASE(mainnet_values_are_pinned)
         {100000, "04a66c3e530eacb99767e840e31823f12d404a9f3f12c76dc537204ed5154cba"},
         {110000, "5d410dff3a934964c4a6909ddda7c77352556d449071cbc394c214a2d38e49b2"},
         {116000, "aa10edda9d226e52c1e537eb8e9ced306cb65b66e3835686996d8551d0be43b4"},
+        {120214, "0b137300db2420127ff040b6bc6ce05b4be1a4d8bd40fe81a8651929529d067f"},
     };
     BOOST_CHECK_EQUAL(consensus.finalityCheckpoints.size(), expected.size());
     for (const auto& [height, hash] : expected) {
@@ -51,7 +52,7 @@ BOOST_AUTO_TEST_CASE(mainnet_values_are_pinned)
     // No default assumed-valid block: PoS proofs are checked for every block.
     // The minimum chain work is the highest checkpoint's chainwork.
     BOOST_CHECK(consensus.defaultAssumeValid.IsNull());
-    BOOST_CHECK_EQUAL(consensus.nMinimumChainWork.GetHex(), "000000000000000000000000000000000000000000000011432e9381ed9a9fd3");
+    BOOST_CHECK_EQUAL(consensus.nMinimumChainWork.GetHex(), "000000000000000000000000000000000000000000000011ee9c7e639649367f");
 }
 
 BOOST_AUTO_TEST_CASE(other_networks_have_no_checkpoints)
