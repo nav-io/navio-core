@@ -161,6 +161,7 @@ BOOST_FIXTURE_TEST_CASE(StakedCommitmentSpendWithMoveoutRemovesFromSet, TestBLSC
     view.AddCoin(outpoint2, std::move(coin2), true);
     view.AddCoin(outpoint3, std::move(coin3), true);
 
+    BOOST_CHECK_EQUAL(view.GetStakedCommitmentsSize(), 3U);
     BOOST_CHECK_EQUAL(view.GetStakedCommitments().Size(), 3U);
     BOOST_CHECK(view.GetStakedCommitments().Exists(commitment1));
     BOOST_CHECK(view.GetStakedCommitments().Exists(commitment2));
@@ -171,6 +172,8 @@ BOOST_FIXTURE_TEST_CASE(StakedCommitmentSpendWithMoveoutRemovesFromSet, TestBLSC
     // moved into the tx-undo record via SpendCoin(..., &undo).
     Coin undo1;
     BOOST_CHECK(view.SpendCoin(outpoint1, &undo1));
+    // Called first after the spend, the size accessor refills the memo itself.
+    BOOST_CHECK_EQUAL(view.GetStakedCommitmentsSize(), 2U);
 
     // Spent commitment must leave the set.
     BOOST_CHECK_MESSAGE(!view.GetStakedCommitments().Exists(commitment1),
@@ -184,6 +187,7 @@ BOOST_FIXTURE_TEST_CASE(StakedCommitmentSpendWithMoveoutRemovesFromSet, TestBLSC
     // A second moveout spend further shrinks the set.
     Coin undo2;
     BOOST_CHECK(view.SpendCoin(outpoint2, &undo2));
+    BOOST_CHECK_EQUAL(view.GetStakedCommitmentsSize(), 1U);
     BOOST_CHECK(!view.GetStakedCommitments().Exists(commitment2));
     BOOST_CHECK(view.GetStakedCommitments().Exists(commitment3));
     BOOST_CHECK_EQUAL(view.GetStakedCommitments().Size(), 1U);

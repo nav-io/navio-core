@@ -318,6 +318,9 @@ protected:
     // cacheStakedCommitments or when the base view may have changed (Flush/Sync).
     mutable std::optional<OrderedElements<BlstG1Point>> m_memo_staked_commitments;
 
+    //! Fill m_memo_staked_commitments if needed and return it.
+    const OrderedElements<BlstG1Point>& StakedCommitmentsMemo() const;
+
     /* Cached dynamic memory usage for the inner Coin objects. */
     mutable size_t cachedCoinsUsage{0};
 
@@ -336,6 +339,8 @@ public:
     bool GetToken(const uint256& tokenId, blsct::TokenEntry& token) const override;
     bool HaveToken(const uint256& tokenId) const override;
     OrderedElements<BlstG1Point> GetStakedCommitments() const override;
+    //! Number of staked outputs, without copying the set.
+    size_t GetStakedCommitmentsSize() const;
     void SetBestBlock(const uint256 &hashBlock);
     bool BatchWrite(CCoinsMap& mapCoins, const uint256& hashBlock, CStakedCommitmentsMap& stakedCommitments, TokensMap& tokensMap, bool erase = true) override;
     std::unique_ptr<CCoinsViewCursor> Cursor() const override {

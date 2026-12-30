@@ -5529,12 +5529,14 @@ std::optional<PrivacyMilliBits> CWallet::ComputeTxPrivacyMilliBits(const CTransa
     AssertLockHeld(cs_wallet);
     // An input spending an output of the same tx (a chain of sends the
     // staker merged into one block tx) has no sources of its own outside
-    // the tx. Our change or a cover coming back descends from our other
-    // inputs, which are counted, so it is left out. Anything else came from
-    // someone else's send merged into the tx: as relayed, those sends'
-    // inputs are counted as foreign, so it is left out too. Without them
-    // (a tx first seen in a block), a payment to us spent this way is a
-    // coin of ours its sender knows, so it counts as an own input scoring 0.
+    // the tx. Our change descends from our other inputs, which are counted,
+    // so it is left out. Anything else came from someone else's send merged
+    // into the tx: as relayed, those sends' inputs are counted as foreign,
+    // so it is left out too. Without them (a tx first seen in a block), a
+    // payment to us spent this way is a coin of ours its sender knows, so it
+    // counts as an own input scoring 0. A cover coming back that the tx also
+    // spends counts the same way: an output the tx spends is never matched
+    // as a cover return, and scoring it 0 can only understate.
     std::map<COutPoint, uint32_t> created;
     for (uint32_t i = 0; i < tx.vout.size(); ++i) created.emplace(COutPoint{tx.GetOutputId(i)}, i);
     uint64_t foreign{0};

@@ -1642,6 +1642,9 @@ static DBErrors LoadTxRecords(CWallet* pwallet, DatabaseBatch& batch, std::vecto
                                                 // ReadBlockFromDisk and the coins view do for data
                                                 // the node already checked: it was most of the
                                                 // load time of a large BLSCT wallet.
+                                                // The copy is deliberate: reading consumes a
+                                                // DataStream's buffer, and the re-read below
+                                                // needs the record from its start.
                                                 DataStream checked{value};
                                                 {
                                                     BlstG1Point::SubgroupCheckSkipScope skip_subgroup_check;

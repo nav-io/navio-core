@@ -14,6 +14,7 @@
 #include <blsct/curve.h>
 #include <blsct/double_public_key.h>
 #include <blsct/key_io.h>
+#include <blsct/pos/proof.h>
 #include <blsct/private_key.h>
 #include <blsct/public_key.h>
 #include <blsct/signature.h>
@@ -210,16 +211,23 @@ BOOST_AUTO_TEST_CASE(tx_curve_flag_rejected)
 // phi (a compressed G1 point); a first byte with the compression bit clear
 // is not a compressed point and has always failed to deserialize. That byte
 // is the reserved escape for a curve-tagged PoS proof at fork time; pin that
-// it stays rejected.
+// a proof carrying it stays rejected.
 BOOST_AUTO_TEST_CASE(pos_proof_curve_escape_rejected)
 {
+    DataStream plain{};
+    plain << blsct::ProofOfStake{};
+    {
+        // Sanity: the untagged proof deserializes.
+        DataStream ss{plain};
+        blsct::ProofOfStake proof;
+        BOOST_REQUIRE_NO_THROW(ss >> proof);
+    }
     for (const uint8_t first : {uint8_t{0x00}, uint8_t{0x01}, uint8_t{0x7f}}) {
-        std::vector<uint8_t> bytes(4096, 0);
-        bytes[0] = first;
-        bytes[1] = uint8_t(CurveId::BLS24_509);
-        DataStream ss{bytes};
-        BlstG1Point p;
-        BOOST_CHECK_THROW(ss >> p, std::ios_base::failure);
+        DataStream ss{};
+        ss << first << uint8_t(CurveId::BLS24_509);
+        ss.write(MakeByteSpan(plain));
+        blsct::ProofOfStake proof;
+        BOOST_CHECK_THROW(ss >> proof, std::ios_base::failure);
     }
 }
 
