@@ -238,9 +238,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
-        // Chainwork at mainnet height 116000 (see doc/release-process.md), from
+        // Chainwork at mainnet height 120214 (see doc/release-process.md), from
         // getblockheader on two independent mainnet nodes that agreed.
-        consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000011432e9381ed9a9fd3");
+        consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000011ee9c7e639649367f");
         // Left unset so every block's PoS proof is checked during sync;
         // skipping it would save little, since range proofs and BLSCT
         // signatures are verified regardless.
@@ -264,6 +264,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
             {100000, uint256S("0x04a66c3e530eacb99767e840e31823f12d404a9f3f12c76dc537204ed5154cba")},
             {110000, uint256S("0x5d410dff3a934964c4a6909ddda7c77352556d449071cbc394c214a2d38e49b2")},
             {116000, uint256S("0xaa10edda9d226e52c1e537eb8e9ced306cb65b66e3835686996d8551d0be43b4")},
+            // Pins the block carrying burn transaction
+            // bc1a483cb121c78224b57244ebd876248135528e744cd175b000e65762edf8c8.
+            {120214, uint256S("0x0b137300db2420127ff040b6bc6ce05b4be1a4d8bd40fe81a8651929529d067f")},
         };
 
         /**

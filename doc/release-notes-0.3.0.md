@@ -218,15 +218,15 @@ Consensus
 ---------
 
 - Mainnet now ships finality checkpoints: the block hashes at heights 10000,
-  20000, ... 110000 and 116000 are built into the release, and a node rejects
+  20000, ... 110000, 116000 and 120214 are built into the release, and a node rejects
   any chain whose block at one of those heights differs, however much
   chain work it claims. This stops an alternative history from being built
   from old staking keys and fed to a syncing node. The minimum chain work is
-  set to block 116000, so a node syncing from scratch does not treat itself
+  set to block 120214, so a node syncing from scratch does not treat itself
   as synced on a chain with less work. There is still no default
   assumed-valid block: every block's proof of stake is checked during sync.
   The checkpoints are checked when a header is first accepted, so a node
-  that already follows a different chain below height 116000 has to restart
+  that already follows a different chain below height 120214 has to restart
   with `-reindex` to drop it. Testnet and signet are unchanged.
 
 - Proof-of-stake blocks can be required to commit to their proof's `phi`
