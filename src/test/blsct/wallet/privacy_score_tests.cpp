@@ -366,6 +366,26 @@ static void CheckSyncedScores(interfaces::Chain* chain, bool output_storage)
     ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{change_g.GetHash()}, COutPoint{block_mid.GetHash()}}, 4, {block_mid, block_end}));
     BOOST_CHECK(Score(wallet, block_end) == PrivacyMilliBits{2000});
 
+    // A cover that came back in a relayed tx, then mined in a block tx the
+    // staker merged with a send of ours spending it, is no return in that
+    // form: it is one of the tx's own coins, an input scoring 0, so the
+    // change scores 0, not the 2 bits of the served coin. An output-storage
+    // row clears the mark its relayed form left.
+    const CTxOut coin_h{blsct::CreateOutput(w.receive, 16 * COIN, "h").out};
+    wallet.transactionAddedToMempool(ScoreWallet::MakeTx({}, 1, {coin_h}));
+    const CTxOut change_h{blsct::CreateOutput(w.change, 8 * COIN, "").out};
+    const CTxOut paid_h{blsct::CreateOutput(w.receive, 7 * COIN, "").out};
+    wallet.transactionAddedToMempool(ScoreWallet::MakeTx({COutPoint{coin_h.GetHash()}}, 3, {change_h, paid_h}));
+    BOOST_REQUIRE(Score(wallet, paid_h) == PrivacyMilliBits{2000});
+    const CTxOut cover_h{blsct::CreateOutput(w.receive, 7 * COIN, std::string{blsct::COVER_CANDIDATE_MEMO}).out};
+    wallet.transactionAddedToMempool(ScoreWallet::MakeTx({COutPoint{paid_h.GetHash()}}, 1, {cover_h}));
+    if (output_storage) BOOST_REQUIRE(wallet.mapOutputs.at(COutPoint{cover_h.GetHash()}).fCoverReturn);
+    const CTxOut change_from_returned{blsct::CreateOutput(w.change, 6 * COIN, "").out};
+    ConnectTx(wallet, ScoreWallet::MakeTx({COutPoint{paid_h.GetHash()}, COutPoint{cover_h.GetHash()}}, 1,
+                                          {cover_h, change_from_returned}));
+    if (output_storage) BOOST_CHECK(!wallet.mapOutputs.at(COutPoint{cover_h.GetHash()}).fCoverReturn);
+    BOOST_CHECK(Score(wallet, change_from_returned) == PrivacyMilliBits{0});
+
     // An input spending an output of the same tx (a chain of our sends the
     // staker merged into one tx) is no source of its own: neither a foreign
     // input nor an unknown own coin.
