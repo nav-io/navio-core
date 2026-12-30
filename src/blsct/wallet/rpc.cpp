@@ -4309,7 +4309,7 @@ RPCHelpMan fundblsctrawtransaction()
 
             CAmount working_fee = estimate_fee ? optional_fee_nav.value_or(0) : optional_fee_nav.value_or(COIN / 100);
             auto lock_outpoint_if_wallet = [&](const COutPoint& outpoint) EXCLUSIVE_LOCKS_REQUIRED(pwallet->cs_wallet) {
-                if (pwallet->GetWalletTxFromOutpoint(outpoint)) {
+                if (pwallet->HasWalletOutpoint(outpoint)) {
                     pwallet->LockCoin(outpoint);
                 }
             };
@@ -4546,7 +4546,7 @@ RPCHelpMan unlockblsctoutpoint()
             const uint256 hash = ParseHashV(request.params[0], "outpoint_hash");
             const COutPoint outpoint(hash);
 
-            if (!pwallet->GetWalletTxFromOutpoint(outpoint)) {
+            if (!pwallet->HasWalletOutpoint(outpoint)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, unknown outpoint");
             }
 

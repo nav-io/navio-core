@@ -392,6 +392,7 @@ BASE_SCRIPTS = [
     'blsct_proof_transcript_v2.py',
     'blsct_output_storage.py',
     'blsct_output_storage_expired_send.py',
+    'blsct_output_storage_lockunspent.py',
     'blsct_output_storage_block_conflict.py',
     'blsct_output_storage_conflict.py',
     'blsct_output_storage_removeprunedfunds.py',
