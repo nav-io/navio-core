@@ -1258,7 +1258,8 @@ static RPCHelpMan sendquote()
         "listpendingquoterequests) the pending entry is claimed while sending and\n"
         "consumed on success. If another replyquote or sendquote is already\n"
         "answering that pending request, the call is refused. If sending fails,\n"
-        "the pending request is kept for a retry.\n"
+        "the pending request is kept for a retry until it expires or, when the\n"
+        "list is full, a newer request takes its place.\n"
         "\nThe taker is expected to pay no fee, so the half must carry the fee for\n"
         "the whole swap: blsct_default_fee for each byte of its own size plus\n"
         "candidate_weight bytes for the taker half (see getaggregationhint).\n",
