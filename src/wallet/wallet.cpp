@@ -1971,11 +1971,13 @@ bool CWallet::AddToWalletIfInvolvingMe(const CTransactionRef& ptx, const SyncTxS
                 for (size_t i = 0; i < tx.vout.size(); ++i) {
                     const COutPoint outpoint{tx.GetOutputId(i)};
                     const auto it = mapOutputs.find(outpoint);
-                    // A coin the tx also spends is one of the coins matched
-                    // against, never a return.
-                    if (it == mapOutputs.end() || spent_here.contains(outpoint)) continue;
+                    if (it == mapOutputs.end()) continue;
                     CWalletOutput& wout = it->second;
-                    const bool cover_return{tx.vout[i].HasBLSCTRangeProof() &&
+                    // A coin the tx also spends is one of the coins matched
+                    // against, never a return, and must not match itself;
+                    // a mark an earlier form of the tx left on it is cleared.
+                    const bool cover_return{!spent_here.contains(outpoint) &&
+                                            tx.vout[i].HasBLSCTRangeProof() &&
                                             OutputIsCoverReturn(*this, tx.vout[i], wout.blsctRecoveryData, own_spent)};
                     if (cover_return == wout.fCoverReturn) continue;
                     wout.fCoverReturn = cover_return;
