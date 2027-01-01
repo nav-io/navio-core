@@ -576,6 +576,11 @@ public:
     std::set<uint256> GetTxConflicts(const CWalletTx& wtx) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     const CWalletOutput* GetWalletOutput(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
+    //! Whether the wallet knows the output at outpoint: as an output of a
+    //! transaction in mapWallet, or as a stored output in mapOutputs (which an
+    //! output-storage wallet fills with all its own outputs, including those it
+    //! holds no transaction for).
+    bool HasWalletOutpoint(const COutPoint& outpoint) const EXCLUSIVE_LOCKS_REQUIRED(cs_wallet);
 
     /**
      * Privacy scores (see wallet/privacy_score.h).

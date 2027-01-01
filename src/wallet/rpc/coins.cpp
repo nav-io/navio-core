@@ -455,8 +455,7 @@ RPCHelpMan lockunspent()
 
         const COutPoint outpt(txid);
 
-        const auto it = pwallet->GetWalletTxFromOutpoint(outpt);
-        if (it == nullptr) {
+        if (!pwallet->HasWalletOutpoint(outpt)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, unknown transaction");
         }
 

@@ -800,6 +800,12 @@ const CWalletOutput* CWallet::GetWalletOutput(const COutPoint& outpoint) const
     return &(it->second);
 }
 
+bool CWallet::HasWalletOutpoint(const COutPoint& outpoint) const
+{
+    AssertLockHeld(cs_wallet);
+    return GetWalletOutput(outpoint) != nullptr || GetWalletTxFromOutpoint(outpoint) != nullptr;
+}
+
 void CWallet::UpgradeKeyMetadata()
 {
     if (IsLocked() || IsWalletFlagSet(WALLET_FLAG_KEY_ORIGIN_METADATA)) {
