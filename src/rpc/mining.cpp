@@ -527,7 +527,7 @@ static RPCHelpMan getstakinginfo()
     // The set is keyed by commitment point. ConnectBlock rejects a second
     // unspent output with the same point, so this is also the number of
     // entries liststakedcommitmentsdata returns.
-    obj.pushKV("stakedcommitments", uint64_t{active_chainstate.CoinsTip().GetStakedCommitments().Size()});
+    obj.pushKV("stakedcommitments", uint64_t{active_chainstate.CoinsTip().GetStakedCommitmentsSize()});
     obj.pushKV("bits", strprintf("%08x", next.nBits));
     obj.pushKV("difficulty", GetDifficulty(next));
     obj.pushKV("minstake", ValueFromAmount(consensus.nPePoSMinStakeAmount));

@@ -447,6 +447,16 @@ uint256 CCoinsViewCache::GetBestBlock() const
 
 OrderedElements<BlstG1Point> CCoinsViewCache::GetStakedCommitments() const
 {
+    return StakedCommitmentsMemo();
+}
+
+size_t CCoinsViewCache::GetStakedCommitmentsSize() const
+{
+    return StakedCommitmentsMemo().Size();
+}
+
+const OrderedElements<BlstG1Point>& CCoinsViewCache::StakedCommitmentsMemo() const
+{
     if (!m_memo_staked_commitments) {
         auto ret = base->GetStakedCommitments();
 
@@ -462,8 +472,7 @@ OrderedElements<BlstG1Point> CCoinsViewCache::GetStakedCommitments() const
     }
 
     return *m_memo_staked_commitments;
-};
-
+}
 
 void CCoinsViewCache::SetBestBlock(const uint256& hashBlockIn)
 {

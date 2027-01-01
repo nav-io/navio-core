@@ -18,6 +18,10 @@ BUILD_START="${1:?usage: $0 <start of the build, in seconds since the epoch>}"
 # does, so its cut-off falls a little after the build's start. Without a margin
 # it also drops what the build touched in its first moments. Objects from earlier
 # runs are far older.
+#
+# The trim relies on that refresh. If hits stopped refreshing the times (say, a
+# future setup with ccache's read_only option), this would evict every object
+# the build used and silently empty the cache.
 MARGIN=60
 
 ccache --evict-older-than "$(( $(date +%s) - BUILD_START + MARGIN ))s"

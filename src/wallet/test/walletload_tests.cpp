@@ -3,6 +3,7 @@
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
 #include <blsct/arith/blst/blst_g1point.h>
+#include <blsct/curve.h>
 #include <blsct/eip_2333/bls12_381_keygen.h>
 #include <blsct/wallet/hdchain.h>
 #include <test/util/logging.h>
@@ -130,6 +131,46 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_checks_unverifiable_output_points, TestingSe
     BOOST_CHECK_EQUAL(load(good, /*keyed_by_hash=*/true), clean);
     BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/false), DBErrors::CORRUPT);
     BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/true), clean);
+}
+
+// Transaction records are read without the G1 subgroup check, and only kept
+// when the transaction still hashes to its record's key. One that does not is
+// read again with the check, so a point outside the subgroup is reported as
+// corruption rather than as a transaction to rescan.
+BOOST_FIXTURE_TEST_CASE(wallet_load_checks_unverifiable_tx_points, TestingSetup)
+{
+    const BlstG1Point good = BlstG1Point::Rand();
+    // x = 4 with the smaller y: on the curve, but not in the prime-order
+    // subgroup (the cofactor is not 1).
+    std::vector<unsigned char> off_subgroup(48, 0);
+    off_subgroup[0] = 0x80;
+    off_subgroup.back() = 0x04;
+    BlstG1Point bad;
+    BOOST_REQUIRE(bad.SetVchUnchecked(off_subgroup));
+    BOOST_REQUIRE(!BlstG1Point{}.SetVch(off_subgroup));
+
+    const auto load = [&](const BlstG1Point& spending_key, bool keyed_by_hash) {
+        CTxOut out;
+        out.scriptPubKey = CScript() << OP_TRUE;
+        out.blsctData.spendingKey = spending_key;
+        out.blsctData.blindingKey = good;
+        out.blsctData.ephemeralKey = good;
+        out.blsctData.viewTag = 1;
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{uint256::ONE});
+        mtx.vout.push_back(out);
+        const CWalletTx wtx{MakeTransactionRef(std::move(mtx)), TxStateInactive{}};
+        const uint256 key{keyed_by_hash ? wtx.GetHash().ToUint256() : uint256::ONE};
+        std::unique_ptr<WalletDatabase> database = CreateMockableWalletDatabase();
+        BOOST_REQUIRE(database->MakeBatch()->Write(std::make_pair(DBKeys::TX, key), wtx));
+        const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+        return wallet->LoadWallet();
+    };
+
+    const DBErrors clean = load(good, /*keyed_by_hash=*/false);
+    BOOST_CHECK(clean != DBErrors::CORRUPT);
+    BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/false), DBErrors::CORRUPT);
+    BOOST_CHECK_EQUAL(load(bad, /*keyed_by_hash=*/true), load(good, /*keyed_by_hash=*/true));
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_load_external_signer, TestingSetup)
@@ -590,11 +631,17 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_blsct_unsupported_curve, TestingSetup)
         BOOST_REQUIRE(batch->Write(std::make_pair(DBKeys::BLSCTKEY, std::vector<unsigned char>(64, 0xa5)),
                                    std::make_pair(std::vector<unsigned char>(52, 0x5a), uint256{})));
     };
-    const auto tag_chain = [&](WalletDatabase& db) {
+    const auto tag_chain = [&](WalletDatabase& db, blsct::CurveId curve = blsct::CurveId::BLS24_509) {
         blsct::HDChain tagged{chain};
         tagged.nVersion = blsct::HDChain::VERSION_HD_CURVE_TAG;
-        tagged.curve = blsct::CurveId::BLS24_509;
+        tagged.curve = curve;
         BOOST_REQUIRE(db.MakeBatch()->Write(DBKeys::BLSCTHDCHAIN, tagged));
+    };
+    // A transaction record that does not parse, as that curve's would not.
+    // It is loaded after the legacy records, so only LoadWallet's own stop
+    // keeps it from turning TOO_NEW into CORRUPT.
+    const auto write_bad_tx = [](WalletDatabase& db) {
+        BOOST_REQUIRE(db.MakeBatch()->Write(std::make_pair(DBKeys::TX, uint256::ONE), uint8_t{0}));
     };
 
     {
@@ -614,6 +661,30 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_blsct_unsupported_curve, TestingSetup)
         auto db = CreateMockableWalletDatabase(records);
         tag_chain(*db);
         write_bls24_key(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::TOO_NEW);
+    }
+    {
+        // Sanity: on a BLS12-381 chain the unparseable transaction is corruption.
+        auto db = CreateMockableWalletDatabase(records);
+        write_bad_tx(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::CORRUPT);
+    }
+    {
+        auto db = CreateMockableWalletDatabase(records);
+        tag_chain(*db);
+        write_bad_tx(*db);
+        std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
+        BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::TOO_NEW);
+    }
+    {
+        // A curve id no build knows yet fails to parse, and loads as TOO_NEW
+        // too rather than CORRUPT.
+        const auto unknown_curve{static_cast<blsct::CurveId>(0x7f)};
+        BOOST_REQUIRE(!blsct::CurveIdFromByte(static_cast<uint8_t>(unknown_curve)));
+        auto db = CreateMockableWalletDatabase(records);
+        tag_chain(*db, unknown_curve);
         std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(db)));
         BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::TOO_NEW);
     }
