@@ -34,14 +34,14 @@ blst).
   group designed for the 192-bit level, and the lowest G1 cost of the four:
   **about 2.25x** on G1 multi-scalar multiplications (quiet-host rerun, the same
   on arm64 and x86-64). The in-tree backend (round 4) measures **1.9–2.25x** on
-  range-proof verification, which dominates block validation, and 3.4–3.7x on
-  PoPS set-membership verification, which has no fixed-base tables yet. Its
-  costs are in G2 and the pairing: signature verification was projected at about
-  4.1–4.4x and measures **4.7–5.9x** on the in-tree backend, the pairing alone
-  5.4–6.9x and G2 scalar multiplication (signing) 6.2–8.8x; and in G2 size (256
-  bytes). A block carries two aggregate signatures (the coinbase's and the
-  merged user transaction's), so that is about +320 bytes and two signature
-  checks per block. BLSCT transactions get **about 43% larger**.
+  range-proof verification, and 3.4–3.7x on PoPS set-membership verification,
+  which has no fixed-base tables yet. Its costs are in G2 and the pairing:
+  signature verification was projected at about 4.1–4.4x and measures
+  **4.7–5.9x** on the in-tree backend, the pairing alone 5.4–6.9x and G2 scalar
+  multiplication (signing) 6.2–8.8x; and in G2 size (256 bytes). A block carries
+  two aggregate signatures (the coinbase's and the merged user transaction's),
+  so that is about +320 bytes and two signature checks per block. BLSCT
+  transactions get **about 43% larger**.
 - **Why not the others.** BN462 is about 2.5x on G1, has the thinnest margin in
   the target group (134), and mcl, its only maintained implementation, marks it
   deprecated. BLS12-575 keeps today's tower shape but is 3–4.7x on everything
@@ -335,7 +335,7 @@ How to read round 2:
   verification on quiet hosts (11–16x in this run). Its target-group margin
   (256-bit level) is far beyond what the threat calls for.
 - **BLS24-509's G2 cost is affordable.** Signature verification is projected at
-  4.1–4.4x here (round 4 measures 4.7–5.9x on the in-tree backend). A block
+  4.26x here (round 4 measures 4.7–5.9x on the in-tree backend). A block
   verifies two aggregate signatures (coinbase and merged user transaction), with
   one Miller loop per signed message; for a 128-message aggregate that is about
   166 ms on RELIC against 46 ms for BLS12-381.
@@ -405,8 +405,7 @@ aarch64 were range proof 2.03 ms, signature 0.86 ms, pairing 0.40 ms.
 How to read round 4:
 
 - **Range-proof verification reaches the projected cost.** At 1.9–2.25x it
-  matches or beats the 2.25x that round 3 projected. It dominates block
-  validation.
+  matches or beats the 2.25x that round 3 projected.
 - **Signatures cost more than the RELIC projection.** Signature verification is
   4.7x on aarch64 and 5.9x on x86-64, against a projection of 4.1–4.4x. The
   pairing and G2 work run over Fp4 and Fp24, with 8-limb Fp against blst's

@@ -18,14 +18,22 @@ balance, which is checked for an orphan only once its parent is known.
 
 from decimal import Decimal
 
-from test_framework.messages import msg_generic
+from test_framework.messages import CTransaction, from_hex, msg_generic
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
 FUNDING_AMOUNT = Decimal("10")
-# Size of a serialized BLSCT signature, the last field of a BLSCT transaction.
-SIGNATURE_SIZE = 96
+
+
+def with_signature_of(tx_hex, signer_hex):
+    """tx_hex carrying the signature of signer_hex."""
+    tx = from_hex(CTransaction(), tx_hex)
+    assert_equal(tx.serialize().hex(), tx_hex)
+    signature = from_hex(CTransaction(), signer_hex).txSig
+    assert tx.txSig.sig != signature.sig
+    tx.txSig = signature
+    return tx.serialize().hex()
 
 
 class RelayPeer(P2PInterface):
@@ -118,10 +126,8 @@ class P2PBlsctTxRelayTest(BitcoinTestFramework):
         parent_hex = node0.getrawtransaction(parent)
         child_hex = node0.getrawtransaction(child)
         # Each takes the other's signature: well formed, but signing something else.
-        bad_parent = parent_hex[:-2 * SIGNATURE_SIZE] + child_hex[-2 * SIGNATURE_SIZE:]
-        bad_child = child_hex[:-2 * SIGNATURE_SIZE] + parent_hex[-2 * SIGNATURE_SIZE:]
-        assert_equal(len(bad_parent), len(parent_hex))
-        assert_equal(len(bad_child), len(child_hex))
+        bad_parent = with_signature_of(parent_hex, child_hex)
+        bad_child = with_signature_of(child_hex, parent_hex)
         node0.decoderawtransaction(bad_parent)
         node0.decoderawtransaction(bad_child)
 

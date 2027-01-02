@@ -12,7 +12,9 @@ too little as well.
 """
 
 from decimal import Decimal
+import re
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -47,6 +49,25 @@ class P2PMsgSwapManyCoinsTest(BitcoinTestFramework):
             wallet.getbalances()["mine"],
             len(wallet.listtransactions("*", 100)),
         )
+
+    def refused_as_too_large(self, accept, quote_id, coins):
+        """Expect the refusal of a taker half spending `coins` coins, and
+        return the bytes it adds and the fixed estimate of them that a quote
+        normally pays the fee for (CANDIDATE_WEIGHT_ESTIMATE)."""
+        try:
+            accept(quote_id)
+        except JSONRPCException as e:
+            assert_equal(e.error["code"], -4)
+            found = re.search(
+                r"adds (\d+) bytes to the swap, spending (\d+) coins, more than the (\d+) bytes "
+                r"a quote normally pays the fee for\. Combine your coins first, then accept again",
+                e.error["message"])
+            assert found, e.error["message"]
+            added, spending, allowed = map(int, found.groups())
+            assert_equal(spending, coins)
+            assert added > allowed, e.error["message"]
+            return added, allowed
+        raise AssertionError("the oversized taker half was accepted")
 
     def run_test(self):
         taker_n, maker_n = self.nodes[0], self.nodes[1]
@@ -90,11 +111,11 @@ class P2PMsgSwapManyCoinsTest(BitcoinTestFramework):
         self.log.info("a taker half too large for the quote is refused")
         before = self.wallet_state(taker)
         # Twice: the first refusal must hand the claim on the request back.
+        refusals = []
         for _ in range(2):
-            assert_raises_rpc_error(
-                -4, "adds 2520 bytes to the swap, spending 6 coins, more than the 2500 bytes a quote normally pays the fee for. "
-                "Combine your coins first, then accept again", accept, quote_id)
+            refusals.append(self.refused_as_too_large(accept, quote_id, coins=6))
             assert_equal(len(taker.listquotes(uuid)), 2)
+        assert_equal(refusals[0], refusals[1])
         # Combining coins cannot save a quote that pays this little.
         assert_raises_rpc_error(-25, "does not pay enough fee for this swap", accept, unpaid_id)
         assert_equal(self.wallet_state(taker), before)
@@ -132,7 +153,7 @@ class P2PMsgSwapManyCoinsTest(BitcoinTestFramework):
         quote_id = maker.replyquote(uuid)
         self.wait_until(lambda: len(taker.listquotes(uuid)) >= 1, timeout=30)
         quote = taker.listquotes(uuid)[0]
-        assert_raises_rpc_error(-4, "spending 7 coins", accept, quote_id)
+        self.refused_as_too_large(accept, quote_id, coins=7)
         # The swap above left the taker the NAV to pay this send's fee.
         taker.sendtokentoblsctaddress(token, taker_addr, quote["sell_cost"] // COIN)
         self.sync_mempools()
