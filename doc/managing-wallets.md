@@ -156,3 +156,27 @@ restored.
 ```
 $ navio-cli -rpcwallet="restored-wallet" getwalletinfo
 ```
+
+### 1.7 Known Limit: Payments to a BLSCT Change Address
+
+A BLSCT wallet's history can be wrong when someone else pays one of its change
+addresses and the payment is confirmed in the same block as one of the wallet's
+own sends. The payment is then counted as change of that send, instead of listed
+as received, in these wallets:
+
+- a wallet created with `storage_output=false`;
+- any other BLSCT wallet that did not see its own send before it was confirmed,
+  for example one created from its mnemonic or seed afterwards, or restored from
+  a backup file made before the send. A rescan does not cause this while the
+  wallet still has its own record of the send.
+
+`listtransactions`, `listsinceblock` and `gettransaction` then show no entry for
+the payment, and show the send as smaller than it was by the amount of the
+payment. If the payment is larger than the send, the send shows a positive
+amount. If the wallet did not see its send before it was confirmed, the fee
+shown for the send also includes the fees of the other sends in that block, and
+the amount is off by those fees too. Balances are not affected, and
+`getreceivedbyaddress` on the change address still counts the payment.
+
+To avoid this, give out receiving addresses (`getnewaddress`), not change
+addresses (`getrawchangeaddress`).
