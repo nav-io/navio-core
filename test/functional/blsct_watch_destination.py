@@ -99,6 +99,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
 
         self.test_invalid_params()
         self.test_listings()
+        self.test_unconfirmed_own_coins()
         self.test_detect_and_spend()
         self.test_rescan()
         self.test_persist_and_remove()
@@ -237,11 +238,25 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         audit_own, = [u for u in audit_rows if u["solvable"]]
         assert_equal(audit_own["address"], own[0])
 
+        self.log.info("Unspent: minconf and maxconf bound the listing in both storage modes")
+        for wallet, own_address in zip(wallets, own):
+            # The own coin confirmed two blocks ago, the watched ones one and two.
+            assert_equal(sorted((u["amount"], u["confirmations"]) for u in wallet.listblsctunspent(1, 9999999, [own_address])),
+                         [(Decimal("1"), 2)])
+            assert_equal(wallet.listblsctunspent(1, 1, [own_address]), [])
+            assert_equal(wallet.listblsctunspent(3, 9999999, [own_address]), [])
+            assert_equal(sorted((u["amount"], u["confirmations"]) for u in wallet.listblsctunspent(2, 2, [address])),
+                         [(Decimal("3"), 2)])
+            assert_equal(sorted((u["amount"], u["confirmations"]) for u in wallet.listblsctunspent(1, 1, [address])),
+                         [(Decimal("2"), 1)])
+
         self.log.info("An own address also imported as a destination has the import label")
         for wallet, own_address in zip(wallets, own):
             self.import_own_address(wallet, own_address, "imported")
             own_coin, = [u for u in wallet.listunspent() if u["spendable"]]
             assert_equal((own_coin["address"], own_coin["label"], own_coin["solvable"]), (own_address, "imported", True))
+            blsct_own_coin, = [u for u in wallet.listblsctunspent() if u["spendable"]]
+            assert_equal((blsct_own_coin["address"], blsct_own_coin["label"]), (own_address, "imported"))
             assert_equal(received(wallet, 1, False, True, own_address)[own_address]["label"], "imported")
             assert_equal(received(wallet, 1, False, False, own_address)[own_address]["label"], "imported")
             assert_equal(received(wallet, 1, True, False)[own_address]["label"], "imported")
@@ -256,6 +271,7 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
             assert "involvesWatchonly" not in detail
             assert_equal(wallet.removeblsctdestination(own_address), True)
             assert_equal([u["label"] for u in wallet.listunspent() if u["spendable"]], ["shared"])
+            assert_equal([u["label"] for u in wallet.listblsctunspent() if u["spendable"]], ["shared"])
             own_tx, = wallet.listtransactions("shared", 100, 0, False)
             assert_equal((own_tx["address"], own_tx["label"]), (own_address, "shared"))
 
@@ -373,6 +389,26 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         assert change["amount"] < Decimal("0.5")
         assert_equal(change["solvable"], True)
         for name in ["listing_txs", "listing_outputs", "listing_audit"]:
+            self.nodes[1].unloadwallet(name)
+
+    def test_unconfirmed_own_coins(self):
+        self.log.info("listblsctunspent leaves unconfirmed change out unless minconf is 0")
+        for storage_output in [False, True]:
+            name = f"unconfirmed_{'outputs' if storage_output else 'txs'}"
+            self.nodes[1].createwallet(wallet_name=name, blsct=True, storage_output=storage_output)
+            wallet = self.nodes[1].get_wallet_rpc(name)
+            address = wallet.getnewaddress(label="", address_type="blsct")
+            self.funder.sendtoblsctaddress(address, 5)
+            self.mine()
+            wallet.sendtoblsctaddress(self.funder.getnewaddress(label="", address_type="blsct"), 1)
+            for options in [{}, {"include_unsafe": True}]:
+                assert_equal(wallet.listblsctunspent(1, 9999999, [], options), [])
+                change, = wallet.listblsctunspent(0, 9999999, [], options)
+                assert_equal(change["confirmations"], 0)
+            self.sync_mempools()
+            self.mine()
+            confirmed, = wallet.listblsctunspent()
+            assert_equal(confirmed["outid"], change["outid"])
             self.nodes[1].unloadwallet(name)
 
     def test_detect_and_spend(self):

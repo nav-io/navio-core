@@ -863,7 +863,7 @@ static RPCHelpMan getp2pmsgaggregate()
             {"max_candidates", RPCArg::Type::NUM, RPCArg::Default{16}, "Maximum cover candidates to merge"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
-            {RPCResult::Type::STR_HEX, "txid", "The broadcast aggregate transaction id"},
+            {RPCResult::Type::STR_HEX, "txid", "The broadcast aggregate transaction id. " + MERGED_TXID_NOTE},
             {RPCResult::Type::NUM, "candidates_merged", "How many cover candidates were merged"},
         }},
         RPCExamples{HelpExampleCli("getp2pmsgaggregate", "\"<signedhalfhex>\" 16")},
@@ -1089,7 +1089,7 @@ static RPCHelpMan acceptquote()
             {"quote_id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The chosen quote id"},
             {"taker_half_hex", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The taker's signed half"},
         },
-        RPCResult{RPCResult::Type::STR_HEX, "txid", "The broadcast swap transaction id"},
+        RPCResult{RPCResult::Type::STR_HEX, "txid", "The broadcast swap transaction id. " + MERGED_TXID_NOTE},
         RPCExamples{HelpExampleCli("acceptquote", "\"<uuid>\" \"<quote_id>\" \"<takerhalfhex>\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             node::NodeContext& node = EnsureAnyNodeContext(request.context);
