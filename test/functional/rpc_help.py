@@ -54,6 +54,7 @@ class HelpRpcTest(BitcoinTestFramework):
         self.test_client_conversion_table()
         self.test_categories()
         self.test_removed_rpcs()
+        self.test_merged_txid_note()
         if self.is_wallet_compiled():
             self.test_removed_options()
         self.dump_help()
@@ -129,6 +130,18 @@ class HelpRpcTest(BitcoinTestFramework):
         for method in removed:
             assert_equal(node.help(method), f'help: unknown command: {method}')
             assert_raises_rpc_error(-32601, 'Method not found', getattr(node, method))
+
+    def test_merged_txid_note(self):
+        # A staker combines a block's transactions into one, so a txid these
+        # RPCs return can confirm under another id. consolidate documents it
+        # since #842; the rest say so too.
+        node = self.nodes[0]
+        note = "A staker combines a block's transactions into one"
+        methods = ["getp2pmsgaggregate", "acceptquote"]
+        if self.is_wallet_compiled():
+            methods += ["aggregatesend", "acceptquotewallet", "consolidate"]
+        for method in methods:
+            assert note in node.help(method), method
 
     def test_removed_options(self):
         node = self.nodes[0]

@@ -55,6 +55,12 @@ static constexpr bool DEFAULT_RPC_DOC_CHECK{
 extern const std::string UNIX_EPOCH_TIME;
 
 /**
+ * Note for RPC results whose transaction id can change: the staker aggregates
+ * a block's transactions into one, which confirms under another id.
+ */
+extern const std::string MERGED_TXID_NOTE;
+
+/**
  * Example bech32 addresses for the RPCExamples help documentation. They are intentionally
  * invalid to prevent accidental transactions by users.
  */

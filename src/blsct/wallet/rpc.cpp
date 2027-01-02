@@ -728,7 +728,7 @@ static RPCHelpMan aggregatesend()
             {"min_privacy", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, blsct::MIN_PRIVACY_HELP},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", {
-            {RPCResult::Type::STR_HEX, "txid", "The broadcast aggregate transaction id"},
+            {RPCResult::Type::STR_HEX, "txid", "The broadcast aggregate transaction id. " + MERGED_TXID_NOTE},
             {RPCResult::Type::NUM, "candidates_merged", "How many cover candidates were merged"},
         }},
         RPCExamples{HelpExampleCli("aggregatesend", "\"<blsctaddress>\" 1.0 16")},
@@ -957,7 +957,7 @@ static RPCHelpMan acceptquotewallet()
             {"max_pay", RPCArg::Type::NUM, RPCArg::Optional::NO, "Max sell-token amount willing to pay (slippage bound)"},
             {"min_recv", RPCArg::Type::NUM, RPCArg::Optional::NO, "Min buy-token amount required to receive (slippage bound)"},
         },
-        RPCResult{RPCResult::Type::STR_HEX, "txid", "The broadcast swap transaction id"},
+        RPCResult{RPCResult::Type::STR_HEX, "txid", "The broadcast swap transaction id. " + MERGED_TXID_NOTE},
         RPCExamples{HelpExampleCli("acceptquotewallet", "\"<uuid>\" \"<quote_id>\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             std::shared_ptr<wallet::CWallet> const pwallet = wallet::GetWalletForJSONRPCRequest(request);
@@ -3228,9 +3228,8 @@ RPCHelpMan consolidate()
             {"max_txs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum number of consolidation transactions to create this call (default 1)."},
             {"max_inputs", RPCArg::Type::NUM, RPCArg::Optional::OMITTED, "Maximum outputs to merge per transaction (default and hard cap: the per-transaction input limit)."},
         },
-        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in). "
-                                                                                              "A staker combines a block's transactions into one, so the id that confirms can differ, and getrawtransaction then does not find this one. "
-                                                                                              "The new coin each transaction pays back keeps its output id: listblsctunspent shows it once confirmed (or with minconf 0), and gettxfromoutputhash takes that outid and returns the transaction holding it."}}},
+        RPCResult{RPCResult::Type::ARR, "", "The ids of the consolidation transactions broadcast (empty if nothing to consolidate; fewer than max_txs when the outputs ran out or a later transaction failed).", {{RPCResult::Type::STR_HEX, "txid", "The consolidation transaction id (the combined transaction's id when cover candidates were aggregated in). " + MERGED_TXID_NOTE +
+                                                                                              " The new coin each transaction pays back keeps its output id: listblsctunspent shows it once confirmed (or with minconf 0), and gettxfromoutputhash takes that outid and returns the transaction holding it."}}},
         RPCExamples{
             HelpExampleCli("consolidate", "5") + HelpExampleRpc("consolidate", "5")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
@@ -3429,7 +3428,7 @@ RPCHelpMan listblsctunspent()
                     {"address", RPCArg::Type::STR, RPCArg::Optional::OMITTED, "navio address"},
                 },
             },
-            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}, {"include_unsafe", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include outputs of unconfirmed transactions not created by this wallet, e.g. a payment to a watched destination still in the mempool. Unconfirmed outputs are listed only with minconf=0, except on transaction-storage wallets, which apply no depth limits"}}, RPCArgOptions{.oneline_description = "query_options"}},
+            {"query_options", RPCArg::Type::OBJ_NAMED_PARAMS, RPCArg::Optional::OMITTED, "", {{"minimumAmount", RPCArg::Type::AMOUNT, RPCArg::Default{FormatMoney(0)}, "Minimum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Maximum value of each UTXO in " + CURRENCY_UNIT + ""}, {"maximumCount", RPCArg::Type::NUM, RPCArg::DefaultHint{"unlimited"}, "Maximum number of UTXOs"}, {"minimumSumAmount", RPCArg::Type::AMOUNT, RPCArg::DefaultHint{"unlimited"}, "Minimum sum value of all UTXOs in " + CURRENCY_UNIT + ""}, {"include_immature_coinbase", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include immature coinbase UTXOs"}, {"include_unsafe", RPCArg::Type::BOOL, RPCArg::Default{false}, "Include outputs of unconfirmed transactions not created by this wallet, e.g. a payment to a watched destination still in the mempool. Unconfirmed outputs are listed only with minconf=0"}}, RPCArgOptions{.oneline_description = "query_options"}},
         },
         RPCResult{
             RPCResult::Type::ARR, "", "", {
@@ -3530,17 +3529,14 @@ RPCHelpMan listblsctunspent()
             std::vector<wallet::COutput> vecOutputs;
             {
                 wallet::CCoinControl cctl;
-                cctl.m_avoid_address_reuse = false;
+                // Only the wallet's own avoid_reuse flag decides which used
+                // addresses are left out. AvailableBlsctCoins() ignores this.
+                cctl.m_avoid_address_reuse = true;
                 cctl.m_min_depth = nMinDepth;
                 cctl.m_max_depth = nMaxDepth;
                 cctl.m_include_unsafe_inputs = include_unsafe;
                 LOCK(pwallet->cs_wallet);
-                // The transaction-storage path takes no coin control (so no
-                // depth limits, as before); include_unsafe still applies.
-                wallet::CCoinControl unsafe_cctl;
-                unsafe_cctl.m_include_unsafe_inputs = true;
-                unsafe_cctl.m_avoid_address_reuse = true;
-                vecOutputs = (pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? AvailableBlsctCoins(*pwallet, &cctl, filter_coins) : AvailableCoins(*pwallet, include_unsafe ? &unsafe_cctl : nullptr, std::nullopt, filter_coins)).All();
+                vecOutputs = (pwallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE) ? AvailableBlsctCoins(*pwallet, &cctl, filter_coins) : AvailableCoins(*pwallet, &cctl, std::nullopt, filter_coins)).All();
             }
 
             LOCK(pwallet->cs_wallet);
@@ -3583,8 +3579,15 @@ RPCHelpMan listblsctunspent()
                 if (fValidAddress) {
                     entry.pushKV("address", EncodeDestination(address));
 
-                    if (watched) {
-                        if (const auto label = blsct_km->GetWatchedDestinationLabel(watched->destination)) entry.pushKV("label", *label);
+                    // The label a destination was imported with stands, as in
+                    // listunspent and the listreceivedby* RPCs, even when the
+                    // address is the wallet's own.
+                    std::optional<std::string> import_label;
+                    if (const auto* dest = std::get_if<blsct::DoublePublicKey>(&address)) {
+                        import_label = blsct_km->GetWatchedDestinationLabel(*dest);
+                    }
+                    if (import_label) {
+                        entry.pushKV("label", *import_label);
                     } else if (const auto* address_book_entry = pwallet->FindAddressBookEntry(address)) {
                         entry.pushKV("label", address_book_entry->GetLabel());
                     }
