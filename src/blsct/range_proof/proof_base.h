@@ -56,7 +56,7 @@ struct ProofBase {
         Ls.UnserializeBounded(s, MAX_ROUNDS);
         Rs.UnserializeBounded(s, MAX_ROUNDS);
         if (Ls.Size() != Rs.Size()) {
-            throw std::ios_base::failure("ProofBase: Ls/Rs size mismatch");
+            throw ElementCountError("ProofBase: Ls/Rs size mismatch");
         }
     }
 

@@ -14,9 +14,18 @@
 #include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <ios>
 #include <stdexcept>
 #include <uint256.h>
 #include <vector>
+
+//! Deserialization failed on an element count that is out of bounds or
+//! inconsistent.
+class ElementCountError : public std::ios_base::failure
+{
+public:
+    explicit ElementCountError(const char* what) : std::ios_base::failure(what) {}
+};
 
 template <typename T>
 class Elements
@@ -139,7 +148,7 @@ public:
     {
         const uint64_t v_size = ::ReadCompactSize(s);
         if (v_size > max_elements) {
-            throw std::ios_base::failure("Elements: element count exceeds protocol maximum");
+            throw ElementCountError("Elements: element count exceeds protocol maximum");
         }
         Clear();
         m_vec.reserve(static_cast<size_t>(v_size));
