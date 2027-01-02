@@ -83,19 +83,14 @@ CScript BuildHTLCScript(
 
 //! Validate an explicitly-supplied delegation reward address and return its
 //! canonical encoding. A transparent reward address is legal here, so
-//! EnsureBlsctDestination cannot be dropped in wholesale -- but a BLSCT one
-//! encoding the identity for either key would have the delegate pay the block
-//! reward into an anyone-can-spend output. Canonicalising keeps later lookups
-//! (rewards tracking, delegation-identity grouping) comparing equal.
+//! EnsureBlsctDestination cannot be dropped in wholesale. Canonicalising keeps
+//! later lookups (rewards tracking, delegation-identity grouping) comparing
+//! equal.
 static std::string EnsureRewardAddress(const std::string& reward_address)
 {
     const CTxDestination reward_dest = DecodeDestination(reward_address);
     if (!IsValidDestination(reward_dest)) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid reward_address");
-    }
-    if (const auto* keys = std::get_if<blsct::DoublePublicKey>(&reward_dest);
-        keys && !keys->HasNonIdentityKeys()) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "reward_address has null keys");
     }
     return EncodeDestination(reward_dest);
 }

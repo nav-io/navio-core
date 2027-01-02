@@ -106,9 +106,8 @@ class NavioBlsctNftTest(BitcoinTestFramework):
                                     {"id": "null"})
 
         # A well-formed BLSCT address encoding the identity (point at infinity)
-        # for both keys decodes fine and validateaddress calls it valid, but its
-        # outputs are anyone-can-spend just the same, so it must be rejected.
-        assert_raises_rpc_error(-5, "BLSCT address has null keys",
+        # for both keys is not a valid address either.
+        assert_raises_rpc_error(-5, "Invalid BLSCT address",
                                 wallet.mintnft, token['tokenId'], 1, NULL_KEY_ADDRESS,
                                 {"id": "null"})
 

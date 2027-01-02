@@ -123,15 +123,8 @@ UniValue DescribeAddress(const CTxDestination& dest);
 
 /**
  * Decode a BLSCT address and return its keys, raising an RPC error if the
- * string is not a BLSCT address or encodes the identity (the point at
- * infinity) for either of its two keys.
- *
- * An identity-key address decodes cleanly and passes validateaddress, but an
- * output built for it has publicly derivable ownership keys -- it is
- * anyone-can-spend -- so every RPC that takes a BLSCT destination as a raw
- * string has to reject one. SubAddress(const std::string&) also leaves its
- * keys default-constructed (the identity) for a string it cannot decode, which
- * is the same hole reached by a different route.
+ * string is not a BLSCT address. An address encoding the identity (the point
+ * at infinity) for either of its two keys does not decode.
  *
  * @param address  The address to decode.
  * @param context  Name of the parameter being validated, for the error

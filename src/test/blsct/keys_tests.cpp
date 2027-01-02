@@ -13,6 +13,8 @@
 #include <blsct/public_keys.h>
 #include <blsct/signature.h>
 #include <boost/test/unit_test.hpp>
+#include <key_io.h>
+#include <streams.h>
 
 BOOST_FIXTURE_TEST_SUITE(keys_tests, BasicTestingSetup)
 
@@ -112,30 +114,19 @@ BOOST_AUTO_TEST_CASE(blsct_keys)
     blsct::DoublePublicKey doubleKeyFromPoints(generator, pointR);
     BOOST_CHECK(doubleKeyFromPoints.IsValid());
 
-    // IsValid() only reports that both halves deserialized, so it accepts a key
-    // whose view or spend half is the point at infinity -- an output built for
-    // one of those has publicly derivable ownership keys. HasNonIdentityKeys()
-    // is what separates the two, and it must reject either half being identity,
-    // not just both.
+    // The point at infinity is a group element but not a public key, and either
+    // half being it makes the pair invalid, not just both.
     const BlstG1Point identity;
     BOOST_CHECK(identity.IsZero());
 
-    BOOST_CHECK(doubleKeyFromPoints.HasNonIdentityKeys());
-
     blsct::DoublePublicKey nullViewKey(identity, pointR);
-    BOOST_CHECK(nullViewKey.IsValid());
-    BOOST_CHECK(!nullViewKey.HasNonIdentityKeys());
+    BOOST_CHECK(!nullViewKey.IsValid());
 
     blsct::DoublePublicKey nullSpendKey(generator, identity);
-    BOOST_CHECK(nullSpendKey.IsValid());
-    BOOST_CHECK(!nullSpendKey.HasNonIdentityKeys());
+    BOOST_CHECK(!nullSpendKey.IsValid());
 
     blsct::DoublePublicKey bothNull(identity, identity);
-    BOOST_CHECK(bothNull.IsValid());
-    BOOST_CHECK(!bothNull.HasNonIdentityKeys());
-
-    // An unparseable key is rejected by both.
-    BOOST_CHECK(!invalidDoublePublicKey.HasNonIdentityKeys());
+    BOOST_CHECK(!bothNull.IsValid());
 
     blsct::DoublePublicKey doubleKeyFromVectors(generator.GetVch(),
                                                 pointR.GetVch());
@@ -218,6 +209,64 @@ BOOST_AUTO_TEST_CASE(blsct_keys)
     const std::vector<blsct::PublicKey> vec_keys_backing{privateKeyFromScalar.GetPublicKey(), privateKeyFromVector.GetPublicKey()};
     blsct::PublicKeys vecKeys(vec_keys_backing);
     BOOST_CHECK(vecKeys.Aggregate() == publicKeyFromAddition);
+}
+
+BOOST_AUTO_TEST_CASE(identity_public_key_is_invalid)
+{
+    const Point identity;
+    const std::vector<unsigned char> identity_vch = identity.GetVch();
+    const Point generator = Point::GetBasePoint();
+
+    BOOST_CHECK(identity.IsValid()); // a group element all the same
+    BOOST_CHECK(!blsct::PublicKey().IsValid());
+    BOOST_CHECK(!blsct::PublicKey(identity).IsValid());
+    BOOST_CHECK(!blsct::PublicKey(identity_vch).IsValid());
+
+    // Validity follows the value when an object is reused.
+    blsct::PublicKey key;
+    BOOST_CHECK(key.SetVch(generator.GetVch()));
+    BOOST_CHECK(key.IsValid());
+    BOOST_CHECK(key.SetVch(identity_vch)); // decodes, but is not a key
+    BOOST_CHECK(!key.IsValid());
+
+    DataStream s;
+    s << blsct::PublicKey(generator) << blsct::PublicKey(identity) << blsct::PublicKey(generator);
+    s >> key;
+    BOOST_CHECK(key.IsValid());
+    s >> key;
+    BOOST_CHECK(!key.IsValid());
+    s >> key;
+    BOOST_CHECK(key.IsValid());
+    BOOST_CHECK(!key.SetVch({}));
+    BOOST_CHECK(!key.IsValid());
+
+    // The placeholder used where no destination is paid.
+    BOOST_CHECK(!blsct::DoublePublicKey().IsValid());
+}
+
+BOOST_AUTO_TEST_CASE(decode_destination_rejects_identity_keys)
+{
+    const Point identity;
+    const Point generator = Point::GetBasePoint();
+
+    const auto decode = [](const blsct::DoublePublicKey& keys) {
+        return DecodeDestination(EncodeDestination(keys));
+    };
+    BOOST_CHECK(std::holds_alternative<blsct::DoublePublicKey>(decode({generator, generator})));
+    BOOST_CHECK(!IsValidDestination(decode({identity, generator})));
+    BOOST_CHECK(!IsValidDestination(decode({generator, identity})));
+    BOOST_CHECK(!IsValidDestination(decode({identity, identity})));
+}
+
+BOOST_AUTO_TEST_CASE(aggregate_takes_identity_public_keys)
+{
+    const blsct::PublicKey identity{Point().GetVch()};
+    const blsct::PublicKey generator{Point::GetBasePoint()};
+    const std::vector<blsct::PublicKey> keys{identity, generator};
+    BOOST_CHECK(blsct::PublicKeys(keys).Aggregate() == generator);
+    // A failed decode is the identity as well, and is summed like one.
+    const std::vector<blsct::PublicKey> undecoded{blsct::PublicKey{std::vector<unsigned char>{}}, generator};
+    BOOST_CHECK(blsct::PublicKeys(undecoded).Aggregate() == generator);
 }
 
 BOOST_AUTO_TEST_CASE(aggretate_empty_public_keys)

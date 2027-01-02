@@ -427,6 +427,8 @@ BlsctRetVal* encode_address(
         auto blsct_dpk_u8 = U8C(blsct_dpk);
         std::vector<uint8_t> dpk_vec(blsct_dpk_u8, blsct_dpk_u8 + sizeof(BlsctDoublePubKey));
         auto dpk = blsct::DoublePublicKey(dpk_vec);
+        // Bytes which do not decode leave identity keys behind.
+        if (!dpk.IsValid()) return blsct_err(BLSCT_EXCEPTION);
 
         auto bech32_encoding = encoding == Bech32 ?
                                    bech32_mod::Encoding::BECH32 :

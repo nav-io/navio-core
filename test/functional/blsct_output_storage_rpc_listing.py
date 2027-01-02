@@ -391,6 +391,9 @@ class BlsctOutputStorageRpcListingTest(BitcoinTestFramework):
             assert_equal(wallet.getblsctrecoverydatawithnonce(o["out_hash"], nonce, 1), {"txid": txid, "outputs": [o]})
         assert_raises_rpc_error(-8, VOUT_UNKNOWN, wallet.getblsctrecoverydata, txid, 0)
         assert_raises_rpc_error(-8, VOUT_UNKNOWN, wallet.getblsctrecoverydatawithnonce, txid, nonce, 0)
+        # The identity is not a public key.
+        assert_raises_rpc_error(-8, "Invalid nonce public key",
+                                wallet.getblsctrecoverydatawithnonce, txid, "c0" + "00" * 47)
         return outputs
 
     def test_recovery_data(self, receiver, receiver_addr, single_txid, merged_txid, nonce):

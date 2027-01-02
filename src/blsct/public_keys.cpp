@@ -22,9 +22,6 @@ PublicKey PublicKeys::Aggregate() const
     bool isZero = true;
 
     for (auto& pk : m_pks) {
-        if (!pk.fValid)
-            throw std::runtime_error(strprintf("%s: Vector of public keys has an invalid element", __func__));
-
         retPoint = isZero ? pk.GetG1Point() : retPoint + pk.GetG1Point();
         isZero = false;
     }

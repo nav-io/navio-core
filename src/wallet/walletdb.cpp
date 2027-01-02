@@ -1564,7 +1564,14 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         key >> strAddress;
         std::string label;
         value >> label;
-        pwallet->m_address_book[DecodeDestination(strAddress)].SetLabel(label);
+        const CTxDestination dest{DecodeDestination(strAddress)};
+        // "No destination" stands for every output without an address, BLSCT
+        // sends among them, so nothing may be stored under it. The row stays.
+        if (!IsValidDestination(dest)) {
+            pwallet->WalletLogPrintf("Skipping the label of invalid address '%s'\n", strAddress);
+            return DBErrors::LOAD_OK;
+        }
+        pwallet->m_address_book[dest].SetLabel(label);
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, name_res.m_result);
@@ -1580,7 +1587,12 @@ static DBErrors LoadAddressBookRecords(CWallet* pwallet, DatabaseBatch& batch) E
         if (!purpose) {
             pwallet->WalletLogPrintf("Warning: nonstandard purpose string '%s' for address '%s'\n", purpose_str, strAddress);
         }
-        pwallet->m_address_book[DecodeDestination(strAddress)].purpose = purpose;
+        const CTxDestination dest{DecodeDestination(strAddress)};
+        if (!IsValidDestination(dest)) {
+            pwallet->WalletLogPrintf("Skipping the purpose of invalid address '%s'\n", strAddress);
+            return DBErrors::LOAD_OK;
+        }
+        pwallet->m_address_book[dest].purpose = purpose;
         return DBErrors::LOAD_OK;
     });
     result = std::max(result, purpose_res.m_result);

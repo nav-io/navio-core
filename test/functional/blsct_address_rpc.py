@@ -13,8 +13,13 @@ Transparent wallets must be unaffected: `getrawchangeaddress` should keep
 returning addresses of the wallet's configured change/address type.
 """
 
-from test_framework.test_framework import BitcoinTestFramework
+from test_framework.messages import ser_string
+from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, assert_raises_rpc_error
+
+# A well-formed regtest BLSCT address whose view and spend keys are both the
+# identity (point at infinity). It is not a valid address.
+IDENTITY_KEY_ADDRESS = "rnv1cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwwvmtas"
 
 
 class BlsctAddressRpcTest(BitcoinTestFramework):
@@ -106,6 +111,50 @@ class BlsctAddressRpcTest(BitcoinTestFramework):
         bech32_change = plain_wallet.getrawchangeaddress(address_type="bech32")
         info = plain_wallet.getaddressinfo(bech32_change)
         assert info.get("iswitness", False)
+
+        if self.is_sqlite_compiled():
+            self.test_stored_identity_label(node, blsct_wallet)
+
+    def test_stored_identity_label(self, node, wallet):
+        try:
+            self.skip_if_no_py_sqlite3()
+        except SkipTest as e:
+            self.log.info(f"Skipping the stored label of an identity-key address: {e.message}")
+            return
+        self.log.info("A stored label of an identity-key address is not loaded")
+        import sqlite3
+
+        mine = wallet.getnewaddress()
+        node.createwallet(wallet_name="receiver", blsct=True)
+        receiver = node.get_wallet_rpc("receiver").getnewaddress()
+        self.generatetoblsctaddress(node, 101, mine)
+        wallet.sendtoblsctaddress(receiver, 1)
+        self.generatetoblsctaddress(node, 1, mine)
+
+        # setlabel refuses the address now, so write the records it used to.
+        node.unloadwallet("blsct_wallet")
+        rows = {ser_string(kind) + ser_string(IDENTITY_KEY_ADDRESS.encode()): ser_string(value)
+                for kind, value in ((b"name", b"identity"), (b"purpose", b"send"))}
+        db = sqlite3.connect(node.wallets_path / "blsct_wallet" / self.wallet_data_filename)
+        with db:
+            db.executemany("INSERT INTO main VALUES (?, ?)", rows.items())
+        db.close()
+        with node.assert_debug_log(["Skipping the label of invalid address",
+                                    "Skipping the purpose of invalid address"]):
+            node.loadwallet("blsct_wallet")
+
+        sends = [tx for tx in wallet.listtransactions("*", 1000) if tx["category"] == "send"]
+        assert sends
+        assert all("label" not in tx for tx in sends)
+        assert "identity" not in wallet.listlabels()
+        assert all(entry["address"] for entry in wallet.listreceivedbyaddress(0, True))
+
+        node.unloadwallet("blsct_wallet")
+        db = sqlite3.connect(node.wallets_path / "blsct_wallet" / self.wallet_data_filename)
+        stored = dict(db.execute("SELECT key, value FROM main"))
+        db.close()
+        for key, value in rows.items():
+            assert_equal(stored[key], value)
 
 
 if __name__ == "__main__":

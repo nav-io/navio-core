@@ -44,11 +44,7 @@ bool PublicKey::operator!=(const PublicKey& rhs) const
 
 bool PublicKey::IsValid() const
 {
-    if (fValid == -1) {
-        if (point.IsValid())
-            const_cast<PublicKey*>(this)->fValid = 1;
-    }
-    return fValid == 1;
+    return !point.IsZero() && point.IsValid();
 }
 
 std::vector<unsigned char> PublicKey::GetVch() const

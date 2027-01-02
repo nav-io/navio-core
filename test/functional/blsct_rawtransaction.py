@@ -17,8 +17,7 @@ from test_framework.util import (
 from test_framework.messages import COIN
 
 # Well-formed regtest BLSCT addresses whose keys are the identity (point at
-# infinity). They decode fine and DoublePublicKey::IsValid() accepts them, but
-# an output built for them is anyone-can-spend, so every RPC that takes a
+# infinity). They are not valid addresses, so every RPC that takes a
 # destination must reject them. The one-sided pairs pin both halves of the
 # view-key/spend-key check: the encoded payload is the 48-byte compressed
 # identity (0xc0 followed by zeroes) and/or the BLS12-381 G1 generator.
@@ -142,11 +141,10 @@ class BLSCTRawTransactionTest(BitcoinTestFramework):
         assert_raises_rpc_error(-5, "Invalid BLSCT address",
                                wallet1.createblsctrawtransaction, inputs, outputs_invalid)
 
-        # An address encoding the identity for either key decodes fine but is
-        # anyone-can-spend, so it must be rejected too.
+        # An address encoding the identity for either key is invalid too.
         for null_address in NULL_KEY_ADDRESSES:
             outputs_null = [{"address": null_address, "amount": 10000000}]
-            assert_raises_rpc_error(-5, "BLSCT address has null keys",
+            assert_raises_rpc_error(-5, "Invalid BLSCT address",
                                    wallet1.createblsctrawtransaction, inputs, outputs_null)
 
         # Negative amount
@@ -211,7 +209,7 @@ class BLSCTRawTransactionTest(BitcoinTestFramework):
         # A change address whose view or spend key is the identity would send
         # the change to an anyone-can-spend output.
         for null_address in NULL_KEY_ADDRESSES:
-            assert_raises_rpc_error(-5, "BLSCT address has null keys",
+            assert_raises_rpc_error(-5, "Invalid BLSCT address",
                                    wallet1.fundblsctrawtransaction, raw_tx, null_address)
 
         # Invalid fee
