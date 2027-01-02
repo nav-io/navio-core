@@ -483,6 +483,56 @@ not; to drop only what was read, pass the highest id `listp2pmsgs` returned, and
 skip the call when it returned nothing (`clearp2pmsgs 0` drops everything,
 including messages that arrived since).
 
+## Leaf nodes (`-p2pmsgleaf`)
+
+`-p2pmsgleaf=1` (default off) makes the node a leaf: it receives the overlay and
+sends its own messages, but relays nobody else's. It advertises
+`NODE_P2PMSG_LEAF` together with `NODE_P2PMSG_V2`, and `getp2pmsginfo` reports
+`"leaf": true`. It cannot be combined with `-p2pmsg=0`, and it changes nothing
+about blocks or transactions.
+
+What a leaf does with traffic:
+
+- **Fluff** (`p2pmsg`): decrypted and handled if it is for this node, never
+  forwarded.
+- **Stem** (`dp2pmsg`): peers never pick a leaf as stem successor. A stem copy
+  that arrives anyway is decrypted and handled if it is for this node, never
+  forwarded, and nothing goes back to its sender. Returning it would tell any
+  peer which messages are the leaf's own, since those are never returned.
+- **Its own messages** that use the stem go to the pinned stem successor. That
+  is the default of `sendp2pping`, `sendp2pmsg`, `replycandidate` and
+  `sendcandidate`, and what candidate pull requests and, with
+  `-servecandidates=1`, the built-in candidate answers do. RFQ requests and
+  quotes, order announcements, RPCs called with `stem=false`, and every send
+  while no relaying peer is connected go to all p2pmsg peers. Echoes of the
+  leaf's messages are not forwarded.
+
+Two leaves connected only to each other can exchange messages, which go no
+further. A light client whose only peer is a leaf gets none of the traffic the
+leaf hears from others, and the client's messages stop at the leaf.
+
+Being a leaf weakens privacy, and this cannot be avoided: a node that relays
+nothing originates everything it sends. For a stem send the stem successor
+learns that. For a send to all p2pmsg peers every direct peer learns it, and a
+standing order contains the maker's inputs, which ties those coins to the leaf.
+So does an RFQ quote, whose signed half-transaction shows the maker's inputs to
+a requester that is one of those peers, and `-servecandidates=0` stops neither
+that nor `navio-p2pmsg` answering quotes or, with `-producecandidates`,
+candidate requests. Each of these peers also sees the message `kind`, as does an
+observer of the link unless it uses BIP324. Do not use `-p2pmsgleaf` where
+hiding which node sent a message matters.
+
+An answer to a candidate request proves ownership of a coin to the requester,
+who may be a peer that knows the leaf is the origin. `-p2pmsgleaf=1` therefore
+sets `-servecandidates=0`; an explicit `-servecandidates=1` turns serving back
+on.
+
+Delivery depends on the stem successor having a relaying peer. If its only
+p2pmsg peers are leaves, a stem message reaches no further than that node and
+its leaves, even when the leaf has other working relays, until another successor
+is picked (a new epoch, about 10 minutes, or a disconnect). The send RPC still
+returns true. Connect a leaf to well-connected nodes.
+
 ## WebSocket connections
 
 Standalone SDK clients — above all code running in a browser, which has no raw
@@ -762,8 +812,9 @@ with zero configuration.
   _send_ `p2pmsg`/`dp2pmsg` like any peer, under the same PoW/DoS gates.
   `getp2pmsginfo` reports `leaf_peers` (V2 plus LEAF) next to
   `relay_capable_peers`; neither counts block-relay-only connections, which
-  carry no p2pmsg traffic. A node that relays should set `NODE_P2PMSG_V2`, not
-  this bit; the leaf bit only widens delivery, never the stem set.
+  carry no p2pmsg traffic. A node that relays should set `NODE_P2PMSG_V2` alone;
+  the leaf bit only widens delivery, never the stem set. A full node can take
+  this role itself, see [Leaf nodes](#leaf-nodes--p2pmsgleaf).
 - **Participation is network-visible**: because `NODE_P2PMSG_V2` is a service
   flag, it rides ADDR gossip and appears in `getpeerinfo`/`getnodeaddresses`.
   Enabling `-p2pmsg` therefore announces participation network-wide, not just to

@@ -65,6 +65,7 @@ static RPCHelpMan getp2pmsginfo()
                 {RPCResult::Type::STR_HEX, "fmd_sig", /*optional=*/true, "identity_pubkey's signature over fmd_clue_key"},
                 {RPCResult::Type::NUM, "fmd_gamma", /*optional=*/true, "Number of flag bits, i.e. the maximum detection precision this build supports (2^-gamma)"},
                 {RPCResult::Type::NUM, "pings_received", /*optional=*/true, "PING payloads decrypted and dispatched to us"},
+                {RPCResult::Type::BOOL, "leaf", /*optional=*/true, "Whether this node is a leaf (-p2pmsgleaf): it receives and sends but does not relay"},
                 {RPCResult::Type::NUM, "relay_capable_peers", /*optional=*/true, "Connected peers advertising NODE_P2PMSG_V2 but not NODE_P2PMSG_LEAF (can relay this envelope format for us, and may be chosen as our Dandelion++ stem successor). Block-relay-only connections are not counted: they carry no p2pmsg traffic. Note this is a lower bound on network participation: capability rides ADDR gossip, so many more nodes may be reachable indirectly."},
                 {RPCResult::Type::NUM, "leaf_peers", /*optional=*/true, "Connected peers advertising NODE_P2PMSG_V2 plus NODE_P2PMSG_LEAF: receive-only bus clients that get our fluff traffic but are never chosen as a Dandelion++ stem successor. Block-relay-only connections are not counted."},
                 {RPCResult::Type::NUM, "archive_peers", /*optional=*/true, "Connected peers advertising NODE_P2PMSG_ARCHIVE: peers that retain flagged envelopes and will serve them back, so a client that was offline can catch up through them."},
@@ -102,6 +103,7 @@ static RPCHelpMan getp2pmsginfo()
             obj.pushKV("pings_received", (uint64_t)t->PingsReceived());
             node::NodeContext& node = EnsureAnyNodeContext(request.context);
             if (node.connman) {
+                obj.pushKV("leaf", (node.connman->GetLocalServices() & NODE_P2PMSG_LEAF) != 0);
                 uint64_t capable = 0;
                 uint64_t leaves = 0;
                 uint64_t archives = 0;
@@ -271,6 +273,7 @@ static RPCHelpMan sendp2pmsg()
         " - the literal string \"broadcast\": public pub/sub — every node can read it, and nodes\n"
         "   SUBSCRIBED to `topic` (subscribep2pmsgtopic) store it.\n"
         "With stem propagation (default) observers cannot tell where a message entered the network.\n"
+        "Not so for a leaf (-p2pmsgleaf), whose peers can tell that what it sends is its own.\n"
         "\nThe node interprets only `topic` (the pub/sub routing key). Everything else an application\n"
         "needs — sender identity, a reply key, threading, content type — must be framed inside the\n"
         "payload by the application; the transport deliberately adds no sender information.\n"
@@ -283,7 +286,7 @@ static RPCHelpMan sendp2pmsg()
             {"recipient", RPCArg::Type::STR, RPCArg::Optional::NO, "Recipient pubkey hex (inbox prekey or minted reply key), or \"broadcast\""},
             {"topic", RPCArg::Type::STR, RPCArg::Optional::NO, strprintf("Topic string, 1-%d bytes. Routing key for broadcast subscriptions and the store's filter column", p2pmsg::MAX_USER_MSG_TOPIC_BYTES)},
             {"payload", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, strprintf("Payload hex; topic and payload together must serialize to at most %d bytes. Applications needing more chunk and reassemble", p2pmsg::MAX_USER_MSG_BYTES)},
-            {"stem", RPCArg::Type::BOOL, RPCArg::Default{true}, "Send via the Dandelion stem variant (hides the entry point)"},
+            {"stem", RPCArg::Type::BOOL, RPCArg::Default{true}, "Send via the Dandelion stem variant (hides the entry point, except on a leaf)"},
             {"cluekey", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The recipient's fmd_clue_key (from their getp2pmsginfo, verified against their identity via fmd_sig). Attaches a detection flag so the recipient can retrieve this message from an archiving node if they were offline. The flag carries NO recipient identifier: only someone holding the matching detection key can test it"},
         },
         RPCResult{RPCResult::Type::BOOL, "", "Whether the message was queued for broadcast"},
@@ -387,7 +390,7 @@ static RPCHelpMan subscribep2pmsgtopic()
     return RPCHelpMan{
         "subscribep2pmsgtopic",
         "\nSubscribe to a broadcast topic: broadcast USER_DATA messages carrying this topic are\n"
-        "stored in the inbox (they are relayed either way). 1:1 inbox and session-keyed messages\n"
+        "stored in the inbox (they are relayed either way, except by a leaf). 1:1 inbox and session-keyed messages\n"
         "are always stored regardless of subscriptions. Persisted across restarts; seed at startup\n"
         "with -p2pmsgtopic=<topic>.\n",
         {
