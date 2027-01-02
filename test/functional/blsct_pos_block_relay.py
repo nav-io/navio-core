@@ -23,10 +23,11 @@ while the other nodes are disconnected. Then:
   the real B1 is accepted.
 - node 2 gets an altered B1 from a P2P peer, rejects it the same way and
   disconnects the peer, and then accepts the real B1.
-- node 1 and node 2 also get a B1 whose proof holds a point that is not a valid
-  encoding. That fails to deserialize: over RPC submitblock answers "Block
-  decode failed", and over P2P the message is dropped with a net log line but
-  the peer is not disconnected. Nothing is stored.
+- node 1 and node 2 also get a B1 whose proof does not decode. Nothing is
+  stored. Over RPC submitblock answers "Block decode failed". Over P2P, in a
+  block or a compact block, node 2 disconnects the peer, unless it has the
+  noban permission. The peer is kept if only the number of rounds in the proof
+  is out of bounds, or if the proof decodes and the transactions do not.
 - node 3 gets an altered B2 (kernel range proof) and the real B3 while it
   does not have B1 yet, so both are stored. When the real B1 arrives, B2 fails
   to connect and its stored copy is dropped. After a restart, the real B2 is
@@ -38,7 +39,14 @@ while the other nodes are disconnected. Then:
   it has to go back and fetch the real B1 from the same peer.
 """
 
-from test_framework.messages import CBlock, from_hex, msg_block, msg_generic
+from test_framework.messages import (
+    CBlock,
+    CBlockHeader,
+    from_hex,
+    HeaderAndShortIDs,
+    msg_block,
+    msg_generic,
+)
 from test_framework.p2p import P2PInterface
 from test_framework.staker import stake_one_block
 from test_framework.test_framework import BitcoinTestFramework
@@ -78,6 +86,30 @@ def with_bad_point(block_hex, encoding):
     block = from_hex(CBlock(), block_hex)
     block.posProof.set_mem_proof.phi.p = encoding
     return block.serialize()
+
+
+def malformed_proof_blocks(block_hex):
+    """Yield (description, wire bytes, expected error) for undecodable proofs."""
+    for name, encoding in BAD_POINT_ENCODINGS.items():
+        yield f"a point with {name}", with_bad_point(block_hex, encoding), "BlstG1Point: invalid encoding"
+    # The message ends a few points into the proof.
+    cut = len(CBlockHeader(from_hex(CBlock(), block_hex)).serialize()) + 100
+    yield "the data ending inside it", bytes.fromhex(block_hex)[:cut], "end of data"
+
+
+def with_too_many_rounds(block_hex):
+    """Return the block with more rounds in its proof than decoding allows."""
+    block = from_hex(CBlock(), block_hex)
+    proof = block.posProof.set_mem_proof
+    proof.Ls = [proof.phi] * 11
+    return block
+
+
+def compact_block_bytes(block):
+    """Return the wire bytes of the block as a compact block."""
+    compact = HeaderAndShortIDs()
+    compact.initialize_from_block(block, use_witness=True)
+    return compact.to_p2p().serialize()
 
 
 class BlsctPosBlockRelayTest(BitcoinTestFramework):
@@ -227,18 +259,54 @@ class BlsctPosBlockRelayTest(BitcoinTestFramework):
         assert_equal(victim.submitblock(b2_hex), None)
         assert_equal(victim.getbestblockhash(), b2_hash)
 
-        self.log.info("P2P: the peer relaying an altered copy is disconnected, then the real block is accepted")
+        self.log.info("P2P: a block whose transactions do not decode is dropped and the peer is kept")
         victim = self.nodes[2]
         peer = victim.add_p2p_connection(P2PInterface())
-        for name, encoding in BAD_POINT_ENCODINGS.items():
-            self.log.info(f"P2P: a proof point with {name} does not decode, the message is dropped and the peer is kept")
-            with victim.assert_debug_log(["ProcessMessages(block,", "BlstG1Point: invalid encoding"],
-                                         unexpected_msgs=["received block"]):
-                peer.send_message(msg_generic(b"block", with_bad_point(b1_hex, encoding)))
+        with victim.assert_debug_log(["ProcessMessages(block,", "end of data"],
+                                     unexpected_msgs=["received block", "Misbehaving"]):
+            peer.send_message(msg_generic(b"block", bytes.fromhex(b1_hex)[:-1]))
+            peer.sync_with_ping()
+        assert peer.is_connected
+
+        self.log.info("P2P: the sender of a proof with too many rounds is kept")
+        too_many = with_too_many_rounds(b1_hex)
+        for msgtype, data in ((b"block", too_many.serialize()), (b"cmpctblock", compact_block_bytes(too_many))):
+            with victim.assert_debug_log([f"ProcessMessages({msgtype.decode()},", "element count exceeds protocol maximum"],
+                                         unexpected_msgs=["Misbehaving"]):
+                peer.send_message(msg_generic(msgtype, data))
                 peer.sync_with_ping()
             assert peer.is_connected
+        assert_equal(victim.getbestblockhash(), parent)
+        victim.disconnect_p2ps()
+
+        bad_compact = from_hex(CBlock(), b1_hex)
+        bad_compact.posProof.set_mem_proof.phi.p = BAD_POINT_ENCODINGS["x not below the modulus"]
+        cases = [(b"block", *case) for case in malformed_proof_blocks(b1_hex)]
+        cases += [(msgtype, "a bad point", compact_block_bytes(bad_compact), "BlstG1Point: invalid encoding")
+                  for msgtype in (b"cmpctblock", b"cmpctaggblk")]
+        for msgtype, name, data, error in cases:
+            self.log.info(f"P2P: the sender of a {msgtype.decode()} whose proof has {name} is disconnected")
+            peer = victim.add_p2p_connection(P2PInterface())
+            with victim.assert_debug_log([f"ProcessMessages({msgtype.decode()},", error,
+                                          "DISCOURAGE THRESHOLD EXCEEDED: malformed proof of stake"]):
+                peer.send_message(msg_generic(msgtype, data))
+                peer.wait_for_disconnect()
+            victim.disconnect_p2ps()
             assert_equal(victim.getbestblockhash(), parent)
             assert_raises_rpc_error(-5, "Block not found", victim.getblockheader, b1_hash)
+
+        self.log.info("P2P: a noban peer sending a proof that does not decode is kept")
+        self.restart_node(2, extra_args=["-whitelist=noban@127.0.0.1"])
+        peer = victim.add_p2p_connection(P2PInterface())
+        with victim.assert_debug_log(["malformed proof of stake", "not punishing noban peer"]):
+            peer.send_message(msg_generic(b"block", with_bad_point(b1_hex, BAD_POINT_ENCODINGS["x not below the modulus"])))
+            peer.sync_with_ping()
+        assert peer.is_connected
+        victim.disconnect_p2ps()
+        self.restart_node(2)
+
+        self.log.info("P2P: the peer relaying an altered copy is disconnected, then the real block is accepted")
+        peer = victim.add_p2p_connection(P2PInterface())
         with victim.assert_debug_log(["AcceptBlock: bad-blsct-pos-proof"], unexpected_msgs=["Discarding the stored copy"]):
             peer.send_message(msg_block(altered(b1_hex, "delta_prime")))
             peer.wait_for_disconnect()

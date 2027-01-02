@@ -113,7 +113,7 @@ struct SetMemProof {
         Ls.UnserializeBounded(st, MAX_ROUNDS);
         Rs.UnserializeBounded(st, MAX_ROUNDS);
         if (Ls.Size() != Rs.Size()) {
-            throw std::ios_base::failure("SetMemProof: Ls/Rs size mismatch");
+            throw ElementCountError("SetMemProof: Ls/Rs size mismatch");
         }
         st >> a >> b >> omega;
     };

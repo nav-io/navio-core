@@ -16,6 +16,7 @@
 #include <uint256.h>
 
 #include <chrono>
+#include <ios>
 #include <span>
 #include <stdexcept>
 
@@ -27,6 +28,15 @@ using SetProof = SetMemProof<Arith>;
 using RangeProof = bulletproofs_plus::RangeProof<Arith>;
 
 namespace blsct {
+//! Deserializing a ProofOfStake failed on an encoding that no release produces.
+//! Net processing penalizes the sender. Element count errors are not included,
+//! see ElementCountError.
+class ProofOfStakeDecodeError : public std::ios_base::failure
+{
+public:
+    explicit ProofOfStakeDecodeError(const std::ios_base::failure& cause) : std::ios_base::failure(cause) {}
+};
+
 class ProofOfStake
 {
 public:
@@ -139,11 +149,20 @@ public:
         // random-linear-combination multiexp after decoding. Reduces
         // ~dozens of scalar-mul-by-r calls to one.
         BlstG1Point::SubgroupCheckDeferralScope deferral;
-        ::Unserialize(s, setMemProof);
-        ::Unserialize(s, Using<bulletproofs_plus::RangeProofWithoutVs<Arith>>(rangeProof));
-        auto collected = deferral.Take();
-        if (!BlstG1Point::BatchCheckSubgroup(std::span<const BlstG1Point>{collected.data(), collected.size()})) {
-            throw std::ios_base::failure("ProofOfStake: G1 point failed subgroup check");
+        // Decoding errors, including running out of data, are all
+        // std::ios_base::failure. Anything else (e.g. std::bad_alloc) says
+        // nothing about the encoding and passes through.
+        try {
+            ::Unserialize(s, setMemProof);
+            ::Unserialize(s, Using<bulletproofs_plus::RangeProofWithoutVs<Arith>>(rangeProof));
+            auto collected = deferral.Take();
+            if (!BlstG1Point::BatchCheckSubgroup(std::span<const BlstG1Point>{collected.data(), collected.size()})) {
+                throw std::ios_base::failure("ProofOfStake: G1 point failed subgroup check");
+            }
+        } catch (const ElementCountError&) {
+            throw;
+        } catch (const std::ios_base::failure& e) {
+            throw ProofOfStakeDecodeError{e};
         }
     }
 
