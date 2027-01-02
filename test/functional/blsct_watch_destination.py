@@ -116,6 +116,8 @@ class BLSCTWatchDestinationTest(BitcoinTestFramework):
         assert_raises_rpc_error(-8, "spend_pubkey is not a valid point", self.watcher.importblsctdestination, random_scalar_hex(), OFF_SUBGROUP_HEX)
         assert_raises_rpc_error(-8, "must not be the group base point", self.watcher.importblsctdestination, random_scalar_hex(), G1_HEX)
         assert_raises_rpc_error(-8, "must not be the group base point", self.watcher.importblsctdestination, ONE_HEX, s)
+        # The identity is not a public key.
+        assert_raises_rpc_error(-8, "Invalid ephemeral public key", self.watcher.deriveblsctonetimekey, ONE_HEX, "c0" + "00" * 47)
         assert_raises_rpc_error(-8, "start_height requires rescan=true", self.watcher.importblsctdestination, random_scalar_hex(), s, "", False, 0)
         tip = self.nodes[1].getblockcount()
         assert_raises_rpc_error(-8, "Invalid start_height", self.watcher.importblsctdestination, random_scalar_hex(), s, "", True, tip + 1)

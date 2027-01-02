@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <blsct/double_public_key.h>
 #include <chainparams.h>
 #include <compressor.h>
 #include <core_io.h>
@@ -29,6 +30,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 void initialize_script()
@@ -156,8 +158,19 @@ FUZZ_TARGET(script, .init = initialize_script)
         if (!std::get_if<PubKeyDestination>(&tx_destination_1)) {
             // Only try to round trip non-pubkey destinations since PubKeyDestination has no encoding
             Assert(dest.empty() != valid);
-            Assert(tx_destination_1 == DecodeDestination(encoded_dest));
-            Assert(valid == IsValidDestinationString(encoded_dest));
+            // Look at the points rather than ask IsValid(), which the decoder
+            // asks too: a good key it refused would pass unnoticed.
+            blsct::PublicKey view_key, spend_key;
+            const auto* blsct_keys{std::get_if<blsct::DoublePublicKey>(&tx_destination_1)};
+            if (blsct_keys && blsct_keys->GetViewKey(view_key) && blsct_keys->GetSpendKey(spend_key) &&
+                (view_key.GetG1Point().IsZero() || spend_key.GetG1Point().IsZero())) {
+                // An identity key has an encoding which does not decode.
+                Assert(!IsValidDestinationString(encoded_dest));
+                Assert(std::holds_alternative<CNoDestination>(DecodeDestination(encoded_dest)));
+            } else {
+                Assert(tx_destination_1 == DecodeDestination(encoded_dest));
+                Assert(valid == IsValidDestinationString(encoded_dest));
+            }
         }
 
         (void)(tx_destination_1 < tx_destination_2);

@@ -5,6 +5,7 @@
 #include <blsct/arith/blst/blst_g1point.h>
 #include <blsct/eip_2333/bls12_381_keygen.h>
 #include <blsct/wallet/hdchain.h>
+#include <key_io.h>
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
@@ -343,6 +344,50 @@ BOOST_FIXTURE_TEST_CASE(wallet_load_blsct_with_legacy_records, TestingSetup)
     BOOST_REQUIRE(legacy_spkm);
     BOOST_CHECK(legacy_spkm->GetHDChain().seed_id == legacy_seed_id);
     BOOST_CHECK(wallet->GetBLSCTKeyMan() && wallet->GetBLSCTKeyMan()->CanGenerateKeys());
+}
+
+// An identity-key BLSCT address is not a valid destination, but setlabel once
+// stored such records. A wallet holding them must load without them.
+BOOST_FIXTURE_TEST_CASE(wallet_load_identity_key_address_book, TestingSetup)
+{
+    const BlstG1Point identity;
+    const BlstG1Point generator = BlstG1Point::GetBasePoint();
+    const std::string valid = EncodeDestination(blsct::DoublePublicKey(generator, generator));
+    std::vector<std::string> invalid;
+    for (const auto& keys : {blsct::DoublePublicKey(identity, identity),
+                             blsct::DoublePublicKey(identity, generator),
+                             blsct::DoublePublicKey(generator, identity)}) {
+        invalid.push_back(EncodeDestination(keys));
+    }
+
+    std::unique_ptr<WalletDatabase> database = CreateMockableWalletDatabase();
+    {
+        WalletBatch batch(*database, false);
+        for (const std::string& address : invalid) {
+            BOOST_CHECK(batch.WriteName(address, "identity"));
+            BOOST_CHECK(batch.WritePurpose(address, "send"));
+        }
+        BOOST_CHECK(batch.WriteName(valid, "valid"));
+    }
+
+    const std::shared_ptr<CWallet> wallet(new CWallet(m_node.chain.get(), "", std::move(database)));
+    BOOST_CHECK_EQUAL(wallet->LoadWallet(), DBErrors::LOAD_OK);
+    LOCK(wallet->cs_wallet);
+    const auto* entry = wallet->FindAddressBookEntry(DecodeDestination(valid));
+    BOOST_REQUIRE(entry);
+    BOOST_CHECK_EQUAL(entry->GetLabel(), "valid");
+    // BLSCT sends are looked up as "no destination".
+    BOOST_CHECK(!wallet->FindAddressBookEntry(CNoDestination(), /*allow_change=*/true));
+    BOOST_CHECK(wallet->ListAddrBookLabels(std::nullopt) == std::set<std::string>{"valid"});
+
+    const std::unique_ptr<DatabaseBatch> batch = wallet->GetDatabase().MakeBatch();
+    for (const std::string& address : invalid) {
+        std::string value;
+        BOOST_CHECK(batch->Read(std::make_pair(DBKeys::NAME, address), value));
+        BOOST_CHECK_EQUAL(value, "identity");
+        BOOST_CHECK(batch->Read(std::make_pair(DBKeys::PURPOSE, address), value));
+        BOOST_CHECK_EQUAL(value, "send");
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(wallet_load_verif_crypted_blsct, TestingSetup)

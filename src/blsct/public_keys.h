@@ -19,7 +19,7 @@ public:
     // Non-owning view over the caller's pubkey vector. PublicKeys is a transient
     // verification helper; every use constructs it from a vector that outlives
     // the call, so holding a span avoids copying the whole vector (hundreds of
-    // ~145-byte points) on the aggregate-verify hot path.
+    // points) on the aggregate-verify hot path.
     PublicKeys(std::span<const PublicKey> pks): m_pks(pks) {}
     // Explicit lvalue-vector overload: libc++ 14 (the Ubuntu 22.04 kernel CI
     // job) cannot use std::span's range constructor for the implicit

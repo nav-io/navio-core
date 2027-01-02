@@ -305,11 +305,6 @@ TestBLSCTChain100Setup::TestBLSCTChain100Setup(
     // derivable ownership keys (anyone-can-spend) and GenerateKeys rejects
     // them outright. Substitute a deterministic, valid, test-only address so
     // the fixture chain's coinbases remain constructible.
-    //
-    // Test for a zero key the same way GenerateKeys does, NOT via IsValid():
-    // DoublePublicKey() sets is_fully_built=true and the infinity point passes
-    // PublicKey::IsValid() (the identity is a valid group element), so a zero
-    // destination reports IsValid()==true and would slip past a plain check.
     BlstG1Point view_point;
     const bool zero_dest = !coinbaseDest.GetKeys().GetViewKey(view_point) || view_point.IsZero();
     if (zero_dest) {

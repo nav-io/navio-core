@@ -257,8 +257,8 @@ static RPCHelpMan generatetoblsctaddress()
             const int num_blocks{request.params[0].getInt<int>()};
             const auto max_tries{self.Arg<uint64_t>(2)};
 
-            // Identity keys decode fine but make the coinbase anyone-can-spend,
-            // so the block reward would be claimable by whoever sees it first.
+            // Refuses identity keys, which would make the coinbase
+            // anyone-can-spend.
             const CTxDestination destination{EnsureBlsctDestination(request.params[1].get_str())};
 
             NodeContext& node = EnsureAnyNodeContext(request.context);

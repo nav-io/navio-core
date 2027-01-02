@@ -24,21 +24,12 @@ public:
     //! Compressed G1 point.
     static constexpr size_t SIZE = Point::SERIALIZATION_SIZE;
 
-    int8_t fValid = -1;
-
     PublicKey() = default;
-    PublicKey(const Point& pk)
-    {
-        try {
-            point = Point{pk};
-            fValid = point.IsValid() ? 1 : 0;
-        } catch (...) {
-            fValid = 0;
-        }
-    }
+    PublicKey(const Point& pk) : point(pk) {}
+    //! A failed decode leaves the identity, so the key is not valid.
     PublicKey(const std::vector<unsigned char>& pk)
     {
-        fValid = point.SetVch(pk);
+        point.SetVch(pk);
     }
 
     SERIALIZE_METHODS(PublicKey, obj)
@@ -54,6 +45,8 @@ public:
     bool operator==(const PublicKey& rhs) const;
     bool operator!=(const PublicKey& rhs) const;
 
+    //! True for a point on the curve other than the identity (the point at
+    //! infinity), which is a group element but not a usable public key.
     bool IsValid() const;
 
     Point GetG1Point() const;

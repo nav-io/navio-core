@@ -1993,4 +1993,77 @@ BOOST_AUTO_TEST_CASE(test_build_tx_out_memo_length)
     free(view_key_rv);
 }
 
+BOOST_AUTO_TEST_CASE(test_sub_address_rejects_identity_spending_key)
+{
+    // Compressed encoding of the identity (point at infinity).
+    std::vector<uint8_t> identity(PUBLIC_KEY_SIZE, 0);
+    identity[0] = 0xc0;
+    const auto* identity_pub_key = reinterpret_cast<const BlsctPubKey*>(identity.data());
+
+    auto* view_key_rv = gen_scalar(11);
+    auto* spend_key_rv = gen_scalar(12);
+    BOOST_REQUIRE(view_key_rv != nullptr);
+    BOOST_REQUIRE(spend_key_rv != nullptr);
+    const auto* view_key = static_cast<const BlsctScalar*>(view_key_rv->value);
+    const BlsctPubKey* spend_pub_key = scalar_to_pub_key(static_cast<const BlsctScalar*>(spend_key_rv->value));
+    BOOST_REQUIRE(spend_pub_key != nullptr);
+    auto* sub_addr_id = gen_sub_addr_id(0, 1);
+    BOOST_REQUIRE(sub_addr_id != nullptr);
+
+    auto* sub_addr = derive_sub_address(view_key, spend_pub_key, sub_addr_id);
+    auto* dpk = gen_dpk_with_keys_acct_addr(view_key, spend_pub_key, 0, 1);
+    BOOST_CHECK(sub_addr != nullptr);
+    BOOST_CHECK(dpk != nullptr);
+    BOOST_CHECK(derive_sub_address(view_key, identity_pub_key, sub_addr_id) == nullptr);
+    BOOST_CHECK(gen_dpk_with_keys_acct_addr(view_key, identity_pub_key, 0, 1) == nullptr);
+
+    free_obj((void*)sub_addr);
+    free_obj((void*)dpk);
+    free_obj((void*)sub_addr_id);
+    free_obj((void*)spend_pub_key);
+    free_obj(spend_key_rv->value);
+    free(spend_key_rv);
+    free_obj(view_key_rv->value);
+    free(view_key_rv);
+}
+
+BOOST_AUTO_TEST_CASE(test_encode_address_rejects_bad_keys)
+{
+    const std::vector<uint8_t> good = BlstG1Point::GetBasePoint().GetVch();
+    const std::vector<uint8_t> identity = BlstG1Point().GetVch();
+    const std::vector<uint8_t> undecodable(PUBLIC_KEY_SIZE, 0xff);
+    const auto join = [](const std::vector<uint8_t>& view, const std::vector<uint8_t>& spend) {
+        std::vector<uint8_t> dpk{view};
+        dpk.insert(dpk.end(), spend.begin(), spend.end());
+        return dpk;
+    };
+
+    // The address prefix comes from the chain, which is unset until asked for.
+    set_blsct_chain(Regtest);
+    for (const auto encoding : {Bech32, Bech32M}) {
+        const std::vector<uint8_t> valid = join(good, good);
+        auto* enc_rv = encode_address(valid.data(), encoding);
+        BOOST_REQUIRE(enc_rv != nullptr);
+        BOOST_REQUIRE_EQUAL(enc_rv->result, BLSCT_SUCCESS);
+        auto* dec_rv = decode_address(static_cast<const char*>(enc_rv->value));
+        BOOST_REQUIRE(dec_rv != nullptr);
+        BOOST_REQUIRE_EQUAL(dec_rv->result, BLSCT_SUCCESS);
+        BOOST_REQUIRE_EQUAL(dec_rv->value_size, valid.size());
+        BOOST_CHECK_EQUAL(std::memcmp(dec_rv->value, valid.data(), valid.size()), 0);
+        free_obj(dec_rv->value);
+        free(dec_rv);
+        free_obj(enc_rv->value);
+        free(enc_rv);
+
+        for (const auto& dpk : {join(identity, good), join(good, identity),
+                                join(undecodable, good), join(good, undecodable)}) {
+            auto* rv = encode_address(dpk.data(), encoding);
+            BOOST_REQUIRE(rv != nullptr);
+            BOOST_CHECK_EQUAL(rv->result, BLSCT_EXCEPTION);
+            if (rv->result == BLSCT_SUCCESS) free_obj(rv->value);
+            free(rv);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

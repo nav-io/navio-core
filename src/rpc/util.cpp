@@ -231,10 +231,6 @@ blsct::DoublePublicKey EnsureBlsctDestination(const std::string& address, const 
     if (!keys) {
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("Invalid BLSCT address%s: %s", where, address));
     }
-    if (!keys->HasNonIdentityKeys()) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, strprintf("BLSCT address%s has null keys: %s", where, address));
-    }
-
     return *keys;
 }
 

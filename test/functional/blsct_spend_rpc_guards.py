@@ -17,7 +17,10 @@ refuses these RPCs first, so the wallet guards checked here would never fire.
 """
 
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_raises_rpc_error
+from test_framework.util import (
+    assert_equal,
+    assert_raises_rpc_error,
+)
 
 # EnsureNotBLSCTWallet's message, formatted with the blsct RPC to use instead.
 # Asserted in full: its alternative-RPC names and "BLSCT" also appear in other
@@ -28,14 +31,11 @@ BUMPFEE_BLSCT_WALLET_ERROR = ("BLSCT (confidential) wallets do not support trans
                               "Construct and broadcast a new confidential transaction instead (see sendtoblsctaddress).")
 
 # A well-formed regtest BLSCT address whose view and spend keys are both the
-# identity (point at infinity). It decodes fine and validateaddress calls it
-# valid, but its outputs are anyone-can-spend, so the spend RPCs must reject
-# it rather than pay it.
+# identity (point at infinity). It is not a valid address.
 NULL_KEY_ADDRESS = "rnv1cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwwvmtas"
 
 # The same, but with the identity in only one of the two key slots (the other
-# holds the BLS12-381 G1 generator). These pin both halves of the null-key
-# check: dropping either half of the test lets one of them through.
+# holds the BLS12-381 G1 generator). These pin both halves of the key check.
 NULL_VIEW_KEY_ADDRESS = "rnv1cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp9l36wnnr97hjsnf2cuvf756cr7rdzxyl9m5hyz6zn368ut3htzcd327s0le0gdwl7e67q9dkgkxhvmdqls40d"
 NULL_SPEND_KEY_ADDRESS = "rnv1jlca8fe3jltegf54vwxyl2dvplpk3rz0ja6tjpdpfcar79cm43vxc40g8luh5xh0lva0qzkmytrthsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqma0f57ul"
 NULL_KEY_ADDRESSES = (NULL_KEY_ADDRESS, NULL_VIEW_KEY_ADDRESS, NULL_SPEND_KEY_ADDRESS)
@@ -121,9 +121,20 @@ class BLSCTSpendRPCGuardsTest(BitcoinTestFramework):
             blsct_wallet.sendtoblsctaddress, transparent_addr, 1,
         )
 
+        self.log.info("validateaddress and setlabel reject BLSCT addresses with identity keys")
+        for null_address in NULL_KEY_ADDRESSES:
+            result = node.validateaddress(null_address)
+            assert_equal(result["isvalid"], False)
+            assert "address" not in result
+            assert_raises_rpc_error(
+                -5, "Invalid Navio address",
+                blsct_wallet.setlabel, null_address, "null",
+            )
+        assert "null" not in blsct_wallet.listlabels()
+
         self.log.info("sendtoblsctaddress rejects a BLSCT address with identity keys")
         assert_raises_rpc_error(
-            -5, "BLSCT address has null keys",
+            -5, "Invalid BLSCT address",
             blsct_wallet.sendtoblsctaddress, NULL_KEY_ADDRESS, 1,
         )
 
@@ -133,7 +144,7 @@ class BLSCTSpendRPCGuardsTest(BitcoinTestFramework):
         self.log.info("generatetoblsctaddress rejects BLSCT addresses with identity keys")
         for null_address in NULL_KEY_ADDRESSES:
             assert_raises_rpc_error(
-                -5, "address has null keys",
+                -5, "Invalid BLSCT address",
                 self.nodes[0].rpc.generatetoblsctaddress, 1, null_address,
             )
 
@@ -155,7 +166,7 @@ class BLSCTSpendRPCGuardsTest(BitcoinTestFramework):
         self.log.info("delegatestake rejects a reward_address with identity keys")
         for null_address in NULL_KEY_ADDRESSES:
             assert_raises_rpc_error(
-                -5, "reward_address has null keys",
+                -5, "Invalid reward_address",
                 blsct_wallet.delegatestake, 1, g1_generator, null_address,
             )
 

@@ -35,9 +35,8 @@ from test_framework.util import (
 DELEGATION_MAGIC_HEX = "4e56444701"
 
 # Well-formed blsctregtest addresses whose view key, spend key, or both are the
-# identity (point at infinity). They decode fine and validateaddress calls them
-# valid, but outputs paid to them are anyone-can-spend, so a delegate must never
-# be asked to send block rewards there.
+# identity (point at infinity). They are not valid addresses: outputs paid to
+# them would be anyone-can-spend.
 NULL_KEY_ADDRESS = "rnv1cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqpsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqwwvmtas"
 NULL_VIEW_KEY_ADDRESS = "rnv1cqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqp9l36wnnr97hjsnf2cuvf756cr7rdzxyl9m5hyz6zn368ut3htzcd327s0le0gdwl7e67q9dkgkxhvmdqls40d"
 NULL_SPEND_KEY_ADDRESS = "rnv1jlca8fe3jltegf54vwxyl2dvplpk3rz0ja6tjpdpfcar79cm43vxc40g8luh5xh0lva0qzkmytrthsqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqma0f57ul"
@@ -519,7 +518,7 @@ class NavioBlsctColdStakingTest(BitcoinTestFramework):
         # real delegations exist, which is why it is pinned here rather than in
         # blsct_spend_rpc_guards.py.
         for null_address in NULL_KEY_ADDRESSES:
-            assert_raises_rpc_error(-5, "reward_address has null keys",
+            assert_raises_rpc_error(-5, "Invalid reward_address",
                                     owner.redelegatestake, other_operator_pub,
                                     operator_pub, null_address)
 
@@ -589,6 +588,16 @@ class NavioBlsctColdStakingTest(BitcoinTestFramework):
                                 node.getblocktemplate,
                                 {"rules": ["phicommit"], "coinbasedest": owner_addr,
                                  "coinbasefeedest": operator_addr})
+
+        for null_address in NULL_KEY_ADDRESSES:
+            assert_raises_rpc_error(-8, "invalid coinbase destination",
+                                    node.getblocktemplate,
+                                    {"rules": ["phicommit"], "coinbasedest": null_address})
+            assert_raises_rpc_error(-8, "invalid coinbase fee destination",
+                                    node.getblocktemplate,
+                                    {"rules": ["phicommit"], "coinbasedest": owner_addr,
+                                     "coinbasefeedest": null_address,
+                                     "coinbasefeebps": 500})
 
     def test_delegated_block_production(self, node, owner, operator_priv, reward_address):
         """End to end: a wallet-less operator staker produces an accepted
