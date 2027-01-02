@@ -135,6 +135,21 @@ static const int MAX_BLOCKTXN_DEPTH = 10;
  *  degree of disordering of blocks on disk (which make reindexing and pruning harder). We'll probably
  *  want to make this a per-peer adaptive value at some point. */
 static const unsigned int BLOCK_DOWNLOAD_WINDOW = 1024;
+/** Limit on the headers which do not build on our tip and lack block data: how
+ *  many one peer may add to our block index directly, and how many it may have
+ *  from headers syncs before it can start one elsewhere than at the end of what
+ *  they released. Not applied while our tip lacks the minimum chain work. An
+ *  honest peer leading us onto another branch directly needs the download window,
+ *  two full headers messages arriving while that window is filled, and the short
+ *  forks below our tip which pass the anti-DoS work check, until we switch to the
+ *  branch and its headers no longer count. A headers sync releases as much as the
+ *  branch is long, so one cut short or left behind by our tip may be continued
+ *  from the last header it released: that only lengthens one chain, which the
+ *  sync already bounds by time. A peer which has since reorganized that header
+ *  away stays refused while the released headers count: a start below it would
+ *  open new branches. */
+static constexpr size_t MAX_HEADERS_WITHOUT_DATA_PER_PEER{
+    size_t{BLOCK_DOWNLOAD_WINDOW} + 2 * size_t{MAX_HEADERS_RESULTS} + size_t{ANTI_DOS_FORK_DEPTH}};
 /** Block download timeout base, expressed in multiples of the block interval (i.e. 10 min) */
 static constexpr double BLOCK_DOWNLOAD_TIMEOUT_BASE = 1;
 /** Additional block download timeout per parallel downloading peer (i.e. 5 min) */
@@ -459,6 +474,22 @@ struct Peer {
     /** When to potentially disconnect peer for stalling headers download */
     std::chrono::microseconds m_headers_sync_timeout GUARDED_BY(NetEventsInterface::g_msgproc_mutex){0us};
 
+    /** Headers this peer added to the block index without block data, oldest
+     *  first: those it sent us to store, and those released by a headers sync.
+     *  An entry no longer counts once we have had its block; whether another one
+     *  counts depends on the current tip (see FitsHeaderLimit). Block index
+     *  entries live as long as the block index, so the pointers stay valid. */
+    std::deque<const CBlockIndex*> m_direct_headers GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    std::deque<const CBlockIndex*> m_sync_headers GUARDED_BY(NetEventsInterface::g_msgproc_mutex);
+    /** Where to ask from again for headers we refused, until we have asked */
+    const CBlockIndex* m_headers_refused_parent GUARDED_BY(NetEventsInterface::g_msgproc_mutex){nullptr};
+    /** Our tip at the last refusal: we only ask again on another one. Null if
+     *  we are to ask at once. */
+    const CBlockIndex* m_headers_refused_tip GUARDED_BY(NetEventsInterface::g_msgproc_mutex){nullptr};
+    /** Whether the last thing we did about a refused headers sync was to ask at
+     *  once to continue the one before it */
+    bool m_headers_asked_at_once GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
+
     /** Whether this peer wants invs or headers (when possible) for block announcements */
     bool m_prefers_headers GUARDED_BY(NetEventsInterface::g_msgproc_mutex){false};
 
@@ -734,6 +765,20 @@ private:
     /** Return true if the given header is an ancestor of
      *  m_chainman.m_best_header or our current tip */
     bool IsAncestorOfBestHeaderOrTip(const CBlockIndex* header) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+
+    /** Whether num_new more headers keep the entries of one of a peer's lists
+     *  that are off our chain and without block data within the limit. Always
+     *  true while our tip lacks the minimum chain work: blocks are only
+     *  downloaded along a chain which has it. */
+    bool FitsHeaderLimit(const std::deque<const CBlockIndex*>& headers, size_t num_new) EXCLUSIVE_LOCKS_REQUIRED(cs_main, g_msgproc_mutex);
+    /** Whether the peer may add num_new headers on top of parent to the block
+     *  index directly. Always true on top of our tip. */
+    bool HasHeaderBudget(const Peer& peer, const CBlockIndex& parent, size_t num_new) EXCLUSIVE_LOCKS_REQUIRED(cs_main, g_msgproc_mutex);
+    /** Remember which of these headers, new to the block index, still lack block data */
+    void RecordHeaders(std::deque<const CBlockIndex*>& list, Span<const CBlockHeader> headers) EXCLUSIVE_LOCKS_REQUIRED(cs_main, g_msgproc_mutex);
+    /** Refuse headers following parent, of which last_hash is the last, and
+     *  later ask for headers following ask_from */
+    void RefuseHeaders(CNode& pfrom, Peer& peer, const CBlockIndex& parent, const CBlockIndex& ask_from, size_t num_new, const uint256& last_hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main, g_msgproc_mutex);
 
     /** Request further headers from this peer with a given locator.
      * We don't issue a getheaders message if we have a recent one outstanding.
@@ -2993,6 +3038,31 @@ bool PeerManagerImpl::TryLowWorkHeadersSync(Peer& peer, CNode& pfrom, const CBlo
         // otherwise they don't have more headers after this so no point in
         // trying to sync their too-little-work chain.
         if (headers.size() == MAX_HEADERS_RESULTS) {
+            // What a sync releases is stored in full, so limit how it starts.
+            // Continuing from the last header an earlier one released is always
+            // allowed: it may have been cut short, or left behind by our tip.
+            {
+                LOCK(cs_main);
+                const CBlockIndex* released{peer.m_sync_headers.empty() ? nullptr : peer.m_sync_headers.back()};
+                if (released == chain_start_header) {
+                    // Cut off before releasing more, this sync has to be asked
+                    // for again.
+                    peer.m_headers_asked_at_once = false;
+                } else if (!FitsHeaderLimit(peer.m_sync_headers, 0)) {
+                    // Over the limit, so something was released.
+                    RefuseHeaders(pfrom, peer, *chain_start_header, *Assert(released), headers.size(), headers.back().GetHash());
+                    // Our tip may never change unless this peer moves it, so
+                    // ask to continue at once, but not on the next refusal,
+                    // which may answer that request: a peer which cannot serve
+                    // from there would be asked forever. A later one asks
+                    // again, as the reply may have been too short to start a
+                    // sync.
+                    peer.m_headers_asked_at_once = !peer.m_headers_asked_at_once;
+                    if (peer.m_headers_asked_at_once) peer.m_headers_refused_tip = nullptr;
+                    headers = {};
+                    return true;
+                }
+            }
             // Note: we could advance to the last header in this set that is
             // known to us, rather than starting at the first header (which we
             // may already have); however this is unlikely to matter much since
@@ -3033,6 +3103,55 @@ bool PeerManagerImpl::IsAncestorOfBestHeaderOrTip(const CBlockIndex* header)
         return true;
     }
     return false;
+}
+
+bool PeerManagerImpl::FitsHeaderLimit(const std::deque<const CBlockIndex*>& headers, size_t num_new)
+{
+    const CChain& active{m_chainman.ActiveChain()};
+    const CBlockIndex* tip{active.Tip()};
+    if (tip->nChainWork < m_chainman.MinimumChainWork()) return true;
+
+    // Walking newest first, a header's recorded child usually answers whether it
+    // descends from our tip, without a GetAncestor() call.
+    size_t total{num_new};
+    const CBlockIndex* child{nullptr};
+    bool child_off_chain{false};
+    for (auto it{headers.rbegin()}; it != headers.rend() && total <= MAX_HEADERS_WITHOUT_DATA_PER_PEER; ++it) {
+        const CBlockIndex* pindex{*it};
+        // We have had the block, even if it has been pruned since.
+        if (pindex->nTx != 0) continue;
+        child_off_chain = !active.Contains(pindex) &&
+                          (child && child->pprev == pindex ? child_off_chain : pindex->GetAncestor(tip->nHeight) != tip);
+        child = pindex;
+        total += child_off_chain;
+    }
+    return total <= MAX_HEADERS_WITHOUT_DATA_PER_PEER;
+}
+
+bool PeerManagerImpl::HasHeaderBudget(const Peer& peer, const CBlockIndex& parent, size_t num_new)
+{
+    const CBlockIndex* tip{m_chainman.ActiveChain().Tip()};
+    return parent.GetAncestor(tip->nHeight) == tip || FitsHeaderLimit(peer.m_direct_headers, num_new);
+}
+
+void PeerManagerImpl::RecordHeaders(std::deque<const CBlockIndex*>& list, Span<const CBlockHeader> headers)
+{
+    for (const CBlockHeader& header : headers) {
+        const CBlockIndex* pindex{m_chainman.m_blockman.LookupBlockIndex(header.GetHash())};
+        if (pindex && pindex->nTx == 0) list.push_back(pindex);
+    }
+}
+
+void PeerManagerImpl::RefuseHeaders(CNode& pfrom, Peer& peer, const CBlockIndex& parent, const CBlockIndex& ask_from, size_t num_new, const uint256& last_hash)
+{
+    peer.m_headers_refused_parent = &ask_from;
+    peer.m_headers_refused_tip = m_chainman.ActiveChain().Tip();
+    // The peer's headers connected: it has these blocks, and what it announces
+    // on top of them is not a sign of a broken peer.
+    peer.m_num_unconnecting_headers_msgs = 0;
+    UpdateBlockAvailability(pfrom.GetId(), parent.GetBlockHash());
+    UpdateBlockAvailability(pfrom.GetId(), last_hash);
+    LogPrint(BCLog::NET, "Ignoring headers exceeding the per-peer stored-header budget (height=%u) from peer=%d\n", parent.nHeight + num_new, pfrom.GetId());
 }
 
 bool PeerManagerImpl::MaybeSendGetHeaders(CNode& pfrom, const CBlockLocator& locator, Peer& peer)
@@ -3215,6 +3334,9 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // If true, this will mean that any headers returned to us (ie during
     // REDOWNLOAD) can be validated without further anti-DoS checks.
     bool already_validated_work = false;
+    // Whether the headers to process come out of a headers sync, which may have
+    // ended with this message.
+    bool released_by_sync = false;
 
     // If we're in the middle of headers sync, let it do its magic.
     bool have_headers_sync = false;
@@ -3222,6 +3344,7 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         LOCK(peer.m_headers_sync_mutex);
 
         already_validated_work = IsContinuationOfLowWorkHeadersSync(peer, pfrom, headers);
+        released_by_sync = already_validated_work;
 
         // The headers we passed in may have been:
         // - untouched, perhaps if no headers-sync was in progress, or some
@@ -3314,6 +3437,28 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         }
     }
 
+    // Bound the headers off our chain one peer can add to the block index ahead
+    // of their blocks. The headers are contiguous, so those new to us are the
+    // tail of the message. What a headers sync releases is limited when the sync
+    // starts instead (see TryLowWorkHeadersSync).
+    size_t first_new{0};
+    {
+        LOCK(cs_main);
+        const CBlockIndex* new_parent{chain_start_header};
+        for (; first_new < headers.size(); ++first_new) {
+            const CBlockIndex* pindex{m_chainman.m_blockman.LookupBlockIndex(headers[first_new].GetHash())};
+            if (!pindex) break;
+            new_parent = pindex;
+        }
+        const size_t num_new{headers.size() - first_new};
+        if (num_new > 0 && !released_by_sync && !pfrom.HasPermission(NetPermissionFlags::NoBan) &&
+                !HasHeaderBudget(peer, *new_parent, num_new)) {
+            RefuseHeaders(pfrom, peer, *new_parent, *new_parent, num_new, headers.back().GetHash());
+            return;
+        }
+    }
+    const Span<const CBlockHeader> new_headers{Span{headers}.subspan(first_new)};
+
     // At this point, we have a set of headers with sufficient work on them
     // which can be processed.
 
@@ -3323,7 +3468,13 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
 
     // Now process all the headers.
     BlockValidationState state;
-    if (!m_chainman.ProcessNewBlockHeaders(headers, /*min_pow_checked=*/true, state, &pindexLast)) {
+    const bool accepted{m_chainman.ProcessNewBlockHeaders(headers, /*min_pow_checked=*/true, state, &pindexLast)};
+    {
+        // Headers ahead of an invalid one are stored too.
+        LOCK(cs_main);
+        RecordHeaders(released_by_sync ? peer.m_sync_headers : peer.m_direct_headers, new_headers);
+    }
+    if (!accepted) {
         if (state.IsInvalid()) {
             MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, "invalid header received");
             return;
@@ -4940,12 +5091,21 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         if (!m_chainman.m_blockman.LookupBlockIndex(blockhash)) {
             received_new_header = true;
+            if (!pfrom.HasPermission(NetPermissionFlags::NoBan) && !HasHeaderBudget(*peer, *prev_block, 1)) {
+                RefuseHeaders(pfrom, *peer, *prev_block, *prev_block, 1, blockhash);
+                return;
+            }
         }
         }
 
         const CBlockIndex *pindex = nullptr;
         BlockValidationState state;
-        if (!m_chainman.ProcessNewBlockHeaders({cmpctblock.header}, /*min_pow_checked=*/true, state, &pindex)) {
+        const bool accepted{m_chainman.ProcessNewBlockHeaders({cmpctblock.header}, /*min_pow_checked=*/true, state, &pindex)};
+        if (received_new_header) {
+            LOCK(cs_main);
+            RecordHeaders(peer->m_direct_headers, {&cmpctblock.header, 1});
+        }
+        if (!accepted) {
             if (state.IsInvalid()) {
                 MaybePunishNodeForBlock(pfrom.GetId(), state, /*via_compact_block=*/true, "invalid header via cmpctblock");
                 return;
@@ -5237,11 +5397,26 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         bool forceProcessing = false;
         const uint256 hash(pblock->GetHash());
         bool min_pow_checked = false;
+        bool new_header{false};
+        const CBlockHeader header{pblock->GetBlockHeader()};
         {
             LOCK(cs_main);
             // Always process the block if we requested it, since we may
             // need it even when it's not a candidate for a new best tip.
             forceProcessing = IsBlockRequested(hash);
+            new_header = prev_block && !m_chainman.m_blockman.LookupBlockIndex(hash);
+            if (new_header && !forceProcessing && !pfrom.HasPermission(NetPermissionFlags::NoBan)) {
+                // AcceptBlock keeps the header of an unrequested block it does
+                // not store.
+                const arith_uint256 work{prev_block->nChainWork + CalculateHeadersWork({header})};
+                const bool would_store{work >= m_chainman.ActiveChain().Tip()->nChainWork &&
+                                       work >= m_chainman.MinimumChainWork() &&
+                                       prev_block->nHeight < m_chainman.ActiveChain().Height() + int(MIN_BLOCKS_TO_KEEP)};
+                if (!would_store && !HasHeaderBudget(*peer, *prev_block, 1)) {
+                    RefuseHeaders(pfrom, *peer, *prev_block, *prev_block, 1, hash);
+                    return;
+                }
+            }
             RemoveBlockRequest(hash, pfrom.GetId());
 
             // Check work on this block against our anti-dos thresholds.
@@ -5250,6 +5425,10 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             }
         }
         ProcessBlock(pfrom, pblock, forceProcessing, min_pow_checked, /*punish_if_invalid=*/true);
+        if (new_header) {
+            LOCK(cs_main);
+            RecordHeaders(peer->m_direct_headers, {&header, 1});
+        }
         return;
     }
 
@@ -6322,6 +6501,20 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             if (m_num_preferred_download_peers == 0 || mapBlocksInFlight.empty()) {
                 sync_blocks_and_headers_from_peer = true;
             }
+        }
+
+        // Blocks arrive roughly in the order of their headers, so dropping from
+        // the front keeps the lists short, also through initial sync.
+        for (auto* list : {&peer->m_direct_headers, &peer->m_sync_headers}) {
+            while (!list->empty() && list->front()->nTx != 0) list->pop_front();
+        }
+
+        // Ask for refused headers again once our tip has changed, which may
+        // have made room, or at once after a refused sync start (see TryLowWorkHeadersSync).
+        // Retried while another request is in flight.
+        if (peer->m_headers_refused_parent && m_chainman.ActiveChain().Tip() != peer->m_headers_refused_tip &&
+                MaybeSendGetHeaders(*pto, GetLocator(peer->m_headers_refused_parent), *peer)) {
+            peer->m_headers_refused_parent = nullptr;
         }
 
         if (!state.fSyncStarted && CanServeBlocks(*peer) && !m_chainman.m_blockman.LoadingBlocks()) {

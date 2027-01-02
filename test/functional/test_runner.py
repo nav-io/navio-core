@@ -105,6 +105,7 @@ BASE_SCRIPTS = [
     'feature_block.py',
     'p2p_compactblocks_aggregate.py',
     # vv Tests less than 2m vv
+    'p2p_headers_storage_budget.py',
     'mining_getblocktemplate_longpoll.py',
     'p2p_segwit.py',
     'feature_maxuploadtarget.py',
