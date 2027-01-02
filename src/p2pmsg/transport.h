@@ -34,6 +34,9 @@ namespace p2pmsg {
 //! integration-tested end-to-end on a live chain, so it is on by default;
 //! disable with -p2pmsg=0.
 static constexpr bool DEFAULT_P2PMSG_ENABLE{true};
+//! Whether this node takes part as a leaf, which receives and sends but does
+//! not relay (-p2pmsgleaf).
+static constexpr bool DEFAULT_LEAF_ENABLE{false};
 
 //! Application identifier carried (opaque) by every message. p2pmsg is an
 //! APP-AGNOSTIC encrypted broadcast bus: nodes relay any well-formed message to

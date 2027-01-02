@@ -593,8 +593,9 @@ void SetupServerArgs(ArgsManager& argsman)
     argsman.AddArg("-addnode=<ip>", strprintf("Add a node to connect to and attempt to keep the connection open (see the addnode RPC help for more info). This option can be specified multiple times to add multiple nodes; connections are limited to %u at a time and are counted separately from the -maxconnections limit.", MAX_ADDNODE_CONNECTIONS), ArgsManager::ALLOW_ANY | ArgsManager::NETWORK_ONLY, OptionsCategory::CONNECTION);
     argsman.AddArg("-asmap=<file>", strprintf("Specify asn mapping used for bucketing of the peers (default: %s). Relative paths will be prefixed by the net-specific datadir location.", DEFAULT_ASMAP_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-p2pmsg", strprintf("Enable the encrypted p2p messaging subsystem (default: %u)", p2pmsg::DEFAULT_P2PMSG_ENABLE), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
+    argsman.AddArg("-p2pmsgleaf", strprintf("Take part in p2pmsg as a leaf: receive the overlay's traffic and send this node's own messages, but do not relay anyone else's. Advertises NODE_P2PMSG_LEAF besides NODE_P2PMSG_V2, so peers never use this node as a stem hop. This weakens sender privacy: the stem successor can tell that what the leaf sends originates there, and so can every p2pmsg peer for sends that skip the stem and while no relaying peer is connected (see doc/p2p-encrypted-messaging.md). Sets -servecandidates=0 unless it is given. Cannot be used with -p2pmsg=0 (default: %u)", p2pmsg::DEFAULT_LEAF_ENABLE), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
     argsman.AddArg("-aggregatesends", strprintf("Merge fee-0 cover candidates from the p2pmsg pool into every wallet BLSCT send, hiding the wallet's inputs and outputs among cover traffic at the cost of a higher fee. Sends fall back to plain transactions when no candidates are available. (default: %u)", aggregation::DEFAULT_AGGREGATE_SENDS), ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
-    argsman.AddArg("-servecandidates", strprintf("Answer p2pmsg candidate pull requests with fee-0 cover candidates built from loaded BLSCT wallets' coins, each encrypted 1:1 to its requester. Each served candidate proves this node owns one specific on-chain output to that requester, so serving trades some wallet-clustering resistance for the network's aggregation supply and is rate-limited per peer and by a rolling per-window coin budget; disable with -servecandidates=0 (default: %u)", aggregation::DEFAULT_SERVE_CANDIDATES), ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
+    argsman.AddArg("-servecandidates", strprintf("Answer p2pmsg candidate pull requests with fee-0 cover candidates built from loaded BLSCT wallets' coins, each encrypted 1:1 to its requester. Each served candidate proves this node owns one specific on-chain output to that requester, so serving trades some wallet-clustering resistance for the network's aggregation supply and is rate-limited per peer and by a rolling per-window coin budget; disable with -servecandidates=0 (default: %u, or 0 with -p2pmsgleaf)", aggregation::DEFAULT_SERVE_CANDIDATES), ArgsManager::ALLOW_ANY, OptionsCategory::WALLET);
     argsman.AddArg("-servecandidateinterval=<n>", strprintf("Seconds between built-in candidate serving ticks (default: %d)", aggregation::SERVE_INTERVAL_SECONDS), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::WALLET);
     argsman.AddArg("-p2pmsgpowbits=<n>", strprintf("Anti-spam proof-of-work difficulty (leading zero bits) for p2p messaging requests (default: %u)", p2pmsg::DEFAULT_POW_BITS), ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CONNECTION);
     argsman.AddArg("-p2pmsgstoresize=<n>", strprintf("Maximum total size of the on-disk p2pmsg user-message store in MiB, split between inbox (%u%%), session (%u%%) and broadcast (%u%%) messages; each part prunes its own oldest messages when full, so a flood of one kind never evicts another. 0 disables the store entirely (no messages retained; listp2pmsgs unavailable) (default: %u)", p2pmsg::USER_STORE_INBOX_PERCENT, p2pmsg::USER_STORE_SESSION_PERCENT, p2pmsg::USER_STORE_BROADCAST_PERCENT, p2pmsg::DEFAULT_USER_STORE_MB), ArgsManager::ALLOW_ANY, OptionsCategory::CONNECTION);
@@ -886,6 +887,13 @@ void InitParameterInteraction(ArgsManager& args)
             LogPrintf("%s: parameter interaction: -blocksonly=1 -> setting -maxmempool=%d\n", __func__, DEFAULT_BLOCKSONLY_MAX_MEMPOOL_SIZE_MB);
     }
 
+    // A leaf's peers can tell that what it sends is its own, so each candidate
+    // answer would show them a coin it owns.
+    if (args.GetBoolArg("-p2pmsgleaf", p2pmsg::DEFAULT_LEAF_ENABLE)) {
+        if (args.SoftSetBoolArg("-servecandidates", false))
+            LogPrintf("%s: parameter interaction: -p2pmsgleaf=1 -> setting -servecandidates=0\n", __func__);
+    }
+
     // Forcing relay from whitelisted hosts implies we will accept relays from them in the first place.
     if (args.GetBoolArg("-whitelistforcerelay", DEFAULT_WHITELISTFORCERELAY)) {
         if (args.SoftSetBoolArg("-whitelistrelay", true))
@@ -1088,6 +1096,11 @@ bool AppInitParameterInteraction(const ArgsManager& args)
     // if listen=0, then disallow listenonion=1
     if (!args.GetBoolArg("-listen", DEFAULT_LISTEN) && args.GetBoolArg("-listenonion", DEFAULT_LISTEN_ONION)) {
         return InitError(Untranslated("Cannot set -listen=0 together with -listenonion=1"));
+    }
+
+    // A leaf is a way of taking part in p2pmsg, so it needs p2pmsg on
+    if (args.GetBoolArg("-p2pmsgleaf", p2pmsg::DEFAULT_LEAF_ENABLE) && !args.GetBoolArg("-p2pmsg", p2pmsg::DEFAULT_P2PMSG_ENABLE)) {
+        return InitError(Untranslated("Cannot set -p2pmsgleaf together with -p2pmsg=0."));
     }
 
     // Make sure enough file descriptors are available
@@ -1879,6 +1892,8 @@ bool AppInitMain(NodeContext& node)
         // participation visible beyond direct peers -- documented in
         // doc/p2p-encrypted-messaging.md. The bit promises relay only, not that
         // we serve candidates (that is the separate -servecandidates budget).
+        // A leaf (-p2pmsgleaf) adds NODE_P2PMSG_LEAF, which withdraws the
+        // relay promise and leaves the bit to name the envelope format.
         //
         // NOT NODE_P2PMSG, which means envelope v1. This build rejects a v1
         // header outright, so advertising v1 would invite traffic we answer
@@ -1886,6 +1901,8 @@ bool AppInitMain(NodeContext& node)
         // the same for the v2 traffic we sent them. Until the network has
         // moved, the two overlays stay disjoint.
         nLocalServices = ServiceFlags(nLocalServices | NODE_P2PMSG_V2);
+        const bool leaf = args.GetBoolArg("-p2pmsgleaf", p2pmsg::DEFAULT_LEAF_ENABLE);
+        if (leaf) nLocalServices = ServiceFlags(nLocalServices | NODE_P2PMSG_LEAF);
         p2pmsg::WorkerPool::Options pool_opts;
         const int64_t workers = args.GetIntArg("-onionworkers", 0);
         // Clamp to a sane range: 0 keeps the default; an unbounded value would
@@ -1950,7 +1967,7 @@ bool AppInitMain(NodeContext& node)
         // exists (or it would be the peer we received from), fall back to
         // fluffing so the message still propagates rather than dead-ending.
         // See the fallback below for what that costs in privacy.
-        auto forward = [connman, stem_graph, stem_epoch_secs, stem_phase](bool stem, bool wire_stem, int64_t exclude_peer, const p2pmsg::Envelope& env) {
+        auto forward = [connman, leaf, stem_graph, stem_epoch_secs, stem_phase](bool stem, bool wire_stem, int64_t exclude_peer, const p2pmsg::Envelope& env) {
             // Never send p2pmsg traffic to block-relay-only connections: their
             // whole purpose is to carry blocks and nothing else, so pushing
             // application messages to them both wastes the connection and
@@ -1986,6 +2003,14 @@ bool AppInitMain(NodeContext& node)
             const auto stem_eligible = [&](const CNode* pnode) {
                 return speaks_v2(pnode) && (pnode->m_their_services.load() & NODE_P2PMSG_LEAF) == 0;
             };
+            // A leaf forwards nothing it received: every caller with an origin
+            // is relaying. That includes the echo of our own message, since a
+            // peer getting a second copy from a node that relays nothing
+            // learns the message is ours. Nor is a stem unicast returned to
+            // its sender: our own message never would be, so the reply would
+            // tell any peer which messages are ours. The transport still
+            // delivers locally.
+            if (leaf && exclude_peer != -1) return;
             // Fluff: flood every fluff-eligible peer (relays and leaves) except
             // the origin -- then make sure the flood actually left this node.
             //

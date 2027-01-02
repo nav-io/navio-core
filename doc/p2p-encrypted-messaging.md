@@ -483,6 +483,56 @@ not; to drop only what was read, pass the highest id `listp2pmsgs` returned, and
 skip the call when it returned nothing (`clearp2pmsgs 0` drops everything,
 including messages that arrived since).
 
+## Leaf nodes (`-p2pmsgleaf`)
+
+`-p2pmsgleaf=1` (default off) makes the node a leaf: it receives the overlay and
+sends its own messages, but relays nobody else's. It advertises
+`NODE_P2PMSG_LEAF` together with `NODE_P2PMSG_V2`, and `getp2pmsginfo` reports
+`"leaf": true`. It cannot be combined with `-p2pmsg=0`, and it changes nothing
+about blocks or transactions.
+
+What a leaf does with traffic:
+
+- **Fluff** (`p2pmsg`): decrypted and handled if it is for this node, never
+  forwarded.
+- **Stem** (`dp2pmsg`): peers never pick a leaf as stem successor. A stem copy
+  that arrives anyway is decrypted and handled if it is for this node, never
+  forwarded, and nothing goes back to its sender. Returning it would tell any
+  peer which messages are the leaf's own, since those are never returned.
+- **Its own messages** that use the stem go to the pinned stem successor. That
+  is the default of `sendp2pping`, `sendp2pmsg`, `replycandidate` and
+  `sendcandidate`, and what candidate pull requests and, with
+  `-servecandidates=1`, the built-in candidate answers do. RFQ requests and
+  quotes, order announcements, RPCs called with `stem=false`, and every send
+  while no relaying peer is connected go to all p2pmsg peers. Echoes of the
+  leaf's messages are not forwarded.
+
+Two leaves connected only to each other can exchange messages, which go no
+further. A light client whose only peer is a leaf gets none of the traffic the
+leaf hears from others, and the client's messages stop at the leaf.
+
+Being a leaf weakens privacy, and this cannot be avoided: a node that relays
+nothing originates everything it sends. For a stem send the stem successor
+learns that. For a send to all p2pmsg peers every direct peer learns it, and a
+standing order contains the maker's inputs, which ties those coins to the leaf.
+So does an RFQ quote, whose signed half-transaction shows the maker's inputs to
+a requester that is one of those peers, and `-servecandidates=0` stops neither
+that nor `navio-p2pmsg` answering quotes or, with `-producecandidates`,
+candidate requests. Each of these peers also sees the message `kind`, as does an
+observer of the link unless it uses BIP324. Do not use `-p2pmsgleaf` where
+hiding which node sent a message matters.
+
+An answer to a candidate request proves ownership of a coin to the requester,
+who may be a peer that knows the leaf is the origin. `-p2pmsgleaf=1` therefore
+sets `-servecandidates=0`; an explicit `-servecandidates=1` turns serving back
+on.
+
+Delivery depends on the stem successor having a relaying peer. If its only
+p2pmsg peers are leaves, a stem message reaches no further than that node and
+its leaves, even when the leaf has other working relays, until another successor
+is picked (a new epoch, about 10 minutes, or a disconnect). The send RPC still
+returns true. Connect a leaf to well-connected nodes.
+
 ## WebSocket connections
 
 Standalone SDK clients — above all code running in a browser, which has no raw
@@ -496,72 +546,70 @@ that grants no permissions, or the default any-address bind) also accepts
 WebSocket connections, so no second port has to be opened. The node tells the
 protocols apart by the first bytes the client sends:
 
-| Client | First bytes |
-|---|---|
-| v1 P2P | the 4-byte network magic, then `version` |
+| Client          | First bytes                                    |
+| --------------- | ---------------------------------------------- |
+| v1 P2P          | the 4-byte network magic, then `version`       |
 | v2 P2P (BIP324) | 64 pseudorandom bytes (the ElligatorSwift key) |
-| WebSocket | `GET ` (the HTTP upgrade request) |
+| WebSocket       | `GET ` (the HTTP upgrade request)              |
 
-The magic is never `GET `. Navio's v2 initiators never send a key whose
-encoding starts with `GET ` (they draw a fresh one in that 2^-32 case); for any
-other implementation the chance is 2^-32 per connection. An inbound connection
-never sends first, so the node waits for those four bytes before answering.
-After that a WebSocket connection behaves exactly as on a `-p2pwsbind` listener
-(framing, handshake, limits and rules below), except that a refused or
-malformed upgrade request is closed without the `400 Bad Request` reply, so a
-plain HTTP probe of the port gets no HTTP answer. This only hides it from such
-a probe: a complete, valid upgrade request still gets `101 Switching Protocols`.
-A plain connection is untouched. Because the transport is chosen the same way
-as for any inbound peer, a WebSocket client may also run BIP324 inside the
-WebSocket stream; a client that sends a v1 `version` gets the v1 transport.
+The magic is never `GET `. Navio's v2 initiators never send a key whose encoding
+starts with `GET ` (they draw a fresh one in that 2^-32 case); for any other
+implementation the chance is 2^-32 per connection. An inbound connection never
+sends first, so the node waits for those four bytes before answering. After that
+a WebSocket connection behaves exactly as on a `-p2pwsbind` listener (framing,
+handshake, limits and rules below), except that a refused or malformed upgrade
+request is closed without the `400 Bad Request` reply, so a plain HTTP probe of
+the port gets no HTTP answer. This only hides it from such a probe: a complete,
+valid upgrade request still gets `101 Switching Protocols`. A plain connection
+is untouched. Because the transport is chosen the same way as for any inbound
+peer, a WebSocket client may also run BIP324 inside the WebSocket stream; a
+client that sends a v1 `version` gets the v1 transport.
 
 - **Browsers from local addresses.** Browsers apply no same-origin policy to
   WebSocket, so without a guard any web page the user visits could open a P2P
   session to a node on the user's machine or LAN and learn that it runs, its
-  version, height and services, and its cached `getaddr` reply. Browsers send
-  an `Origin` header with every WebSocket handshake; most other clients do
-  not (some do, such as Python's `websocket-client` by default: run those from
-  a public address or set `-p2pwsallowlocalorigin`). So an upgrade request
-  that carries `Origin` (any value, `null` included) is refused when it comes
-  from an address that is not publicly routable (loopback, RFC 1918,
-  link-local, unique-local IPv6 `fc00::/7`, CGNAT `100.64.0.0/10` and the
-  other reserved ranges), from a CJDNS address (with `-cjdnsreachable` every
-  `fc00::/8` address counts as CJDNS, whether or not it is), or from one of
-  this machine's own addresses, public ones included: a page that dials this
-  machine's public address (e.g. its public IPv6 address, which the page's
-  server sees) connects from that same address, and that connection never
-  passes the router's firewall. The guard compares the peer's address with
-  the local address of the connection. It cannot tell a browser on another
-  LAN device that has its own public IPv6 address from any other public peer,
-  so such a device can still reach the node if the router lets the
-  connection through. A DNS-rebinding page does not get around this: its
-  handshake still carries its own `Origin`.
+  version, height and services, and its cached `getaddr` reply. Browsers send an
+  `Origin` header with every WebSocket handshake; most other clients do not
+  (some do, such as Python's `websocket-client` by default: run those from a
+  public address or set `-p2pwsallowlocalorigin`). So an upgrade request that
+  carries `Origin` (any value, `null` included) is refused when it comes from an
+  address that is not publicly routable (loopback, RFC 1918, link-local,
+  unique-local IPv6 `fc00::/7`, CGNAT `100.64.0.0/10` and the other reserved
+  ranges), from a CJDNS address (with `-cjdnsreachable` every `fc00::/8` address
+  counts as CJDNS, whether or not it is), or from one of this machine's own
+  addresses, public ones included: a page that dials this machine's public
+  address (e.g. its public IPv6 address, which the page's server sees) connects
+  from that same address, and that connection never passes the router's
+  firewall. The guard compares the peer's address with the local address of the
+  connection. It cannot tell a browser on another LAN device that has its own
+  public IPv6 address from any other public peer, so such a device can still
+  reach the node if the router lets the connection through. A DNS-rebinding page
+  does not get around this: its handshake still carries its own `Origin`.
   Connections that a Tor onion service delivers come from loopback too, so
-  browsers on an onion bind are refused as well. `-p2pwsallowlocalorigin`
-  turns the guard off, e.g. for a reverse proxy on this machine or the LAN
-  that forwards browsers to the P2P port (consider making the proxy check
-  `Origin` instead), for browsers on the LAN, or for Tor Browser clients of
-  an onion bind, or for a client on a local address that sends `Origin`.
-  Clients without `Origin` are unaffected either way.
-  `-p2pwsbind` listeners do not apply the guard: they are opt-in and usually
-  sit behind such a proxy.
-- **No permissions.** A WebSocket peer never holds permissions, but
-  permissions are fixed when the TCP connection is accepted, before its first
-  bytes arrive. So WebSocket is not offered on a `-whitebind` that grants any
-  permissions, nor to addresses that a `-whitelist` entry grants anything;
-  their connections are always plain P2P. Use `-p2pwsbind` if such a client
-  needs WebSocket. With `-p2pwsexternal` naming a proxy in front of the P2P
-  port (no `-p2pwsbind`), a `-whitelist` entry covering loopback logs a startup
-  warning, since a proxy on this machine could never reach WebSocket there.
+  browsers on an onion bind are refused as well. `-p2pwsallowlocalorigin` turns
+  the guard off, e.g. for a reverse proxy on this machine or the LAN that
+  forwards browsers to the P2P port (consider making the proxy check `Origin`
+  instead), for browsers on the LAN, or for Tor Browser clients of an onion
+  bind, or for a client on a local address that sends `Origin`. Clients without
+  `Origin` are unaffected either way. `-p2pwsbind` listeners do not apply the
+  guard: they are opt-in and usually sit behind such a proxy.
+- **No permissions.** A WebSocket peer never holds permissions, but permissions
+  are fixed when the TCP connection is accepted, before its first bytes arrive.
+  So WebSocket is not offered on a `-whitebind` that grants any permissions, nor
+  to addresses that a `-whitelist` entry grants anything; their connections are
+  always plain P2P. Use `-p2pwsbind` if such a client needs WebSocket. With
+  `-p2pwsexternal` naming a proxy in front of the P2P port (no `-p2pwsbind`), a
+  `-whitelist` entry covering loopback logs a startup warning, since a proxy on
+  this machine could never reach WebSocket there.
 - **Advertising.** The P2P port is announced as the WebSocket endpoint
-  (`NODE_P2P_WS` plus `wsendpoint`, see Discovery below) when some P2P
-  listener that accepts WebSocket is not loopback-only, unless
-  `-p2pwsexternal` or a non-loopback `-p2pwsbind` names another endpoint. A
-  `-whitebind` that grants permissions never counts. The port announced to a
-  peer is that of the local address the node advertises to it, so
-  `-externalip=<addr>:<port>` and NAT-PMP mappings carry over; without such an
-  address it is the listener's. `-p2pwsexternal` also works without
-  `-p2pwsbind`, for a reverse proxy that forwards to the P2P port.
+  (`NODE_P2P_WS` plus `wsendpoint`, see Discovery below) when some P2P listener
+  that accepts WebSocket is not loopback-only, unless `-p2pwsexternal` or a
+  non-loopback `-p2pwsbind` names another endpoint. A `-whitebind` that grants
+  permissions never counts. The port announced to a peer is that of the local
+  address the node advertises to it, so `-externalip=<addr>:<port>` and NAT-PMP
+  mappings carry over; without such an address it is the listener's.
+  `-p2pwsexternal` also works without `-p2pwsbind`, for a reverse proxy that
+  forwards to the P2P port.
 - `-p2pws=0` turns this off.
 
 ### Dedicated listener (`-p2pwsbind`)
@@ -580,10 +628,10 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   receiver concatenates payloads, so a client may fragment freely and a single
   P2P message may straddle frames. Text frames are a protocol error and close
   the connection. `ping` is answered with `pong`, `pong` is ignored, `close` is
-  answered with `close` (several pings read at once get one `pong`, for the
-  last of them, as RFC 6455 §5.5.3 allows). Client frames must be masked (RFC 6455 §5.1); server
-  frames never are. No extension is ever negotiated (`permessage-deflate` is
-  ignored) and no subprotocol is required.
+  answered with `close` (several pings read at once get one `pong`, for the last
+  of them, as RFC 6455 §5.5.3 allows). Client frames must be masked (RFC 6455
+  §5.1); server frames never are. No extension is ever negotiated
+  (`permessage-deflate` is ignored) and no subprotocol is required.
 - **Handshake.** A standard HTTP/1.1 `GET` upgrade with `Upgrade: websocket`,
   `Connection: Upgrade`, `Sec-WebSocket-Version: 13` and `Sec-WebSocket-Key`;
   the node answers `101 Switching Protocols` with the RFC 6455
@@ -596,8 +644,9 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   (`-whitelist` does not apply to it: behind a reverse proxy every WebSocket
   peer has the proxy's address), and is subject to the same DoS scoring,
   eviction and ban logic. On a `-p2pwsbind` listener it always uses the v1
-  transport (BIP324 is not attempted). `getpeerinfo` reports `"websocket": true` for such peers. Limits:
-  the upgrade request is capped at 8 KiB and a single frame payload at 4 MiB.
+  transport (BIP324 is not attempted). `getpeerinfo` reports `"websocket": true`
+  for such peers. Limits: the upgrade request is capped at 8 KiB and a single
+  frame payload at 4 MiB.
 - **No TLS.** `naviod` speaks plain `ws://` only. For `wss://` (which browsers
   require from `https://` pages) terminate TLS in a reverse proxy such as nginx
   or Caddy and forward the upgraded connection to the `-p2pwsbind` address, e.g.
@@ -611,11 +660,11 @@ additional listening socket, alongside the ordinary `-bind`/`-port` ones.
   (max 256 bytes). The URL is empty when the listener is dialable directly at
   `ws://<peer address>:<port>`; behind a proxy set
   `-p2pwsexternal=wss://node.example.com/p2p` and that URL (with its port, or
-  443/80 by scheme) is announced instead. Nodes without `-p2pwsexternal` set
-  the bit only if a `-p2pwsbind` is not loopback-only or, with `-p2pws`, a P2P
+  443/80 by scheme) is announced instead. Nodes without `-p2pwsexternal` set the
+  bit only if a `-p2pwsbind` is not loopback-only or, with `-p2pws`, a P2P
   listener that accepts WebSocket is not (on by default, so a node listening on
-  all addresses advertises its P2P port). Received announcements are
-  shown in `getpeerinfo` as `ws_port` / `ws_url`; they are informational and
+  all addresses advertises its P2P port). Received announcements are shown in
+  `getpeerinfo` as `ws_port` / `ws_url`; they are informational and
   unauthenticated, and an invalid one is ignored without penalty. `wsendpoint`
   is only sent over clearnet connections (IPv4, IPv6, and loopback/LAN peers);
   peers reached over Tor, I2P or CJDNS never receive it, so the clearnet port or
@@ -763,8 +812,9 @@ with zero configuration.
   _send_ `p2pmsg`/`dp2pmsg` like any peer, under the same PoW/DoS gates.
   `getp2pmsginfo` reports `leaf_peers` (V2 plus LEAF) next to
   `relay_capable_peers`; neither counts block-relay-only connections, which
-  carry no p2pmsg traffic. A node that relays should set `NODE_P2PMSG_V2`, not
-  this bit; the leaf bit only widens delivery, never the stem set.
+  carry no p2pmsg traffic. A node that relays should set `NODE_P2PMSG_V2` alone;
+  the leaf bit only widens delivery, never the stem set. A full node can take
+  this role itself, see [Leaf nodes](#leaf-nodes--p2pmsgleaf).
 - **Participation is network-visible**: because `NODE_P2PMSG_V2` is a service
   flag, it rides ADDR gossip and appears in `getpeerinfo`/`getnodeaddresses`.
   Enabling `-p2pmsg` therefore announces participation network-wide, not just to
