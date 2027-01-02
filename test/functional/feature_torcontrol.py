@@ -178,7 +178,9 @@ class TorControlTest(BitcoinTestFramework):
         self.log.info("Test a later ADD_ONION reply without a service ID")
         mock_tor.service_id = None
         mock_tor.private_key = VALID_PRIVATE_KEY
-        with self.nodes[0].assert_debug_log(["Error parsing ADD_ONION parameters:"], timeout=10):
+        # A stretch of the key that sanitizing a log line would leave intact
+        key_part = VALID_PRIVATE_KEY.partition(":")[2].partition("+")[0].partition("=")[0]
+        with self.nodes[0].assert_debug_log(["Error parsing ADD_ONION parameters:"], unexpected_msgs=[key_part], timeout=10):
             mock_tor.conn.shutdown(socket.SHUT_WR)
             self.wait_until(lambda: len(mock_tor.add_onion_keys()) >= 2, timeout=10)
         mock_tor.conn.shutdown(socket.SHUT_WR)

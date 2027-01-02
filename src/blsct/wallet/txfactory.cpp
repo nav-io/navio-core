@@ -237,7 +237,6 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
         range_proof::RecoveredData<Blst> recoveredInfo;
 
         bool isStakedCommitment = false;
-        uint256 txid;
         if (wallet->IsWalletFlagSet(wallet::WALLET_FLAG_BLSCT_OUTPUT_STORAGE)) {
             auto wout = wallet->GetWalletOutput(output.outpoint);
 
@@ -245,8 +244,6 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
                 continue;
 
             out = *(wout->out);
-            txid = wout->m_txid;
-
             recoveredInfo = wout->blsctRecoveryData;
             isStakedCommitment = wout->fStakedCommitment;
         } else {
@@ -263,7 +260,6 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
             }
 
             out = *txout_iter;
-            txid = tx->GetHash();
 
             recoveredInfo = tx->GetBLSCTRecoveryData(output.outpoint);
             isStakedCommitment = out.IsStakedCommitment();
@@ -305,9 +301,10 @@ bool TxFactory::AddAvailableCoins(wallet::CWallet* wallet, blsct::KeyMan* blsct_
             // a new tx spending it has one more; past either limit the
             // mempool refuses it. A tx the mempool does not hold has none.
             bool chain_full{false};
-            if (check_chains && output.depth == 0 && !txid.IsNull()) {
+            if (check_chains && output.depth == 0) {
                 size_t ancestors{0}, descendants{0};
-                wallet->chain().getTransactionAncestry(txid, ancestors, descendants);
+                // By output hash, which also finds the coin inside an aggregate.
+                wallet->chain().getTransactionAncestry(output.outpoint.hash.ToUint256(), ancestors, descendants);
                 chain_full = ancestors >= limit_ancestor_count || descendants >= limit_descendant_count;
             }
             gathered.push_back({InputCandidates{value, recoveredInfo.gamma, spending_key, out.tokenId, COutPoint(output.outpoint.hash), isStakedCommitment, delegationId, subaddress}, output.privacy_milli_bits, chain_full});

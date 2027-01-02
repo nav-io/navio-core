@@ -54,6 +54,9 @@ target_link_libraries(bls24_portable
 # under valgrind memcheck, which needs valgrind/memcheck.h at build time.
 option(BLS24_CTIME_TESTS "Build bls24_ctime_tests (run under valgrind)." OFF)
 if(BLS24_CTIME_TESTS)
+  if(BUILD_LIBBLSCT_ONLY)
+    message(FATAL_ERROR "BLS24_CTIME_TESTS needs the blsct_bls24 library, which BUILD_LIBBLSCT_ONLY=ON does not build.")
+  endif()
   include(CheckIncludeFileCXX)
   check_include_file_cxx(valgrind/memcheck.h HAVE_VALGRIND_MEMCHECK_H)
   # The library sources are compiled into the checker itself so that its
@@ -69,7 +72,9 @@ if(BLS24_CTIME_TESTS)
     pairing.cpp
   )
   target_include_directories(bls24_ctime_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
-  target_link_libraries(bls24_ctime_tests PRIVATE core_interface navio_crypto navio_util)
+  # blsct_bls24 brings the arith backend, so the prover's MSM is checked too.
+  # It is listed after the sources above, whose definitions therefore win.
+  target_link_libraries(bls24_ctime_tests PRIVATE core_interface blsct_bls24 navio_crypto navio_util)
   if(HAVE_VALGRIND_MEMCHECK_H)
     target_compile_definitions(bls24_ctime_tests PRIVATE BLS24_CTIME_VALGRIND)
   endif()

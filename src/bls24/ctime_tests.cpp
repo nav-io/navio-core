@@ -21,6 +21,8 @@
 // anywhere but is statistical and noisy on a loaded machine.
 
 #include <bls24/bls24.h>
+#include <blsct/arith/bls24/bls24.h>
+#include <blsct/building_block/lazy_points.h>
 #include <util/translation.h>
 
 #include <algorithm>
@@ -169,6 +171,14 @@ void msm(std::mt19937_64& rng)
     auto R = g1_msm_ct(ps, ks);
     declassify(R);
     check(R.has_value() && *R == *g1_msm_vartime(ps, ks0), "g1 msm ct");
+
+    // The same sum the way the prover takes it, through the arith backend.
+    LazyPoints<Bls24> terms;
+    for (size_t i = 0; i < n; ++i)
+        terms.Add(Bls24G1Point(ps[i]), Bls24Scalar(ks[i]));
+    Bls24G1Point sum = terms.Sum();
+    declassify(sum);
+    check(sum == Bls24G1Point(*g1_msm_vartime(ps, ks0)), "LazyPoints<Bls24>::Sum");
 }
 
 void signatures(std::mt19937_64& rng)

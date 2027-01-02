@@ -509,10 +509,8 @@ void TorController::add_onion_cb(TorControlConnection& _conn, const TorControlRe
             }
         }
         if (service_id.empty()) {
-            LogPrintf("tor: Error parsing ADD_ONION parameters:\n");
-            for (const std::string &s : reply.lines) {
-                LogPrintf("    %s\n", SanitizeString(s));
-            }
+            // The reply lines are not logged: they may carry the private key.
+            LogPrintf("tor: Error parsing ADD_ONION parameters: no service ID\n");
             return;
         }
         const auto service{LookupNumeric(service_id + ".onion", Params().GetDefaultPort())};

@@ -199,7 +199,7 @@ read -p "Press [enter] to continue"
 client_sleep_til_boot
 # shellcheck disable=SC2086
 ./build/bin/naviod $CLIENT_PORTS $ALL_INDEXES -logthreadnames=1 -datadir="$CLIENT_DATADIR" -connect=0 \
-    -addnode=127.0.0.1:$SERVER_PORT "$EARLY_IBD_FLAGS" >/dev/null &
+    -addnode=127.0.0.1:$SERVER_PORT $EARLY_IBD_FLAGS >/dev/null &
 CLIENT_PID="$!"
 client_sleep_til_boot
 
