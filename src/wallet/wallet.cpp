@@ -526,7 +526,11 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
     // Indicate that the wallet is actually supposed to be blank and not just blank to make it encrypted
     bool create_blank = (wallet_creation_flags & WALLET_FLAG_BLANK_WALLET);
 
-    // Born encrypted wallets need to be created blank first.
+    // Born encrypted wallets need to be created blank first. A legacy wallet
+    // has no flag to be told by once its keys are missing, so it keeps the
+    // stored blank flag.
+    const bool keys_after_encryption{!passphrase.empty() && !create_blank &&
+                                     (wallet_creation_flags & (WALLET_FLAG_DESCRIPTORS | WALLET_FLAG_BLSCT))};
     if (!passphrase.empty()) {
         wallet_creation_flags |= WALLET_FLAG_BLANK_WALLET;
     }
@@ -599,14 +603,15 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
 
     // Make the wallet
     context.chain->initMessage(_("Loading wallet…").translated);
-    wallet = CWallet::Create(context, name, std::move(database), wallet_creation_flags, error, warnings);
+    wallet = CWallet::Create(context, name, std::move(database), wallet_creation_flags, error, warnings, keys_after_encryption);
     if (!wallet) {
         error = Untranslated("Wallet creation failed.") + Untranslated(" ") + error;
         status = DatabaseStatus::FAILED_CREATE;
         return nullptr;
     }
 
-    // Encrypt the wallet
+    // Encrypt the wallet. A descriptor wallet not stored as blank gets its
+    // keys from EncryptWallet().
     if (!passphrase.empty() && !(wallet_creation_flags & WALLET_FLAG_DISABLE_PRIVATE_KEYS)) {
         if (!wallet->EncryptWallet(passphrase)) {
             error = Untranslated("Error: Wallet created but failed to encrypt.");
@@ -642,13 +647,6 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
                             status = DatabaseStatus::FAILED_CREATE;
                             return nullptr;
                         }
-                        // A wallet born encrypted was created blank only so it could be
-                        // encrypted first. Unlike a legacy ScriptPubKeyMan's seed, the
-                        // BLSCT seed does not clear that flag, and a BLSCT wallet may
-                        // have no legacy ScriptPubKeyMan to clear it.
-                        if (wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET)) {
-                            wallet->UnsetWalletFlag(WALLET_FLAG_BLANK_WALLET);
-                        }
                     }
                 }
             }
@@ -659,9 +657,7 @@ std::shared_ptr<CWallet> CreateWallet(WalletContext& context, const std::string&
                 {
                     LOCK(wallet->cs_wallet);
 
-                    if (wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
-                        wallet->SetupDescriptorScriptPubKeyMans();
-                    } else {
+                    if (!wallet->IsWalletFlagSet(WALLET_FLAG_DESCRIPTORS)) {
                         for (auto spk_man : wallet->GetActiveScriptPubKeyMans()) {
                             if (!spk_man->SetupGeneration()) {
                                 error = Untranslated("Unable to generate initial keys");
@@ -4442,7 +4438,7 @@ std::unique_ptr<WalletDatabase> MakeWalletDatabase(const std::string& name, cons
     return MakeDatabase(wallet_path, options, status, error_string);
 }
 
-std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bilingual_str& error, std::vector<bilingual_str>& warnings)
+std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bilingual_str& error, std::vector<bilingual_str>& warnings, bool keys_after_encryption)
 {
     interfaces::Chain* chain = context.chain;
     ArgsManager& args = *Assert(context.args);
@@ -4537,7 +4533,7 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
         // ensure this wallet.dat can only be opened by clients supporting HD with chain split and expects no default key
         walletInstance->SetMinVersion(FEATURE_LATEST);
 
-        walletInstance->InitWalletFlags(wallet_creation_flags);
+        walletInstance->InitWalletFlags(keys_after_encryption ? wallet_creation_flags & ~WALLET_FLAG_BLANK_WALLET : wallet_creation_flags);
 
         walletInstance->SetupBLSCTKeyMan();
 

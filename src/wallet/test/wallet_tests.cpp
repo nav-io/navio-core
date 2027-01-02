@@ -15,6 +15,7 @@
 #include <addresstype.h>
 #include <interfaces/chain.h>
 #include <key_io.h>
+#include <logging.h>
 #include <node/blockstorage.h>
 #include <policy/policy.h>
 #include <rpc/protocol.h>
@@ -988,8 +989,8 @@ BOOST_FIXTURE_TEST_CASE(CreateBlsctWalletHasNoLegacySpkm, TestingSetup)
     WalletContext context;
     context.args = &m_args;
     context.chain = m_node.chain.get();
-    // A wallet born encrypted is created blank first; the flag must still be
-    // cleared once its BLSCT seed exists.
+    // A wallet born encrypted is created blank first, but the flag is not
+    // stored, so it must not be set on the created wallet either.
     for (const std::string passphrase : {"", "passphrase"}) {
         BOOST_TEST_CONTEXT("passphrase=\"" << passphrase << "\"")
         {
@@ -1084,6 +1085,91 @@ BOOST_FIXTURE_TEST_CASE(LoadSeedlessBlsctWalletFails, TestingSetup)
     if (loaded) {
         RemoveWallet(context, loaded, /*load_on_start=*/std::nullopt);
         TestUnloadWallet(std::move(loaded));
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(InterruptedBornEncryptedWalletIsRefused, TestingSetup)
+{
+    m_args.ForceSetArg("-unsafesqlitesync", "1");
+    WalletContext context;
+    context.args = &m_args;
+    context.chain = m_node.chain.get();
+    for (const uint64_t flags : {uint64_t{WALLET_FLAG_BLSCT}, uint64_t{WALLET_FLAG_DESCRIPTORS}}) {
+        BOOST_TEST_CONTEXT("flags=" << flags)
+        {
+            const std::string name{strprintf("born_encrypted_%u", flags)};
+            DatabaseOptions options;
+            options.require_create = true;
+            options.create_flags = flags;
+            options.create_passphrase = "passphrase";
+            DatabaseStatus status;
+            bilingual_str error;
+            std::vector<bilingual_str> warnings;
+
+            // Copies of the database as a node killed at these log lines would
+            // leave it.
+            struct Interruption {
+                std::string log_line;
+                std::string name;
+                bool encrypted;
+                bool copied{false};
+            };
+            std::vector<Interruption> interruptions{{"Encrypting Wallet", name + "_encrypting", false}};
+            // The master key is committed, the descriptor keys are not yet. A
+            // BLSCT wallet logs nothing between those two writes.
+            if (flags == WALLET_FLAG_DESCRIPTORS) interruptions.push_back({"Setting spkMan to active", name + "_keys", true});
+            const auto copy_database{LogInstance().PushBackCallback([&](const std::string& line) {
+                for (auto& at : interruptions) {
+                    if (at.copied || line.find(at.log_line) == std::string::npos) continue;
+                    const fs::path dir{GetWalletDir() / fs::PathFromString(at.name)};
+                    fs::create_directories(dir);
+                    fs::copy_file(SQLiteDataFile(GetWalletDir() / fs::PathFromString(name)), SQLiteDataFile(dir), fs::copy_options::none);
+                    at.copied = true;
+                }
+            })};
+            // Qualified: the CreateWallet test case above shadows the function name.
+            auto wallet = wallet::CreateWallet(context, name, /*seed=*/{}, blsct::IMPORT_MASTER_KEY, /*load_on_start=*/std::nullopt, options, status, error, warnings);
+            LogInstance().DeleteCallback(copy_database);
+            BOOST_REQUIRE_MESSAGE(wallet, error.original);
+            {
+                LOCK(wallet->cs_wallet);
+                BOOST_CHECK(wallet->IsCrypted());
+                BOOST_CHECK(wallet->IsLocked());
+                BOOST_CHECK(!wallet->IsWalletFlagSet(WALLET_FLAG_BLANK_WALLET));
+                // Keys are generated once: no descriptor is left inactive.
+                BOOST_CHECK_EQUAL(wallet->GetAllScriptPubKeyMans().size(), wallet->GetActiveScriptPubKeyMans().size());
+                BOOST_CHECK_EQUAL(wallet->GetActiveScriptPubKeyMans().empty(), flags == WALLET_FLAG_BLSCT);
+            }
+            RemoveWallet(context, wallet, /*load_on_start=*/std::nullopt);
+            TestUnloadWallet(std::move(wallet));
+
+            for (const auto& at : interruptions) {
+                BOOST_TEST_CONTEXT("interrupted at " << at.log_line)
+                {
+                    BOOST_REQUIRE(at.copied);
+                    DatabaseOptions load_options;
+                    load_options.require_existing = true;
+                    {
+                        // The copy was taken at the intended point.
+                        error = {};
+                        auto database = MakeWalletDatabase(at.name, load_options, status, error);
+                        BOOST_REQUIRE_MESSAGE(database, error.original);
+                        const auto raw = std::make_shared<CWallet>(m_node.chain.get(), "", std::move(database));
+                        BOOST_CHECK_EQUAL(raw->LoadWallet(), DBErrors::LOAD_OK);
+                        BOOST_CHECK_EQUAL(raw->IsCrypted(), at.encrypted);
+                        BOOST_CHECK(raw->GetAllScriptPubKeyMans().empty());
+                    }
+                    error = {};
+                    auto loaded = LoadWallet(context, at.name, /*load_on_start=*/std::nullopt, load_options, status, error, warnings);
+                    BOOST_CHECK(!loaded);
+                    BOOST_CHECK_MESSAGE(error.original.find("so its creation probably did not complete") != std::string::npos, error.original);
+                    if (loaded) {
+                        RemoveWallet(context, loaded, /*load_on_start=*/std::nullopt);
+                        TestUnloadWallet(std::move(loaded));
+                    }
+                }
+            }
+        }
     }
 }
 

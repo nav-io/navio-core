@@ -1047,8 +1047,11 @@ public:
     /** Mark a transaction as replaced by another transaction. */
     bool MarkReplaced(const uint256& originalHash, const uint256& newHash);
 
-    /* Initializes the wallet, returns a new CWallet instance or a null pointer in case of an error */
-    static std::shared_ptr<CWallet> Create(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bilingual_str& error, std::vector<bilingual_str>& warnings);
+    /* Initializes the wallet, returns a new CWallet instance or a null pointer in case of an error.
+     * With keys_after_encryption, WALLET_FLAG_BLANK_WALLET in wallet_creation_flags only holds key
+     * generation back until the caller has encrypted the new wallet, and is not stored, so that the
+     * wallet is refused on load should the caller not get that far. */
+    static std::shared_ptr<CWallet> Create(WalletContext& context, const std::string& name, std::unique_ptr<WalletDatabase> database, uint64_t wallet_creation_flags, bilingual_str& error, std::vector<bilingual_str>& warnings, bool keys_after_encryption = false);
 
     /**
      * Wallet post-init setup
