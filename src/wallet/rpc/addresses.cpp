@@ -94,7 +94,9 @@ RPCHelpMan getrawchangeaddress()
     return RPCHelpMan{
         "getrawchangeaddress",
         "\nReturns a new Navio address, for receiving change.\n"
-        "This is for use with raw transactions, NOT normal use.\n",
+        "This is for use with raw transactions, NOT normal use.\n"
+        "A payment from someone else to a BLSCT change address may be counted as change in the\n"
+        "wallet's history: use getnewaddress to receive payments.\n",
         {
             {"address_type", RPCArg::Type::STR, RPCArg::DefaultHint{"set by -changetype"}, "The address type to use. Options are \"blsct\", \"legacy\", \"p2sh-segwit\", \"bech32\", and \"bech32m\"."},
         },

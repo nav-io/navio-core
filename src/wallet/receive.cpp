@@ -458,6 +458,14 @@ void CachedTxGetAmounts(const CWallet& wallet, const CWalletTx& wtx,
             // Accumulate BLSCT change separately so the synthetic send entry
             // below reports the true balance debit (sent-to-others + fee),
             // not the inflated inputs-minus-explicit-outputs figure.
+            // Known limit: in a block tx merged by a staker, a payment from
+            // others to our change address is counted here too, when the
+            // block tx is what the wallet holds for its own send: always
+            // without output storage, which replaces the send with it, and
+            // with output storage if the send was first seen in a block.
+            // Nothing reliably separates the two: fundblsctrawtransaction
+            // gives our own change an empty memo and a random blinding key,
+            // like a plain payment, so a guess would list change as received.
             if (OutputIsChange(wallet, txout) ||
                 (txout.HasBLSCTRangeProof() && OutputIsCoverReturn(wallet, txout, wtx.GetBLSCTRecoveryData(i), own_spent))) {
                 if (txout.HasBLSCTRangeProof()) {
